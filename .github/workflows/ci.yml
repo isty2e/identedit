@@ -40,6 +40,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Run Clippy with guarded editing enabled
+        run: cargo clippy --locked --features guarded --all-targets -- -D warnings
+
   test:
     name: test-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -64,6 +67,9 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+      - name: Exercise the guarded CLI
+        run: cargo test --locked --features guarded --test guarded
 
       - name: Replay patch previews with the platform patch tool
         run: cargo test --locked --test patch_diff -- --ignored
