@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.88"
 autolib = false
 
+[features]
+# Exercise the candidate protocol without switching the installed commands.
+guarded = []
+
 [dependencies]
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }

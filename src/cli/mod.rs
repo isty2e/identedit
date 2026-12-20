@@ -13,6 +13,8 @@ mod edit_build;
 mod edit_intent;
 mod error_response;
 mod grammar;
+#[cfg(any(test, feature = "guarded"))]
+mod guarded;
 mod line_patch;
 mod merge;
 mod merge_plan;
@@ -36,6 +38,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    #[cfg(any(test, feature = "guarded"))]
+    #[command(
+        subcommand,
+        about = "Try the guarded editing protocol (development builds only)"
+    )]
+    Guarded(guarded::Command),
     #[command(about = "Read file structure/content with node or line identities")]
     Read(read::ReadArgs),
     #[command(about = "Build an edit plan from canonical targets")]
@@ -52,6 +60,8 @@ enum Commands {
 
 pub fn run_cli(cli: Cli) -> Result<String, IdenteditError> {
     match cli.command {
+        #[cfg(any(test, feature = "guarded"))]
+        Commands::Guarded(command) => command.run(),
         Commands::Read(args) => match read::run_read(args)? {
             ReadCommandOutput::Text(output) => Ok(output),
             ReadCommandOutput::Json(response) => serde_json::to_string_pretty(&response)

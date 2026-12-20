@@ -15,6 +15,61 @@ The supported commands are:
 
 Run `identedit <command> --help` for the complete flag surface. Identedit does not expose a supported Rust library API.
 
+## Guarded line requests (development builds only)
+
+In this checkout, `cargo run --features guarded -- guarded patch --request request.json` commits immediately.
+Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
+Each request needs at least one file. Every entry must supply its own base, even if another entry names the same file.
+All edits to that file use the same original bytes. No edit sees the result of an earlier one.
+
+An entry with `"edits":[]` still checks its base. A file with only checks needs read access and a shared lock.
+A text commit requires read and write access and an exclusive lock, even if the edits cancel and nothing is written.
+The installed 0.9.0 commands below use a different protocol.
+
+Copy `file` and `base` from the same [compact read](line-editing.md#compact-reads-in-a-development-build).
+Use inclusive, one-based line numbers from that read. Both edits here address the original file:
+
+```json
+{"version":1,"files":[{"file":"example.py","base":"<read token>","edits":[
+  {"target":{"lines":[1,1]},"op":{"type":"replace","text":"a\nz"}},
+  {"target":{"lines":[2,2]},"op":{"type":"delete"}}
+]}]}
+```
+
+For a single edit, use `guarded patch example.py --base TOKEN --lines 1 2 --replace=-value`.
+To rewrite a range, choose `--replace TEXT`, `--replace-file PATH` (use `-` for stdin) or `--delete`.
+An empty replacement supplies one blank line. Deletion removes the selected lines.
+A trailing break adds a blank line; see [guarded replacement text](line-editing.md#guarded-replacement-text).
+
+To check endpoints, use `{"anchors":["1:12345678","3:90abcdef"]}` instead of `{"lines":[1,3]}`;
+copy both anchors from `guarded read --mode line --anchors`. The flag form is `--anchors START END`.
+For one line, repeat its number or anchor in JSON, or supply it once on the command line.
+Use `--current` with `--anchors` or `--boundary`. In JSON, `"base":"current"` also works for a check without edits.
+Matching anchors allow changes between the endpoints before binding.
+Use the token from `guarded read` to reject a different resolved path or any change to the file’s bytes, even outside the displayed lines.
+Missing bases, duplicate or unknown fields, nulls and conflicting inputs are errors.
+Conflicts list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
+The diff and locations use the first spelling of a file. Lock and version errors identify the failing operand.
+
+For [insertions](line-editing.md#guarded-insertions), choose a single original line or a file boundary:
+
+- `{"target":{"lines":[2,2]},"op":{"type":"insert_after","text":"last"}}` adds a line. Use `insert_before` for the gap before the line.
+- `{"target":{"boundary":"end"},"op":{"type":"insert","text":"-last"}}` appends the literal text. Use `"start"` to prepend it.
+
+Each `locations.entries` item identifies the file, original request position, role and half-open byte span in the input.
+An insertion has equal start and end offsets. `locations.total` includes any entries omitted from the bounded list.
+
+Check `status` before interpreting the result:
+
+- `committed`: `checked_files` counts distinct sources; `change_count` counts files whose bytes changed. A successful no-op has `changed: false`.
+- `rejected`: no target was written.
+- `rolled_back`: a write failed and the executor verified restoration of every file it changed.
+- `rollback_failed`: inspect `unresolved` before retrying. The executor skips a file if it can no longer verify its installed result and continues restoring independent files.
+
+Recovery lists `restored` and `unresolved` files by resolved path. Paths are strings when possible.
+If a parent link leads to a non-Unicode path, the entry carries the native units instead: `{"Unix":[...]}` for bytes or `{"Windows":[...]}` for UTF-16 code units.
+A missing receipt does not tell you which writes took effect.
+
 ## Exit and output behavior
 
 - Success exits with status `0`.

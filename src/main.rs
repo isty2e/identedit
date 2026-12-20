@@ -9,6 +9,8 @@ mod error;
 mod execution_context;
 mod failed_diff;
 mod grammar;
+#[cfg(any(test, feature = "guarded"))]
+mod guarded;
 mod handle;
 mod hash;
 mod hashline;

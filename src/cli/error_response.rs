@@ -29,6 +29,9 @@ struct ErrorBody {
     message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     request_pointers: Vec<String>,
+    #[cfg(any(test, feature = "guarded"))]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    origins: Vec<crate::guarded::request::Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<ParseStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +54,8 @@ impl ErrorBody {
             r#type: error_type.into(),
             message: message.into(),
             request_pointers: vec![],
+            #[cfg(any(test, feature = "guarded"))]
+            origins: vec![],
             stage: None,
             suggestion,
             candidates: vec![],
@@ -66,12 +71,36 @@ impl ErrorBody {
 }
 
 pub fn render_error_response(error: &IdenteditError) -> String {
+    #[cfg(any(test, feature = "guarded"))]
+    if let IdenteditError::GuardedFailure { source, outcome } = error {
+        #[derive(Serialize)]
+        struct Failure<'a> {
+            #[serde(flatten)]
+            outcome: &'a crate::error::GuardedFailure,
+            #[serde(flatten)]
+            cause: ErrorResponse,
+        }
+        let mut cause = error_response(source);
+        // Legacy retry instructions cannot account for a partially restored batch.
+        cause.error.suggestion = None;
+        return serde_json::to_string_pretty(&Failure { outcome, cause })
+            .unwrap_or_else(|_| SERIALIZATION_FALLBACK.to_string());
+    }
     serde_json::to_string_pretty(&error_response(error))
         .unwrap_or_else(|_| SERIALIZATION_FALLBACK.to_string())
 }
 
 fn error_response(error: &IdenteditError) -> ErrorResponse {
     match error {
+        #[cfg(any(test, feature = "guarded"))]
+        IdenteditError::GuardedFailure { source, .. } => error_response(source),
+        #[cfg(any(test, feature = "guarded"))]
+        IdenteditError::GuardedInput { source, origins } => {
+            let mut response = error_response(source);
+            response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
+            response.error.origins = origins.clone();
+            response
+        },
         IdenteditError::EditRequestContext { source, request_pointers } => {
             let mut response = error_response(source);
             response.error.request_pointers = request_pointers.clone();
@@ -292,6 +321,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guarded_recovery_reports_non_utf8_resolved_names_losslessly() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/work-\xff/a"));
+        let error = IdenteditError::GuardedFailure {
+            source: Box::new(IdenteditError::io(
+                path,
+                std::io::Error::other("write failed"),
+            )),
+            outcome: crate::error::GuardedFailure::RollbackFailed {
+                restored: vec![],
+                unresolved: vec![path.to_owned()],
+            },
+        };
+        let result: serde_json::Value =
+            serde_json::from_str(&super::render_error_response(&error)).unwrap();
+        assert_eq!(result["status"], "rollback_failed");
+        assert_eq!(
+            result["unresolved"][0]["Unix"],
+            serde_json::json!(path.as_os_str().as_bytes())
+        );
     }
 
     #[test]

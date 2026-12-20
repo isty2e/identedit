@@ -8,7 +8,7 @@ use crate::hashline::source_line_spans;
 use super::move_ops::MovePreflightPlan;
 use super::preflight::PreflightFilePlan;
 
-const LOCATION_LIMIT: usize = 16;
+pub(super) const LOCATION_LIMIT: usize = 16;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EditLocations {
