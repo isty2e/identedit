@@ -517,7 +517,7 @@ fn shared_readers_allow_preview_and_checks_but_exclude_text_commits() {
         ));
     }
     assert_eq!(fs::read(&file).unwrap(), b"a");
-    drop(reader);
+    fs2::FileExt::unlock(&reader).unwrap();
     execute(&change, Mode::Commit).unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"b");
 }
@@ -554,7 +554,7 @@ fn both_phases_require_the_lock_and_recheck_the_undisplayed_suffix() {
             Err(IdenteditError::ResourceBusy { .. })
         ));
     }
-    drop(lock);
+    fs2::FileExt::unlock(&lock).unwrap();
     execute(&plan, Mode::Preview).unwrap();
     fs::write(&file, "a\nb\nc\r\n").unwrap();
     for mode in [Mode::Commit, Mode::Preview] {
@@ -611,7 +611,7 @@ fn redirecting_the_operand_after_preview_cannot_edit_either_file() {
             Err(IdenteditError::ResourceBusy { path }) if Path::new(&path) == operand
         ));
     }
-    drop(lock);
+    fs2::FileExt::unlock(&lock).unwrap();
     execute(&plan, Mode::Preview).unwrap();
     fs::remove_file(&alias).unwrap();
     symlink("b", &alias).unwrap();

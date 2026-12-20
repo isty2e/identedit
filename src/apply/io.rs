@@ -18,6 +18,13 @@ pub(super) struct ApplyFileLock {
     file: File,
 }
 
+impl Drop for ApplyFileLock {
+    fn drop(&mut self) {
+        // Close alone can leave a flock held by a child between fork and exec.
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ApplyTarget<'a> {
     pub(super) path: &'a Path,
@@ -440,5 +447,29 @@ pub(super) fn sync_parent_directory(path: &Path) -> Result<(), IdenteditError> {
     {
         let _ = path;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{ApplyTarget, IdenteditError, LockMode, acquire_apply_lock};
+
+    #[test]
+    fn dropping_the_guard_releases_the_lock_even_if_a_descriptor_was_inherited() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let target = ApplyTarget::direct(file.path());
+        for mode in [LockMode::Shared, LockMode::Exclusive] {
+            let guard = target.lock(mode).unwrap();
+            // Like a child between fork and exec, keep the same open file description alive.
+            let inherited = guard.file.try_clone().unwrap();
+            assert!(matches!(
+                acquire_apply_lock(file.path()),
+                Err(IdenteditError::ResourceBusy { .. })
+            ));
+
+            drop(guard);
+            acquire_apply_lock(file.path()).unwrap();
+            drop(inherited);
+        }
     }
 }
