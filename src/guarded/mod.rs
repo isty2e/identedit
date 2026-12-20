@@ -1,3 +1,4 @@
+mod compose;
 mod lines;
 pub(crate) mod nodes;
 pub(crate) mod plan;

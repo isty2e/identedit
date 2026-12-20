@@ -19,20 +19,36 @@ Let callers submit independent edits together and find out whether they can all 
 - **THEN** the batch fails without publishing a plan or changing targets
 
 ### Requirement: Preserve the composed logical lines
-Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. CRLF, CR and LF each separate payload lines. Unlike a file terminator, a trailing payload break SHALL produce a final empty line. The planner SHALL preserve an empty final line even when the original file lacks a terminal newline. It SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
+Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. CRLF, CR and LF each separate payload lines. Unlike a file terminator, a trailing payload break SHALL produce a final empty line. The planner SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
 
 #### Scenario: Empty replacement and deletion differ
 - **WHEN** the file contains only `a` without a terminator
 - **THEN** replacing it with `""` yields `"\n"`, replacing it with `"x\n"` yields `"x\n\n"`, and deleting it yields zero bytes
 
-#### Scenario: A surviving blank line becomes the last line
-- **WHEN** the original is `"a\nb\nc"` and the edits replace line 2 with `""` and delete line 3
-- **THEN** either order yields `"a\n\n"`, whereas deleting line 3 alone yields `"a\nb"`
-
 #### Scenario: Two separate line endings would read as one
 - **WHEN** the original is `"a\rb\nz\nc"` and the edits delete line 2 and replace line 3 with `""`
 - **THEN** either order yields `"a\r\r\nc"` with the extra CR contributed by the replacement
 - **AND** replacing line 3 with `"x"` instead yields `"a\rx\nc"`
+
+### Requirement: Choose the final line break from the line edits alone
+The planner SHALL choose separators from the original and the logical line edits alone. If any lines remain, line edits SHALL preserve the file's final newline convention unless a blank final line needs a terminator. When deleting a suffix of an unterminated file, the first deletion in file order within that suffix SHALL consume the preceding break if the last surviving line is nonempty and retain it if that line is empty.
+
+#### Scenario: A surviving blank line becomes the last line
+- **WHEN** the original is `"a\nb\nc"` and the edits replace line 2 with `""` and delete line 3
+- **THEN** either order yields `"a\n\n"`, whereas deleting line 3 alone yields `"a\nb"`
+
+### Requirement: Keep code edits literal in mixed batches
+Code node replacements, deletions and insertions SHALL affect only the selected span or boundary. A scoped substitution SHALL replace each match in the original node with its expanded replacement. These edits SHALL NOT change which line breaks a line edit claims, even when they empty or fill a line. A code edit that targets a break consumed by a line deletion SHALL conflict with that deletion.
+
+#### Scenario: Clearing a line and removing its text
+- **WHEN** the original Python file is `"def f(): pass\nf()"` and the batch deletes line 2
+- **THEN** replacing line 1 with `""` in that batch leaves one blank line (`"\n"`)
+- **AND** deleting the node `f` instead, or replacing `.+` in `f` with `""`, leaves an empty file in either request order
+
+#### Scenario: Filling a blank line with a zero-width match
+- **WHEN** the original is `"def f():\r\n\r\n    return 1"` and the batch deletes line 3
+- **THEN** replacing line 2 with `"    pass"` yields `"def f():\r\n    pass"`
+- **AND** inserting the same text at a zero-width match at the start of line 2 instead yields `"def f():\r\n    pass\r\n"`
 
 ### Requirement: Distinguish line insertions from literal file boundaries
 A line or file-boundary insertion SHALL supply nonempty text. Before and after SHALL select a single original line. Both spellings of an interior gap SHALL use the preceding line's terminator. At the start, use the first line's ending; at unterminated EOF, use the nearest preceding ending. Use LF if there is no such ending. A file-boundary insertion SHALL use the supplied text literally, without inferring or converting line endings.
@@ -172,6 +188,24 @@ During request composition the planner SHALL reject conflicting writes even when
 #### Scenario: Same function, different matches
 - **WHEN** two scoped substitutions match separate nonempty spans in the same function
 - **THEN** they can compose, whereas replacing the whole function conflicts with either substitution
+
+### Requirement: Distinguish a line replacement from an insertion
+A line replacement or deletion SHALL claim every selected line, even an empty one. Two such edits SHALL conflict if they share a line. A replacement SHALL block insertions, including zero-width matches, from the first line's start through the end of the last line's terminator (or EOF), inclusive. A nonempty byte write SHALL conflict if it overlaps the selected content, including internal line breaks, or crosses a selected empty line's position, but not on adjacency alone.
+
+#### Scenario: Only the last separator lies outside the replacement
+- **WHEN** one range replacement covers two consecutive empty lines, each ending in CRLF
+- **THEN** a substitution of just the first CRLF conflicts with the replacement, but a substitution of just the second can compose with it
+- **AND** a zero-width match at the start of the range, between the final CR and LF or just after that LF conflicts with the replacement
+
+#### Scenario: Two matches meet at an empty line
+- **WHEN** a batch replaces line 2 of `"def f():\r\n\r\n    return 1"` with `"    pass"` and a scoped substitution in `f` replaces each CRLF with LF
+- **THEN** either request order yields `"def f():\n    pass\n    return 1"`
+- **AND** replacing both CRLFs with two LFs in a single match instead rejects the batch, even if the line replacement leaves line 2 empty
+
+#### Scenario: A suffix deletion can consume the retained separator
+- **WHEN** a batch replaces line 2 of `"def f():\r\n\r\n    return 1"` with `"    pass"`, deletes line 3 and changes each CRLF in `f` to LF in separate matches
+- **THEN** the deletion consumes the second CRLF, so the planner reports the deletion and the substitution as the conflicting pair
+- **AND** replacing line 2 with `""` instead leaves the second CRLF for the substitution and yields `"def f():\n\n"`
 
 ### Requirement: Reserve whole-file move paths
 A whole-file move SHALL exclude independent content writes at either endpoint. A destination SHALL be absent or vacated by another move in the same acyclic chain. Duplicate sources, duplicate destinations and cycles SHALL fail.

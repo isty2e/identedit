@@ -1,15 +1,17 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::compose::compose;
 use super::invalid;
-use super::lines::Lines;
 pub(crate) use super::request::Origin;
 use super::request::{Base, FilePosition, Input, InputId, TextEdit};
 use super::source::{BaseToken, Binding, FileIdentity, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
+use crate::provider::{GrammarPolicy, ProviderRegistry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,11 +27,21 @@ pub(crate) struct Splice {
     pub role: Role,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReportScope {
+    Plain,
+    Structural {
+        provider: &'static str,
+        grammar: GrammarPolicy,
+    },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     Check,
     Text {
         splices: Vec<Splice>,
+        reporting: ReportScope,
         result: blake3::Hash,
     },
 }
@@ -110,9 +122,10 @@ impl FixedPlan {
             }
         }
 
+        let registry = OnceCell::new();
         let sources = groups
             .into_iter()
-            .map(|(path, entries)| Ok((path, PlannedSource::bind(entries)?)))
+            .map(|(path, entries)| Ok((path, PlannedSource::bind(entries, &registry)?)))
             .collect::<Result<_, IdenteditError>>()?;
         let plan = Self {
             inputs: ids,
@@ -166,7 +179,10 @@ impl FixedPlan {
 }
 
 impl PlannedSource {
-    fn bind(entries: Vec<Entry>) -> Result<Self, IdenteditError> {
+    fn bind(
+        entries: Vec<Entry>,
+        registry: &OnceCell<ProviderRegistry>,
+    ) -> Result<Self, IdenteditError> {
         let first = &entries[0].operand;
         let snapshot = SourceSnapshot::read_bound(first.binding.clone())
             .map_err(|e| e.with_origins([first.position.origin()]))?;
@@ -196,10 +212,14 @@ impl PlannedSource {
         } else {
             let text = snapshot
                 .text()
-                .map_err(|e| e.with_origins([edits[0].0.clone()]))?;
-            let splices = Lines::new(text).compose(edits)?;
+                .map_err(|e| e.with_origins([edits[0].0.origin()]))?;
+            let (splices, reporting) = compose(&snapshot, text, edits, registry)?;
             let result = blake3::hash(render(text, &splices, None)?.as_bytes());
-            Action::Text { splices, result }
+            Action::Text {
+                splices,
+                reporting,
+                result,
+            }
         };
         Ok(Self {
             first,
@@ -226,6 +246,13 @@ impl PlannedSource {
 
     pub(crate) fn is_check_only(&self) -> bool {
         matches!(self.action, Action::Check)
+    }
+
+    pub(super) fn reporting(&self) -> ReportScope {
+        match self.action {
+            Action::Check => ReportScope::Plain,
+            Action::Text { reporting, .. } => reporting,
+        }
     }
 
     pub(crate) fn matches_result(&self, bytes: &[u8]) -> bool {
@@ -259,6 +286,7 @@ impl PlannedSource {
                 BaseToken::for_bytes(&self.binding().resolved, output.as_bytes()),
                 Action::Text {
                     splices,
+                    reporting: self.reporting(),
                     result: blake3::hash(&snapshot.bytes),
                 },
             ),

@@ -16,6 +16,7 @@ Add `--anchors` for a parallel array of line anchors. Use `--mode base` for just
 A file containing only `"a\n"` has one line. A replacement payload of `"a\n"` supplies two lines, `"a"` and `""`.
 Each LF, CRLF or CR in the payload separates two lines. Use `"a"` to supply just one, even when reading the payload from a file.
 Replacing the only line with `""` leaves a blank line; deleting it leaves an empty file.
+A [node edit or scoped substitution](protocol.md#choosing-between-line-and-code-edits) can remove the same text without preserving the blank line.
 
 Logical line edits keep the file's final newline convention unless the last remaining line is blank and needs a terminator.
 New internal breaks use the first selected line's ending, falling back to the preceding surviving line's ending or LF.

@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::invalid;
+use super::nodes::{Address, NodeRef};
 use super::source::BaseToken;
 use crate::error::IdenteditError;
 use crate::hashline::LineAnchor;
+use crate::patch::scoped_regex::compile_scoped_regex;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Origin {
@@ -35,8 +37,23 @@ impl FilePosition {
         Origin::new(self.input, format!("/files/{}", self.index))
     }
 
-    pub(super) fn edit(self, index: usize) -> Origin {
-        Origin::new(self.input, format!("/files/{}/edits/{index}", self.index))
+    pub(super) fn edit(self, index: usize) -> EditPosition {
+        EditPosition { file: self, index }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct EditPosition {
+    file: FilePosition,
+    index: usize,
+}
+
+impl EditPosition {
+    pub(super) fn origin(self) -> Origin {
+        Origin::new(
+            self.file.input,
+            format!("/files/{}/edits/{}", self.file.index, self.index),
+        )
     }
 }
 
@@ -109,16 +126,38 @@ pub(crate) enum Target {
     Lines([NonZeroUsize; 2]),
     Anchors([LineAnchor; 2]),
     Boundary(String),
+    Reference(#[serde(deserialize_with = "object_field")] NodeRef),
+    Symbol(String),
+    Selector(#[serde(deserialize_with = "object_field")] Selector),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selector {
+    pub kind: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
-    Replace { text: String },
+    Replace {
+        text: String,
+    },
     Delete {},
-    InsertBefore { text: String },
-    InsertAfter { text: String },
-    Insert { text: String },
+    InsertBefore {
+        text: String,
+    },
+    InsertAfter {
+        text: String,
+    },
+    Insert {
+        text: String,
+    },
+    ScopedRegex {
+        pattern: String,
+        replacement: String,
+    },
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -144,30 +183,41 @@ impl LineRange {
 
 #[derive(Debug)]
 pub(super) enum TextEdit {
+    Line(LineEdit),
+    Node(Address, NodeOp),
+}
+
+#[derive(Debug)]
+pub(super) enum NodeOp {
+    Replace(String),
+    Delete,
+    Insert(Edge, String),
+    ScopedRegex(regex::Regex, String),
+}
+
+#[derive(Debug)]
+pub(super) enum LineEdit {
     Replace(LineRange, String),
     Delete(LineRange),
     InsertLines(LineRange, Edge, String),
     InsertLiteral(Edge, String),
 }
 
+fn insertion(text: String, position: EditPosition) -> Result<String, IdenteditError> {
+    if text.is_empty() {
+        let mut origin = position.origin();
+        origin.pointer.push_str("/op/text");
+        return Err(invalid("Insertion requires nonempty text").with_origins([origin]));
+    }
+    Ok(text)
+}
+
 impl Edit {
-    fn normalize(
-        self,
-        base: Base,
-        position: FilePosition,
-        index: usize,
-    ) -> Result<TextEdit, IdenteditError> {
+    fn normalize(self, base: Base, position: EditPosition) -> Result<TextEdit, IdenteditError> {
         let problem = |suffix: &str, reason: &str| {
-            let mut origin = position.edit(index);
+            let mut origin = position.origin();
             origin.pointer.push_str(suffix);
             invalid(reason).with_origins([origin])
-        };
-        let nonempty = |text: String| {
-            if text.is_empty() {
-                Err(problem("/op/text", "Insertion requires nonempty text"))
-            } else {
-                Ok(text)
-            }
         };
         let lines = match self.target {
             Target::Lines(_) if matches!(base, Base::Current) => {
@@ -187,7 +237,32 @@ impl Edit {
                         "File boundaries require a literal insertion",
                     ));
                 };
-                return Ok(TextEdit::InsertLiteral(edge, nonempty(text)?));
+                return Ok(TextEdit::Line(LineEdit::InsertLiteral(
+                    edge,
+                    insertion(text, position)?,
+                )));
+            }
+            Target::Reference(_) if matches!(base, Base::Current) => {
+                return Err(problem(
+                    "/target",
+                    "A node reference requires its observed base",
+                ));
+            }
+            Target::Reference(reference) => {
+                return self.op.node(Address::Reference(reference), position);
+            }
+            Target::Symbol(symbol) => {
+                let symbol =
+                    Address::symbol(&symbol).map_err(|e| e.with_origins([position.origin()]))?;
+                return self.op.node(symbol, position);
+            }
+            Target::Selector(Selector { kind, name }) => {
+                if kind.trim().is_empty() {
+                    return Err(problem("/target/selector/kind", "Expected a nonempty kind"));
+                }
+                let name = glob::Pattern::new(&name)
+                    .map_err(|e| problem("/target/selector/name", &e.to_string()))?;
+                return self.op.node(Address::Selector { kind, name }, position);
             }
         };
         let [first, last] = lines.endpoints();
@@ -197,9 +272,12 @@ impl Edit {
                 "The start line must not follow the end line",
             ));
         }
-        Ok(match self.op {
-            Operation::Replace { text } => TextEdit::Replace(lines, text),
-            Operation::Delete {} => TextEdit::Delete(lines),
+        Ok(TextEdit::Line(match self.op {
+            Operation::Replace { text } => LineEdit::Replace(lines, text),
+            Operation::Delete {} => LineEdit::Delete(lines),
+            Operation::ScopedRegex { .. } => {
+                return Err(problem("/op", "Scoped regex requires a code node"));
+            }
             Operation::Insert { .. } => {
                 return Err(problem("/op", "Literal insertion requires a file boundary"));
             }
@@ -207,12 +285,35 @@ impl Edit {
                 return Err(problem("/target", "Insert before or after a single line"));
             }
             Operation::InsertBefore { text } => {
-                TextEdit::InsertLines(lines, Edge::Start, nonempty(text)?)
+                LineEdit::InsertLines(lines, Edge::Start, insertion(text, position)?)
             }
             Operation::InsertAfter { text } => {
-                TextEdit::InsertLines(lines, Edge::End, nonempty(text)?)
+                LineEdit::InsertLines(lines, Edge::End, insertion(text, position)?)
             }
-        })
+        }))
+    }
+}
+
+impl Operation {
+    fn node(self, address: Address, position: EditPosition) -> Result<TextEdit, IdenteditError> {
+        let op = match self {
+            Self::Replace { text } => NodeOp::Replace(text),
+            Self::Delete {} => NodeOp::Delete,
+            Self::InsertBefore { text } => NodeOp::Insert(Edge::Start, insertion(text, position)?),
+            Self::InsertAfter { text } => NodeOp::Insert(Edge::End, insertion(text, position)?),
+            Self::ScopedRegex {
+                pattern,
+                replacement,
+            } => NodeOp::ScopedRegex(
+                compile_scoped_regex(&pattern).map_err(|e| e.with_origins([position.origin()]))?,
+                replacement,
+            ),
+            Self::Insert { .. } => {
+                return Err(invalid("Literal insertion requires a file boundary")
+                    .with_origins([position.origin()]));
+            }
+        };
+        Ok(TextEdit::Node(address, op))
     }
 }
 
@@ -274,7 +375,7 @@ impl Input {
                 .edits
                 .into_iter()
                 .enumerate()
-                .map(|(j, edit)| edit.normalize(file.base, position, j))
+                .map(|(j, edit)| edit.normalize(file.base, position.edit(j)))
                 .collect::<Result<_, _>>()?;
             normalized.push((
                 position,
@@ -339,6 +440,22 @@ mod tests {
             ),
             (r#""current""#, "null"),
             (r#""current""#, r#""v1:bad""#),
+            (
+                r#"{"anchors":["1:12345678","1:12345678"]}"#,
+                r#"{"selector":["function_definition","f"]}"#,
+            ),
+            (
+                r#"{"anchors":["1:12345678","1:12345678"]}"#,
+                r#"{"selector":{"kind":"function_definition","name":"f","name":"g"}}"#,
+            ),
+            (
+                r#"{"anchors":["1:12345678","1:12345678"]}"#,
+                r#"{"symbol":"f","symbol":"g"}"#,
+            ),
+            (
+                r#"{"type":"delete"}"#,
+                r#"{"type":"scoped_regex","pattern":"x","replacement":""}"#,
+            ),
             (
                 r#"{"anchors":["1:12345678","1:12345678"]}"#,
                 r#"{"lines":[1,1]}"#,

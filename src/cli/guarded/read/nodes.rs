@@ -9,7 +9,7 @@ use super::{LineWindow, Mode};
 use crate::cli::guarded::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
-use crate::guarded::nodes::{Node, NodeRef, ReadNodes, Selection};
+use crate::guarded::nodes::{Address, Node, NodeRef, ReadNodes, Selection};
 use crate::guarded::source::{BaseToken, SourceSnapshot};
 use crate::handle::Span;
 use crate::hashline::source_line_spans;
@@ -66,13 +66,9 @@ impl Options {
             return Err(invalid("--base requires exactly one file"));
         }
         let selection = if let Some(path) = self.reference {
-            Selection::Reference(NodeRef::decode(&read_input(&path)?)?)
+            Selection::One(Address::Reference(NodeRef::decode(&read_input(&path)?)?))
         } else if let Some(symbol) = self.symbol {
-            let symbol = symbol.trim();
-            if symbol.is_empty() {
-                return Err(invalid("--symbol must not be empty"));
-            }
-            Selection::Symbol(symbol.to_owned())
+            Selection::One(Address::symbol(&symbol)?)
         } else {
             if self.kind.as_deref().is_some_and(|k| k.trim().is_empty()) {
                 return Err(invalid("--kind must not be empty"));

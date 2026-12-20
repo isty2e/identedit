@@ -1,5 +1,7 @@
 #![cfg(feature = "guarded")]
 
+#[path = "guarded/code.rs"]
+mod code;
 mod common;
 #[path = "guarded/nodes.rs"]
 mod nodes;

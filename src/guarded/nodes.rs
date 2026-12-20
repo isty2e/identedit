@@ -10,10 +10,10 @@ use super::source::{BaseToken, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::named_structure::{Entry, QualifiedNames, symbol_matches};
-use crate::provider::ProviderRegistry;
 use crate::provider::structure::{Occurrence, Subject};
+use crate::provider::{ProviderRegistry, StructureProvider};
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NodeRef {
     #[serde(deserialize_with = "span_objects")]
@@ -48,8 +48,24 @@ pub(crate) enum Selection {
         kind: Option<String>,
         name: Option<Pattern>,
     },
+    One(Address),
+}
+
+#[derive(Debug)]
+pub(crate) enum Address {
     Symbol(String),
     Reference(NodeRef),
+    Selector { kind: String, name: Pattern },
+}
+
+impl Address {
+    pub(crate) fn symbol(query: &str) -> Result<Self, IdenteditError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(invalid("Expected a nonempty symbol"));
+        }
+        Ok(Self::Symbol(query.to_owned()))
+    }
 }
 
 pub(crate) struct ReadNodes<'a> {
@@ -66,41 +82,73 @@ impl Selection {
     ) -> Result<ReadNodes<'a>, IdenteditError> {
         if let Some(base) = base {
             source.check(base)?;
-        } else if matches!(self, Self::Reference(_)) {
+        } else if matches!(self, Self::One(Address::Reference(_))) {
             return Err(invalid("A node reference requires its observed base"));
         }
         let text = source.text()?;
-        let path = &source.binding.resolved;
-        let provider = registry.occurrence_provider(path)?;
-        let mut occurrences = provider
-            .parse_source(path, &source.bytes)?
-            .into_occurrences()?;
-        let scope = OccurrenceScope::new(source.base, provider.name());
-        let index = match self {
-            Self::Reference(reference) => scope.bind(&occurrences, reference)?,
-            Self::Symbol(query) => resolve_symbol(&occurrences, query, source)?,
-            Self::Inventory { kind, name } => {
-                let nodes = occurrences
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, occurrence)| {
-                        kind.as_deref()
-                            .is_none_or(|k| k == occurrence.subject.kind())
-                            && name.as_ref().is_none_or(|pattern| {
-                                occurrence
-                                    .name
-                                    .as_deref()
-                                    .is_some_and(|s| pattern.matches(s))
-                            })
-                    })
-                    .map(|(index, occurrence)| scope.expose(index, occurrence))
-                    .collect();
-                return Ok(ReadNodes { text, nodes });
+        let mut catalog = Catalog::parse(source, registry)?;
+        let nodes = match self {
+            Self::One(address) => {
+                let index = catalog.resolver().index(address)?;
+                vec![
+                    catalog
+                        .scope
+                        .expose(index, catalog.nodes.swap_remove(index)),
+                ]
             }
+            Self::Inventory { kind, name } => catalog
+                .nodes
+                .into_iter()
+                .enumerate()
+                .filter(|(_, node)| matches_filter(node, kind.as_deref(), name.as_ref()))
+                .map(|(index, node)| catalog.scope.expose(index, node))
+                .collect(),
         };
-        let nodes = vec![scope.expose(index, occurrences.swap_remove(index))];
         Ok(ReadNodes { text, nodes })
     }
+}
+
+fn matches_filter(node: &Occurrence, kind: Option<&str>, name: Option<&Pattern>) -> bool {
+    kind.is_none_or(|k| k == node.subject.kind())
+        && name.is_none_or(|pattern| node.name.as_deref().is_some_and(|s| pattern.matches(s)))
+}
+
+pub(super) struct Catalog<'a> {
+    source: &'a SourceSnapshot,
+    scope: OccurrenceScope,
+    nodes: Vec<Occurrence>,
+    pub(super) provider: &'a dyn StructureProvider,
+}
+
+impl<'a> Catalog<'a> {
+    pub(super) fn parse(
+        source: &'a SourceSnapshot,
+        registry: &'a ProviderRegistry,
+    ) -> Result<Self, IdenteditError> {
+        let path = &source.binding.resolved;
+        let provider = registry.occurrence_provider(path)?;
+        let nodes = provider
+            .parse_source(path, &source.bytes)?
+            .into_occurrences()?;
+        Ok(Self {
+            source,
+            scope: OccurrenceScope::new(source.base, provider.name()),
+            nodes,
+            provider,
+        })
+    }
+
+    pub(super) fn resolver(&self) -> Resolver<'_> {
+        Resolver {
+            catalog: self,
+            names: OnceCell::new(),
+        }
+    }
+}
+
+pub(super) struct Resolver<'a> {
+    catalog: &'a Catalog<'a>,
+    names: OnceCell<QualifiedNames<'a>>,
 }
 
 // Ordinals belong to the full provider traversal, before any query or
@@ -158,22 +206,48 @@ fn named(node: &Occurrence) -> Option<Entry<'_>> {
     })
 }
 
-fn resolve_symbol(
-    nodes: &[Occurrence],
-    query: &str,
+impl Resolver<'_> {
+    pub(super) fn code_span(&self, address: &Address) -> Result<Span, IdenteditError> {
+        let node = &self.catalog.nodes[self.index(address)?];
+        match node.subject {
+            Subject::Syntax { .. } => Ok(node.spans[0]),
+            Subject::Config { .. } => Err(invalid("A configuration entry is not a code node")),
+        }
+    }
+
+    fn index(&self, address: &Address) -> Result<usize, IdenteditError> {
+        let nodes = &self.catalog.nodes;
+        let source = self.catalog.source;
+        match address {
+            Address::Reference(reference) => self.catalog.scope.bind(nodes, reference),
+            Address::Symbol(query) => {
+                let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
+                    let entry = named(node)?;
+                    symbol_matches(Some(entry.name), query, || {
+                        let names = self.names.get_or_init(|| {
+                            QualifiedNames::new(nodes.iter().filter_map(named).collect())
+                        });
+                        Some(names.qualify(entry))
+                    })
+                    .then_some(index)
+                });
+                unique(matches, format!("symbol='{query}'"), source)
+            }
+            Address::Selector { kind, name } => {
+                let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
+                    matches_filter(node, Some(kind), Some(name)).then_some(index)
+                });
+                unique(matches, format!("kind='{kind}', name='{name}'"), source)
+            }
+        }
+    }
+}
+
+fn unique(
+    mut matches: impl Iterator<Item = usize>,
+    selector: String,
     source: &SourceSnapshot,
 ) -> Result<usize, IdenteditError> {
-    let names = OnceCell::new();
-    let mut matches = nodes.iter().enumerate().filter_map(|(index, node)| {
-        let entry = named(node)?;
-        symbol_matches(Some(entry.name), query, || {
-            let names =
-                names.get_or_init(|| QualifiedNames::new(nodes.iter().filter_map(named).collect()));
-            Some(names.qualify(entry))
-        })
-        .then_some(index)
-    });
-    let selector = format!("symbol='{query}'");
     let file = source.binding.file.display().to_string();
     let Some(first) = matches.next() else {
         return Err(IdenteditError::TargetMissingSelector { selector, file });
