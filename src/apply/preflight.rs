@@ -12,7 +12,7 @@ use crate::transform::build::resolve_changeset_targets_in_handles;
 use crate::transform::conflict::validate_change_conflicts;
 
 use super::io::{
-    ApplyFileLock, ApplyGuardState, AtomicWriteFailure, acquire_apply_lock,
+    ApplyFileLock, ApplyGuardState, ApplyTarget, AtomicWriteFailure, acquire_apply_lock,
     capture_apply_guard_state, verify_apply_guard_state, write_text_atomically,
     write_text_atomically_tracked,
 };
@@ -23,6 +23,9 @@ use super::replacements::{
 };
 use super::structure_report::FileObservation;
 use super::{ApplyFileResult, ApplyFileStatus, EditLocations};
+
+#[cfg(any(test, feature = "guarded"))]
+pub(crate) mod guarded;
 
 #[derive(Debug)]
 pub(super) enum PreflightFilePlan {
@@ -47,7 +50,7 @@ pub(super) struct PreflightTextPlan {
     original_permissions: std::fs::Permissions,
     pub(super) updated_text: String,
     guard_state: ApplyGuardState,
-    _lock_guard: ApplyFileLock,
+    lock_guard: ApplyFileLock,
 }
 
 impl PreflightFilePlan {
@@ -78,6 +81,34 @@ impl PreflightFilePlan {
 }
 
 impl PreflightTextPlan {
+    fn verify_fingerprint(
+        &self,
+        operand: &Path,
+        metadata: &fs::Metadata,
+    ) -> Result<(), IdenteditError> {
+        if super::io::fingerprint(metadata) != self.guard_state.path_fingerprint {
+            return Err(IdenteditError::PathChanged {
+                path: operand.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn verify_changeset(&self) -> Result<(), IdenteditError> {
+        let (bytes, metadata) = self
+            .lock_guard
+            .read_original(ApplyTarget::direct(&self.file))?;
+        self.verify_fingerprint(&self.file, &metadata)?;
+        if bytes != self.original_text.as_bytes() {
+            return Err(IdenteditError::FilePreconditionFailed {
+                path: self.file.display().to_string(),
+                expected_hash: self.guard_state.source_hash.to_string(),
+                actual_hash: hash_bytes(&bytes).to_string(),
+            });
+        }
+        Ok(())
+    }
+
     fn into_text_preview(self) -> super::TextPreview {
         super::TextPreview {
             file: self.file,
@@ -137,7 +168,7 @@ pub(super) fn preflight_resolved_text_update(
         original_permissions,
         updated_text,
         guard_state,
-        _lock_guard: lock_guard,
+        lock_guard,
     })))
 }
 
@@ -299,7 +330,7 @@ fn preflight_changeset(
         original_permissions,
         updated_text,
         guard_state,
-        _lock_guard: lock_guard,
+        lock_guard,
     })))
 }
 
@@ -397,22 +428,31 @@ fn validate_commit_batch_invariants(batch: &CommitBatch) -> Result<(), Identedit
 pub(super) fn commit_preflight_batch<Before, After>(
     batch: CommitBatch,
     before_write_hook: Before,
-    after_verify_hook: After,
+    mut after_verify_hook: After,
 ) -> Result<CommittedEditBatch, IdenteditError>
 where
     Before: FnMut() -> Result<(), IdenteditError>,
     After: FnMut() -> Result<(), IdenteditError>,
 {
-    commit_preflight_batch_with_writer(batch, before_write_hook, after_verify_hook, |plan| {
-        write_text_atomically_tracked(&plan.file, &plan.updated_text, Some(&plan.guard_state))
-    })
+    commit_preflight_batch_with_writer(
+        batch,
+        before_write_hook,
+        |plan| {
+            plan.verify_changeset()?;
+            after_verify_hook()
+        },
+        |plan| {
+            write_text_atomically_tracked(&plan.file, &plan.updated_text, Some(&plan.guard_state))
+        },
+        recover_changesets,
+    )
 }
 
 #[cfg(test)]
 pub(super) fn commit_preflight_batch_with_write_hook<Before, After, Phase>(
     batch: CommitBatch,
     before_write_hook: Before,
-    after_verify_hook: After,
+    mut after_verify_hook: After,
     mut phase_hook: Phase,
 ) -> Result<CommittedEditBatch, IdenteditError>
 where
@@ -420,25 +460,39 @@ where
     After: FnMut() -> Result<(), IdenteditError>,
     Phase: FnMut(AtomicWritePhase) -> std::io::Result<()>,
 {
-    commit_preflight_batch_with_writer(batch, before_write_hook, after_verify_hook, |plan| {
-        write_text_atomically_tracked_with_hook(
-            &plan.file,
-            &plan.updated_text,
-            Some(&plan.guard_state),
-            &mut phase_hook,
-        )
-    })
+    commit_preflight_batch_with_writer(
+        batch,
+        before_write_hook,
+        |plan| {
+            plan.verify_changeset()?;
+            after_verify_hook()
+        },
+        |plan| {
+            write_text_atomically_tracked_with_hook(
+                &plan.file,
+                &plan.updated_text,
+                Some(&plan.guard_state),
+                &mut phase_hook,
+            )
+        },
+        recover_changesets,
+    )
 }
 
-fn commit_preflight_batch_with_writer<Before, After, Write>(
+fn commit_preflight_batch_with_writer<Before, Verify, Write>(
     batch: CommitBatch,
     mut before_write_hook: Before,
-    mut after_verify_hook: After,
+    mut verify: Verify,
     mut write_plan: Write,
+    recover: impl FnOnce(
+        IdenteditError,
+        &[FileRollbackSnapshot],
+        &[CommittedFileRollback],
+    ) -> IdenteditError,
 ) -> Result<CommittedEditBatch, IdenteditError>
 where
     Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
+    Verify: FnMut(&PreflightTextPlan) -> Result<(), IdenteditError>,
     Write: FnMut(&PreflightTextPlan) -> Result<ApplyGuardState, AtomicWriteFailure>,
 {
     validate_commit_batch_invariants(&batch)?;
@@ -470,7 +524,7 @@ where
             }
             PreflightFilePlan::Text(plan) => {
                 snapshot_index += 1;
-                commit_preflight_plan(*plan, &mut after_verify_hook, &mut write_plan)
+                commit_preflight_plan(*plan, &mut verify, &mut write_plan)
             }
         };
         match committed {
@@ -490,19 +544,7 @@ where
                         expected_guard,
                     });
                 }
-                let rollback_result =
-                    rollback_committed_files(&rollback_snapshots, &committed_files);
-                match rollback_result {
-                    Ok(()) => return Err(commit_error),
-                    Err(rollback_error) => {
-                        return Err(IdenteditError::RollbackFailed {
-                            message: format!(
-                                "Commit failed ({}); rollback failed ({rollback_error})",
-                                commit_error
-                            ),
-                        });
-                    }
-                }
+                return Err(recover(commit_error, &rollback_snapshots, &committed_files));
             }
         }
     }
@@ -514,6 +556,19 @@ where
         guard_plans,
         files,
     })
+}
+
+fn recover_changesets(
+    commit_error: IdenteditError,
+    snapshots: &[FileRollbackSnapshot],
+    installed: &[CommittedFileRollback],
+) -> IdenteditError {
+    match rollback_committed_files(snapshots, installed) {
+        Ok(()) => commit_error,
+        Err(rollback_error) => IdenteditError::RollbackFailed {
+            message: format!("Commit failed ({commit_error}); rollback failed ({rollback_error})"),
+        },
+    }
 }
 
 pub(super) fn rollback_committed_files(
@@ -553,17 +608,16 @@ pub(super) fn rollback_committed_files(
     Ok(())
 }
 
-fn commit_preflight_plan<After, Write>(
+fn commit_preflight_plan<Verify, Write>(
     plan: PreflightTextPlan,
-    mut after_verify_hook: After,
+    mut verify: Verify,
     mut write_plan: Write,
 ) -> Result<(ApplyFileResult, ApplyGuardState, super::TextPreview), AtomicWriteFailure>
 where
-    After: FnMut() -> Result<(), IdenteditError>,
+    Verify: FnMut(&PreflightTextPlan) -> Result<(), IdenteditError>,
     Write: FnMut(&PreflightTextPlan) -> Result<ApplyGuardState, AtomicWriteFailure>,
 {
-    verify_apply_guard_state(&plan.file, &plan.guard_state).map_err(AtomicWriteFailure::from)?;
-    after_verify_hook().map_err(AtomicWriteFailure::from)?;
+    verify(&plan)?;
     let expected_guard = write_plan(&plan)?;
 
     Ok((

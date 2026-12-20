@@ -2,6 +2,48 @@
 
 Use this when structural targeting is too coarse but an exact line location matters. A line anchor checks one line; it does not guard a whole multi-line range.
 
+## Compact reads in a development build
+
+In a checkout, run `cargo run --features guarded -- guarded read --mode line --json --offset 40 --limit 3 example.py`.
+The commands below without the `guarded` prefix still use the installed 0.9.0 protocol.
+
+For each entry in `files`, keep `file` and `base` together. The token covers the resolved path and all bytes, including lines outside the window.
+The string at `lines[i]` comes from original line `first + i` (zero-based index). An empty window has `first: null` and still reports `total` and `base`.
+Add `--anchors` for a parallel array of line anchors. Use `--mode base` for just the path and token, including for binary files.
+
+### Guarded replacement text
+
+A file containing only `"a\n"` has one line. A replacement payload of `"a\n"` supplies two lines, `"a"` and `""`.
+Each LF, CRLF or CR in the payload separates two lines. Use `"a"` to supply just one, even when reading the payload from a file.
+Replacing the only line with `""` leaves a blank line; deleting it leaves an empty file.
+
+Logical line edits keep the file's final newline convention unless the last remaining line is blank and needs a terminator.
+New internal breaks use the first selected line's ending, falling back to the preceding surviving line's ending or LF.
+When replacing through the end of a file without a final newline, a trailing payload break repeats that internal ending. An empty payload uses the preceding surviving line's ending or LF.
+When a bare CR meets a blank line ending in LF, the blank line gets CRLF so both lines survive.
+For example, deleting line 2 of `"a\rb\n\nc"` gives `"a\r\r\nc"`. Replacing line 3 with `"x"` in the same request gives `"a\rx\nc"`.
+
+### Guarded insertions
+
+To add lines, choose one original line and use `--insert-before TEXT` or `--insert-after TEXT`.
+For literal text, use `--boundary start` or `--boundary end` with `--insert TEXT`.
+Both forms require nonempty text. Only the literal form works on an empty file.
+
+Each example starts with the same two-line file, `"a\r\nb"`, with no final newline. Substitute its read token for `TOKEN`.
+
+| Command after `guarded patch example.txt` | Result |
+| --- | --- |
+| `--base TOKEN --lines 1 --insert-before first` | `"first\r\na\r\nb"` |
+| `--base TOKEN --lines 2 --insert-after last` | `"a\r\nb\r\nlast"` |
+| `--current --boundary end --insert=-last` | `"a\r\nb-last"` |
+
+In a mixed file, insertion between lines uses the preceding line's ending. Before line 1 it uses that line's ending.
+After an unterminated last line it uses the nearest preceding ending. If none exists, it uses LF.
+As with replacement, a trailing break in the payload adds a blank line. A literal insertion neither adds nor converts breaks.
+
+`after 1` and `before 2` name the same gap. The file boundaries also coincide with the first and last line gaps.
+An [edit batch](protocol.md#guarded-line-requests-development-builds-only) cannot insert twice at one gap or insert inside or at either edge of a replacement or deletion.
+
 ## Read Anchors
 
 ```bash

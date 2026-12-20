@@ -1,0 +1,55 @@
+use clap::Subcommand;
+use serde::Serialize;
+
+use crate::apply::guarded::{Mode, Receipt, execute};
+use crate::cli::diff::DiffResponse;
+use crate::error::IdenteditError;
+use crate::guarded::plan::FixedPlan;
+
+mod patch;
+mod read;
+
+#[derive(Debug, Subcommand)]
+pub(super) enum Command {
+    /// Read one version per file. Line windows omit terminators and preserve original numbers.
+    Read(read::Args),
+    /// Commit a batch of line or file-boundary edits on the original files.
+    Patch(Box<patch::Args>),
+}
+
+#[derive(Serialize)]
+struct PatchResponse<'a> {
+    #[serde(flatten)]
+    receipt: Receipt<'a>,
+    diff: DiffResponse,
+}
+
+impl Command {
+    pub(super) fn run(self) -> Result<String, IdenteditError> {
+        match self {
+            Self::Read(args) => args.run(),
+            Self::Patch(args) => {
+                let plan = args
+                    .inputs()
+                    .and_then(FixedPlan::bind)
+                    .map_err(patch_failure)?;
+                let mut receipt = execute(&plan, Mode::Commit).map_err(patch_failure)?;
+                let diff = DiffResponse::from_changes(crate::apply::CommittedChanges {
+                    files: std::mem::take(&mut receipt.text),
+                    ..Default::default()
+                });
+                super::serialize_response(&PatchResponse { receipt, diff })
+            }
+        }
+    }
+}
+
+fn patch_failure(error: IdenteditError) -> IdenteditError {
+    match error {
+        failure @ IdenteditError::GuardedFailure { .. } => failure,
+        source => IdenteditError::GuardedFailure {
+            outcome: crate::error::GuardedFailure::Rejected,
+            source: Box::new(source),
+        },
+    }
+}

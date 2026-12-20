@@ -1,0 +1,253 @@
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::invalid;
+use crate::error::IdenteditError;
+
+#[cfg(unix)]
+pub(super) type FileIdentity = (u64, u64);
+#[cfg(not(unix))]
+pub(super) type FileIdentity = PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BaseToken(blake3::Hash);
+
+impl fmt::Display for BaseToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "v1:{}", self.0)
+    }
+}
+
+impl std::str::FromStr for BaseToken {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let hash = value
+            .strip_prefix("v1:")
+            .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+        hash.map(Self)
+            .ok_or("Expected a base token from guarded read")
+    }
+}
+
+impl BaseToken {
+    pub(crate) fn for_bytes(resolved: &Path, bytes: &[u8]) -> Self {
+        let mut hash = blake3::Hasher::new_derive_key("identedit source base v1");
+        for part in [resolved.as_os_str().as_encoded_bytes(), bytes] {
+            hash.update(&(part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        Self(hash.finalize())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub(crate) file: PathBuf,
+    cwd: Option<PathBuf>,
+    pub(crate) resolved: PathBuf,
+}
+
+impl Binding {
+    pub(crate) fn version_mismatch(
+        &self,
+        expected: BaseToken,
+        actual: BaseToken,
+    ) -> IdenteditError {
+        IdenteditError::FilePreconditionFailed {
+            path: self.file.display().to_string(),
+            expected_hash: expected.to_string(),
+            actual_hash: actual.to_string(),
+        }
+    }
+
+    pub(super) fn resolve(file: &Path) -> Result<Self, IdenteditError> {
+        let cwd = if file.is_absolute() {
+            None
+        } else {
+            Some(std::env::current_dir().map_err(|e| IdenteditError::io(Path::new("."), e))?)
+        };
+        let path = cwd
+            .as_ref()
+            .map_or_else(|| file.to_owned(), |cwd| cwd.join(file));
+        let metadata = fs::symlink_metadata(&path).map_err(|e| IdenteditError::io(file, e))?;
+        if !metadata.is_file() {
+            return Err(invalid(format!(
+                "Expected a regular file, not a link or directory: {}",
+                file.display()
+            )));
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("Missing parent directory"))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| invalid("Missing file name"))?;
+        // Resolve '..' through the filesystem, including any preceding directory links.
+        let resolved = fs::canonicalize(parent)
+            .map_err(|e| IdenteditError::io(file, e))?
+            .join(name);
+        Ok(Self {
+            file: file.to_owned(),
+            cwd,
+            resolved,
+        })
+    }
+
+    pub(crate) fn recheck(&self) -> Result<(), IdenteditError> {
+        if Self::resolve(&self.file)? != *self {
+            return Err(IdenteditError::PathChanged {
+                path: self.file.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recheck_location(&self) -> Result<(), IdenteditError> {
+        if Self::resolve(&self.resolved)?.resolved != self.resolved {
+            return Err(IdenteditError::PathChanged {
+                path: self.resolved.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn duplicate_key(
+        &self,
+        opened: Option<&fs::File>,
+    ) -> Result<FileIdentity, IdenteditError> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = match opened {
+            Some(file) => file.metadata(),
+            None => fs::symlink_metadata(&self.resolved),
+        }
+        .map_err(|e| IdenteditError::io(&self.file, e))?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn duplicate_key(
+        &self,
+        _opened: Option<&fs::File>,
+    ) -> Result<FileIdentity, IdenteditError> {
+        fs::canonicalize(&self.resolved).map_err(|e| IdenteditError::io(&self.file, e))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SourceSnapshot {
+    pub(crate) binding: Binding,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) base: BaseToken,
+}
+
+impl SourceSnapshot {
+    pub(crate) fn read(file: &Path) -> Result<Self, IdenteditError> {
+        Self::read_bound(Binding::resolve(file)?)
+    }
+
+    pub(super) fn read_bound(binding: Binding) -> Result<Self, IdenteditError> {
+        let bytes =
+            fs::read(&binding.resolved).map_err(|e| IdenteditError::io(&binding.file, e))?;
+        binding.recheck()?;
+        Ok(Self::from_bytes(binding, bytes))
+    }
+
+    pub(crate) fn from_bytes(binding: Binding, bytes: Vec<u8>) -> Self {
+        let base = BaseToken::for_bytes(&binding.resolved, &bytes);
+        Self {
+            binding,
+            bytes,
+            base,
+        }
+    }
+
+    pub(crate) fn text(&self) -> Result<&str, IdenteditError> {
+        std::str::from_utf8(&self.bytes).map_err(|_| {
+            invalid(format!(
+                "Line editing requires UTF-8: {}",
+                self.binding.file.display()
+            ))
+        })
+    }
+
+    pub(crate) fn check(&self, expected: BaseToken) -> Result<(), IdenteditError> {
+        if self.base != expected {
+            return Err(self.binding.version_mismatch(expected, self.base));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_tracks_full_bytes_and_path_but_not_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        let other = dir.path().join("b");
+        let bytes = b"first\r\nsecond\n\xff";
+        fs::write(&file, bytes).unwrap();
+        fs::write(&other, bytes).unwrap();
+        let read = SourceSnapshot::read(&file).unwrap();
+        assert_eq!(read.bytes, bytes);
+        assert!(
+            SourceSnapshot::read(&other)
+                .unwrap()
+                .check(read.base)
+                .is_err()
+        );
+        fs::write(&file, b"first\nsecond\n\xff").unwrap();
+        assert!(
+            SourceSnapshot::read(&file)
+                .unwrap()
+                .check(read.base)
+                .is_err()
+        );
+        fs::remove_file(&file).unwrap();
+        fs::rename(&other, &file).unwrap();
+        read.binding.recheck().unwrap();
+        SourceSnapshot::read(&file)
+            .unwrap()
+            .check(read.base)
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follow_parent_links_but_refuse_redirection_and_leaf_links() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["one", "two"] {
+            fs::create_dir_all(root.join(name).join("nested")).unwrap();
+            fs::write(root.join(name).join("a"), b"same").unwrap();
+        }
+        let alias = root.join("alias");
+        symlink("one/nested", &alias).unwrap();
+        let file = alias.join("../a");
+        let read = SourceSnapshot::read(&file).unwrap();
+        SourceSnapshot::read(&root.join("one/a"))
+            .unwrap()
+            .check(read.base)
+            .unwrap();
+        fs::remove_file(&alias).unwrap();
+        symlink("two/nested", &alias).unwrap();
+        assert!(read.binding.recheck().is_err());
+        assert!(
+            SourceSnapshot::read(&file)
+                .unwrap()
+                .check(read.base)
+                .is_err()
+        );
+        let leaf = root.join("leaf");
+        symlink("one/a", &leaf).unwrap();
+        assert!(SourceSnapshot::read(&leaf).is_err());
+        fs::remove_file(root.join("one/a")).unwrap();
+        assert!(SourceSnapshot::read(&leaf).is_err());
+    }
+}

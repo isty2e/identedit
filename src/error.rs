@@ -19,6 +19,41 @@ pub struct TargetCandidateContext {
     pub preview: String,
 }
 
+#[cfg(any(test, feature = "guarded"))]
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum GuardedFailure {
+    Rejected,
+    RolledBack {
+        #[serde(serialize_with = "recovery_paths")]
+        restored: Vec<std::path::PathBuf>,
+    },
+    RollbackFailed {
+        #[serde(serialize_with = "recovery_paths")]
+        restored: Vec<std::path::PathBuf>,
+        #[serde(serialize_with = "recovery_paths")]
+        unresolved: Vec<std::path::PathBuf>,
+    },
+}
+
+#[cfg(any(test, feature = "guarded"))]
+fn recovery_paths<S: serde::Serializer>(
+    paths: &[std::path::PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    // A Unicode operand may reach a non-Unicode location through a parent link.
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Name<'a> {
+        Text(&'a str),
+        Native(&'a std::ffi::OsStr),
+    }
+    serializer.collect_seq(paths.iter().map(|path| match path.to_str() {
+        Some(name) => Name::Text(name),
+        None => Name::Native(path.as_os_str()),
+    }))
+}
+
 #[derive(Debug, Error, Diagnostic)]
 pub enum IdenteditError {
     #[error("Failed to read file '{path}': {source}")]
@@ -141,6 +176,22 @@ pub enum IdenteditError {
     #[error("Commit failed and rollback did not fully succeed: {message}")]
     RollbackFailed { message: String },
 
+    #[cfg(any(test, feature = "guarded"))]
+    #[error("{source}")]
+    GuardedInput {
+        origins: Vec<crate::guarded::request::Origin>,
+        #[source]
+        source: Box<IdenteditError>,
+    },
+
+    #[cfg(any(test, feature = "guarded"))]
+    #[error("{source}")]
+    GuardedFailure {
+        outcome: GuardedFailure,
+        #[source]
+        source: Box<IdenteditError>,
+    },
+
     #[error("{source}")]
     EditRequestContext {
         request_pointers: Vec<String>,
@@ -150,6 +201,17 @@ pub enum IdenteditError {
 }
 
 impl IdenteditError {
+    #[cfg(any(test, feature = "guarded"))]
+    pub(crate) fn with_origins(
+        self,
+        origins: impl Into<Vec<crate::guarded::request::Origin>>,
+    ) -> Self {
+        Self::GuardedInput {
+            origins: origins.into(),
+            source: Box::new(self),
+        }
+    }
+
     pub(crate) fn with_request_pointers(self, request_pointers: Vec<String>) -> Self {
         Self::EditRequestContext {
             request_pointers,

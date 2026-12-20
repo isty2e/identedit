@@ -12,6 +12,8 @@ mod receipt;
 mod replacements;
 mod structure_report;
 
+#[cfg(any(test, feature = "guarded"))]
+pub(crate) use preflight::guarded;
 pub(crate) use receipt::EditLocations;
 pub(crate) use structure_report::StructureChanges;
 
