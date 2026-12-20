@@ -1,6 +1,8 @@
 #![cfg(feature = "guarded")]
 
 mod common;
+#[path = "guarded/nodes.rs"]
+mod nodes;
 
 use std::fs;
 

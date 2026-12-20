@@ -1,3 +1,6 @@
+use std::io::Read;
+use std::path::Path;
+
 use clap::Subcommand;
 use serde::Serialize;
 
@@ -11,8 +14,8 @@ mod read;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
-    /// Read one version per file. Line windows omit terminators and preserve original numbers.
-    Read(read::Args),
+    /// Read one version per file, with optional line windows or structural references.
+    Read(Box<read::Args>),
     /// Commit a batch of line or file-boundary edits on the original files.
     Patch(Box<patch::Args>),
 }
@@ -41,6 +44,18 @@ impl Command {
                 super::serialize_response(&PatchResponse { receipt, diff })
             }
         }
+    }
+}
+
+fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {
+    if path == Path::new("-") {
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut bytes)
+            .map_err(|source| IdenteditError::StdinRead { source })?;
+        Ok(bytes)
+    } else {
+        std::fs::read(path).map_err(|e| IdenteditError::io(path, e))
     }
 }
 

@@ -2,6 +2,34 @@
 
 Use this when `patch` is not enough: multiple operations, transactional multi-file edits, structural moves, handle refs, or explicit edit-plan construction.
 
+## Node references in a development build
+
+In a checkout, use `guarded read --mode node` to inspect a symbol or configuration entry. Guarded structural edits are not available yet. The `read → edit → apply` examples below use the installed 0.9.0 format.
+
+For example, if `example.py` defines `Processor.process_data`, read the method with three lines of context. Then use `jq` to pass just its reference and the file’s base to a second invocation:
+
+```bash
+page=$(cargo run --quiet --features guarded -- guarded read --mode node \
+  --symbol Processor.process_data --context 3 --json example.py)
+base=$(jq -r '.files[0].base' <<<"$page")
+jq -c '.files[0].nodes[0].reference' <<<"$page" |
+  cargo run --quiet --features guarded -- guarded read --mode node \
+    --base "$base" --reference - --json example.py
+```
+
+The second read shows the same method without the extra context. It fails if the resolved path or any file byte has changed. Keep the entire `reference` object, including the ordered byte ranges in `spans`. A name or a displayed window alone cannot identify the occurrence.
+
+To list configuration entries, filter by role (`root`, `member`, `element`) and optionally by a key name glob. For example, to see members named `plugins` that intersect the first 20 lines:
+
+```bash
+cargo run --quiet --features guarded -- guarded read --mode node \
+  --kind member --name plugins --context 0 --limit 20 --json settings.toml
+```
+
+In YAML, `--name` matches the decoded text of a scalar key. Use `--name ''` for an empty string. Omitted keys, aliases and collection keys have no name. List them with `--kind member` alone and use their references.
+
+Lists omit source text unless you request `--context N` or `--anchors`. `--offset` and `--limit` select entries before adding context. A TOML table can have declarations on both sides of an unrelated section: its `windows` may show only part of the table, but the reference still includes every contributing declaration. A TOML file with only comments lists its root on the last page. An empty TOML file lists its root on the first page with no lines. `--symbol` checks for a unique match in the whole file before displaying a page.
+
 ## Flow
 
 ```text

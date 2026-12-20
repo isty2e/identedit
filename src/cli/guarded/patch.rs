@@ -1,7 +1,7 @@
-use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use super::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
 use crate::guarded::request::{Base, Edit, FileRequest, Input, Operation, Target};
@@ -60,18 +60,6 @@ struct Inline {
     /// Insert literal text at --boundary.
     #[arg(long, group = "operation", requires = "boundary", value_name = "TEXT")]
     insert: Option<String>,
-}
-
-fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {
-    if path == Path::new("-") {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut bytes)
-            .map_err(|source| IdenteditError::StdinRead { source })?;
-        Ok(bytes)
-    } else {
-        std::fs::read(path).map_err(|e| IdenteditError::io(path, e))
-    }
 }
 
 impl Args {

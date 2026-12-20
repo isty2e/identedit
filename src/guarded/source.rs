@@ -167,7 +167,7 @@ impl SourceSnapshot {
     pub(crate) fn text(&self) -> Result<&str, IdenteditError> {
         std::str::from_utf8(&self.bytes).map_err(|_| {
             invalid(format!(
-                "Line editing requires UTF-8: {}",
+                "Expected UTF-8 text: {}",
                 self.binding.file.display()
             ))
         })

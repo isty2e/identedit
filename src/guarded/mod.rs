@@ -1,4 +1,5 @@
 mod lines;
+pub(crate) mod nodes;
 pub(crate) mod plan;
 pub(crate) mod request;
 pub(crate) mod source;

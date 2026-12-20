@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::error::{IdenteditError, TargetCandidateContext};
 use crate::handle::SelectionHandle;
-use crate::named_structure::{QUALIFIED_NAME_SEPARATOR, QualifiedNames};
+use crate::named_structure::{QualifiedNames, symbol_matches};
 
 const CANDIDATE_PREVIEW_MAX_CHARS: usize = 120;
 const CANDIDATE_CONTEXT_LIMIT: usize = 16;
@@ -25,7 +25,7 @@ pub(super) fn resolve_symbol(
     let matches = handles
         .iter()
         .filter(|handle| {
-            symbol_matches(handle, query, || {
+            symbol_matches(handle.name.as_deref(), query, || {
                 names
                     .get_or_init(|| QualifiedNames::from_handles(handles))
                     .for_handle(handle)
@@ -72,24 +72,6 @@ pub(super) fn build_candidate_contexts(
             preview: preview_for_candidate(candidate),
         })
         .collect()
-}
-
-fn symbol_matches(
-    handle: &SelectionHandle,
-    query: &str,
-    qualified_name: impl FnOnce() -> Option<String>,
-) -> bool {
-    let Some(name) = handle.name.as_deref() else {
-        return false;
-    };
-
-    // A qualified match must end with the separator and the entire opaque name.
-    // This is only a candidate filter; full qualification still decides equality.
-    name == query
-        || (query
-            .strip_suffix(name)
-            .is_some_and(|prefix| prefix.ends_with(QUALIFIED_NAME_SEPARATOR))
-            && qualified_name().is_some_and(|qualified| qualified == query))
 }
 
 fn line_number_for_offset(source_text: &str, offset: usize) -> usize {
@@ -185,7 +167,9 @@ mod tests {
     }
 
     fn symbol_matches(handle: &SelectionHandle, handles: &[SelectionHandle], query: &str) -> bool {
-        super::symbol_matches(handle, query, || qualified_symbol_name(handle, handles))
+        super::symbol_matches(handle.name.as_deref(), query, || {
+            qualified_symbol_name(handle, handles)
+        })
     }
 
     fn named_handle(name: Option<&str>, kind: &str, start: usize, end: usize) -> SelectionHandle {

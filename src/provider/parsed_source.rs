@@ -61,6 +61,22 @@ impl<'source> ParsedSource<'source> {
         }
     }
 
+    #[cfg(any(test, feature = "guarded"))]
+    pub(crate) fn into_occurrences(
+        self,
+    ) -> Result<Vec<super::structure::Occurrence>, crate::error::IdenteditError> {
+        use super::structure::{self, Occurrence};
+
+        match self.representation {
+            Representation::TreeSitter { tree, source, .. }
+            | Representation::Json { tree, source, .. } => structure::from_tree(&tree, source),
+            Representation::Handles(handles) => Ok(handles
+                .into_iter()
+                .map(|h| Occurrence::syntax(h.kind, h.name, h.span))
+                .collect()),
+        }
+    }
+
     pub(crate) fn named_nodes(&self) -> Result<Vec<NamedNode>, NameProjectionError> {
         match &self.representation {
             Representation::TreeSitter { tree, source, .. } => {

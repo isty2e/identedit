@@ -29,6 +29,6 @@ None. This is the first OpenSpec change for the project.
 
 ## Impact
 
-With `--features guarded`, the development build exposes compact reads and immediate multi-file line and file-boundary edits under `guarded`. Preview and inversion operate on in-memory plans in tests. The published CLI and protocol remain in force until cutover. Installation and release are separate decisions.
+With `--features guarded`, the development build can [read and rebind node references](../../../skills/identedit/references/structural-pipeline.md#node-references-in-a-development-build), read line windows and apply multi-file line and file-boundary edits under `guarded`. Preview and inversion operate on in-memory plans in tests. The published CLI and protocol remain in force until cutover. Installation and release are separate decisions.
 
 The change affects CLI users, scripts, saved changesets, agent guidance, and the Rust paths for selection, planning, preflight and reporting. Callers that need to combine or replan work must keep their requests. No background service, new runtime tool, grammar installation change or project-wide compiler check is proposed.
