@@ -1,18 +1,5 @@
-//! Run the opt-in comparison with two release binaries:
-//! `IDENTEDIT_SYMBOL_BASELINE=/path/to/baseline cargo test --locked --release
-//! --test symbol_lookup compare_symbol_lookup_scaling -- --ignored --nocapture`.
-//! The baseline must return unlimited ambiguity candidates and use the same lockfile
-//! and toolchain. Keep this harness in both builds and build the baseline with
-//! `cargo test --locked --release --test symbol_lookup --no-run` so the Cargo
-//! build mode and dependency features match. Timings include process startup,
-//! parsing and JSON output. Large ambiguity cases compare different output policies
-//! using strict projection equivalence, not pure lookup speed. Other cases retain
-//! byte equality. Same-name lookup and diagnostics are not promised linear scaling.
-
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::process::Output;
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -192,276 +179,35 @@ fn symbol_errors_preserve_ordered_duplicate_and_overload_candidates_across_comma
     }
 }
 
-fn run_binary(binary: &Path, args: &[&str]) -> Output {
-    Command::new(binary).args(args).output().unwrap()
-}
-
-fn assert_same_output(actual: &Output, expected: &Output) {
-    assert_eq!(actual.status.code(), expected.status.code());
-    assert!(actual.stdout == expected.stdout, "stdout differs");
-    assert!(actual.stderr == expected.stderr, "stderr differs");
-}
-
-fn assert_ambiguity_projection(actual: &Output, baseline: &Output) {
-    assert_eq!(baseline.status.code(), Some(1));
-    assert_eq!(actual.status.code(), baseline.status.code());
-    assert_eq!(actual.stderr, baseline.stderr);
-    let mut expected: Value = serde_json::from_slice(&baseline.stdout).unwrap();
-    assert_eq!(expected["error"]["type"], "ambiguous_target");
-    let error = expected["error"].as_object_mut().unwrap();
-    let candidates = error.get_mut("candidates").unwrap().as_array_mut().unwrap();
-    let total = candidates.len();
-    assert!(total > 16, "baseline must return unlimited candidates");
-    candidates.truncate(16);
-    error.insert(
-        "candidate_summary".to_string(),
-        json!({"total": total, "omitted": total - 16}),
-    );
-    error.insert(
-        "suggestion".to_string(),
-        json!("Use a more specific selector, or run 'identedit read --json <file>' without --symbol or filters to list all nodes. Add --verbose for bodies; --name matches provider names, not qualified paths. Copy guards and span_hint into patch --json or edit --json."),
-    );
-    let actual: Value = serde_json::from_slice(&actual.stdout).unwrap();
-    assert_eq!(actual, expected);
-}
-
-fn compare_case(
-    baseline: &Path,
-    candidate: &Path,
-    file: &Path,
-    query: Option<&str>,
-    size: usize,
-    label: &str,
-    assert_output: fn(&Output, &Output),
-) {
-    let mut args = vec!["read", file.to_str().unwrap(), "--json"];
-    if let Some(query) = query {
-        args.extend(["--symbol", query]);
-    }
-    let expected = run_binary(baseline, &args);
-    let expected_candidate = run_binary(candidate, &args);
-    assert_output(&expected_candidate, &expected);
-    let response: Value = serde_json::from_slice(&expected.stdout).unwrap();
-    let count = if expected.status.success() {
-        response["summary"]["matches"].as_u64().unwrap()
-    } else {
-        response["error"]["candidates"]
-            .as_array()
-            .map_or(0, |items| items.len() as u64)
-    };
-    let mut samples = [Vec::new(), Vec::new()];
-
-    for trial in 0..5 {
-        for index in if trial % 2 == 0 { [0, 1] } else { [1, 0] } {
-            let binary = [baseline, candidate][index];
-            let start = Instant::now();
-            let actual = run_binary(binary, &args);
-            samples[index].push(start.elapsed());
-            assert_same_output(&actual, [&expected, &expected_candidate][index]);
-        }
-    }
-
-    let medians = samples.each_ref().map(|values| {
-        let mut sorted = values.clone();
-        sorted.sort();
-        sorted[sorted.len() / 2]
-    });
-    println!(
-        "case={label} declarations={size} matches_or_candidates={count} status={} baseline_ms={:.3} candidate_ms={:.3} baseline_samples_ms={:?} candidate_samples_ms={:?}",
-        expected.status.code().unwrap(),
-        medians[0].as_secs_f64() * 1000.0,
-        medians[1].as_secs_f64() * 1000.0,
-        samples[0]
-            .iter()
-            .map(Duration::as_millis)
-            .collect::<Vec<_>>(),
-        samples[1]
-            .iter()
-            .map(Duration::as_millis)
-            .collect::<Vec<_>>()
-    );
-}
-
-fn verify_inventory(baseline: &Path, candidate: &Path, file: &Path, function_count: usize) {
-    let args = ["read", file.to_str().unwrap(), "--json"];
-    let expected = run_binary(baseline, &args);
-    let inventory = successful_json(&expected);
-    assert_same_output(&run_binary(candidate, &args), &expected);
-    let handles = inventory["handles"].as_array().unwrap();
-    assert_eq!(
-        handles
-            .iter()
-            .filter(|handle| handle["kind"] == "function_definition")
-            .count(),
-        function_count
-    );
-    println!(
-        "inventory declarations={function_count} handles={}",
-        handles.len()
-    );
-}
-
 #[test]
-#[ignore = "requires a pinned unlimited-candidate binary in IDENTEDIT_SYMBOL_BASELINE"]
-fn compare_ambiguity_contract_with_unlimited_baseline() {
-    let baseline = std::env::var_os("IDENTEDIT_SYMBOL_BASELINE").unwrap();
-    let baseline = Path::new(&baseline);
-    let candidate = Path::new(env!("CARGO_BIN_EXE_identedit"));
+fn identical_top_level_symbols_report_the_first_sixteen_occurrences_without_writing() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("duplicates.py");
+    let file = file.to_str().unwrap();
+    let source = "def duplicate(): return 0\n".repeat(17);
+    fs::write(file, &source).unwrap();
 
-    for count in [2, 16, 17, 1000] {
-        let source = "def duplicate():\n    return 0\n\n".repeat(count);
-        fs::write(&file, &source).unwrap();
-        for command in ["read", "edit", "patch"] {
-            let mut args = vec![command, file.to_str().unwrap(), "--symbol", "duplicate"];
-            if command == "read" {
-                args.push("--json");
-            } else {
-                args.push("--delete");
-            }
-            if command == "patch" {
-                args.push("--dry-run");
-            }
-            let expected = run_binary(baseline, &args);
-            let actual = run_binary(candidate, &args);
-            if count > 16 {
-                assert_ambiguity_projection(&actual, &expected);
-            } else {
-                assert_same_output(&actual, &expected);
-            }
-            assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    for (command, flag) in [
+        ("read", "--json"),
+        ("edit", "--delete"),
+        ("patch", "--delete"),
+    ] {
+        let output = common::run_identedit(&[command, file, "--symbol", "duplicate", flag]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert!(output.stderr.is_empty(), "{command}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = &response["error"];
+        assert_eq!(error["type"], "ambiguous_target");
+        assert_eq!(
+            error["candidate_summary"],
+            json!({"total": 17, "omitted": 1})
+        );
+        let candidates = error["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 16);
+        for (index, candidate) in candidates.iter().enumerate() {
+            assert_eq!(candidate["qualified_name"], "duplicate");
+            assert_eq!(candidate["line"], index + 1);
         }
-
-        if count == 17 {
-            compare_case(
-                baseline,
-                candidate,
-                &file,
-                Some("duplicate"),
-                count,
-                "projection-contract",
-                assert_ambiguity_projection,
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires a pinned unlimited-candidate release binary in IDENTEDIT_SYMBOL_BASELINE"]
-fn compare_symbol_lookup_scaling() {
-    let baseline = std::env::var_os("IDENTEDIT_SYMBOL_BASELINE")
-        .expect("set IDENTEDIT_SYMBOL_BASELINE to the unlimited-candidate release binary");
-    let baseline = Path::new(&baseline);
-    let candidate = Path::new(env!("CARGO_BIN_EXE_identedit"));
-    for (label, binary) in [("baseline", baseline), ("candidate", candidate)] {
-        println!(
-            "{label}={} blake3={}",
-            binary.display(),
-            blake3::hash(&fs::read(binary).unwrap())
-        );
-    }
-    println!(
-        "platform={}-{} debug_assertions={} trials=5 warmups=1 order=alternating",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        cfg!(debug_assertions),
-    );
-    let dir = tempdir().unwrap();
-
-    for size in [2500, 5000, 10000] {
-        let file = dir.path().join("flat.py");
-        let source = (0..size)
-            .map(|index| format!("def f{index}():\n    return {index}\n\n"))
-            .collect::<String>();
-        fs::write(&file, &source).unwrap();
-        verify_inventory(baseline, candidate, &file, size);
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            None,
-            size,
-            "flat-inventory",
-            assert_same_output,
-        );
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("f0"),
-            size,
-            "flat-bare",
-            assert_same_output,
-        );
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("absent"),
-            size,
-            "flat-missing",
-            assert_same_output,
-        );
-
-        let file = dir.path().join("nested.py");
-        let source = format!(
-            "class Container:\n{}",
-            source
-                .lines()
-                .map(|line| format!("    {line}\n"))
-                .collect::<String>()
-        );
-        fs::write(&file, source).unwrap();
-        verify_inventory(baseline, candidate, &file, size);
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("Container.f0"),
-            size,
-            "nested-qualified",
-            assert_same_output,
-        );
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("Other.f0"),
-            size,
-            "nested-wrong-container",
-            assert_same_output,
-        );
-    }
-
-    for size in [250, 500, 1000] {
-        let file = dir.path().join("same-name.py");
-        fs::write(&file, "def duplicate():\n    return 0\n\n".repeat(size)).unwrap();
-        verify_inventory(baseline, candidate, &file, size);
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("duplicate"),
-            size,
-            "same-name-ambiguity",
-            assert_ambiguity_projection,
-        );
-
-        let file = dir.path().join("same-name-qualified.py");
-        let source = (0..size)
-            .map(|index| format!("class C{index}:\n    def duplicate(self):\n        return 0\n\n"))
-            .collect::<String>();
-        fs::write(&file, source).unwrap();
-        verify_inventory(baseline, candidate, &file, size);
-        compare_case(
-            baseline,
-            candidate,
-            &file,
-            Some("C0.duplicate"),
-            size,
-            "same-name-qualified",
-            assert_same_output,
-        );
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
     }
 }
