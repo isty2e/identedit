@@ -5,6 +5,24 @@ use crate::handle::{SelectionHandle, Span};
 
 pub(crate) const QUALIFIED_NAME_SEPARATOR: &str = ".";
 
+pub(crate) fn symbol_matches(
+    name: Option<&str>,
+    query: &str,
+    qualified_name: impl FnOnce() -> Option<String>,
+) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
+
+    // A qualified match must end with the separator and the entire opaque name.
+    // This is only a candidate filter; full qualification still decides equality.
+    name == query
+        || (query
+            .strip_suffix(name)
+            .is_some_and(|prefix| prefix.ends_with(QUALIFIED_NAME_SEPARATOR))
+            && qualified_name().is_some_and(|qualified| qualified == query))
+}
+
 #[derive(Debug)]
 pub(crate) struct NamedNode {
     pub(crate) span: Span,
@@ -19,10 +37,10 @@ pub(crate) struct NamedKey {
 }
 
 #[derive(Clone, Copy)]
-struct Entry<'a> {
-    span: Span,
-    kind: &'a str,
-    name: &'a str,
+pub(crate) struct Entry<'a> {
+    pub(crate) span: Span,
+    pub(crate) kind: &'a str,
+    pub(crate) name: &'a str,
 }
 
 pub(crate) struct QualifiedNames<'a> {
@@ -60,7 +78,7 @@ impl<'a> QualifiedNames<'a> {
         )
     }
 
-    fn new(mut entries: Vec<Entry<'a>>) -> Self {
+    pub(crate) fn new(mut entries: Vec<Entry<'a>>) -> Self {
         entries.sort_by_key(|entry| (entry.span.start, Reverse(entry.span.end)));
         let leaves = entries.len().max(1).next_power_of_two();
         let mut max_ends = vec![0; leaves * 2];
@@ -98,7 +116,7 @@ impl<'a> QualifiedNames<'a> {
         counts
     }
 
-    fn qualify(&self, target: Entry<'_>) -> String {
+    pub(crate) fn qualify(&self, target: Entry<'_>) -> String {
         let upper = self
             .entries
             .partition_point(|entry| entry.span.start <= target.span.start);

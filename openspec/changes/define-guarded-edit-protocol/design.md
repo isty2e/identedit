@@ -50,7 +50,7 @@ For example, `read --mode line --offset 104 --limit 3 --json task.go` returns a 
 {"file":"task.go","base":"<read token>","total":180,"first":104,"lines":["\t\t}","\t\treturn ctx.Err()","\t}"]}
 ```
 
-Use the same `files` array for one file or many. Return a structural reference once with its context windows. Merge overlapping windows without merging or clipping the reference's spans. A trailing terminator does not create an extra line.
+Use the same `files` array for one file or many. For a node list, [select occurrences by page](specs/source-references/spec.md#requirement-page-the-occurrences-before-adding-context) before adding context. A gap has a place in the list even if it contributes no text. A trailing terminator does not create an extra line. Merge overlapping windows within one hit only. Keep the entire reference even when another hit shows some of the same lines.
 
 `read` and the binder share one source observation: resolved path, raw bytes and a versioned, domain-separated BLAKE3 token over the length-delimited path and full bytes. Derive displayed text, line boundaries, provider input and the token from that buffer. Do not hash normalized newlines or re-open the path to populate a reference. A page from another version cannot extend this observation.
 
@@ -86,6 +86,8 @@ y = 3
 Here `a` has four spans: `[a]`, `x = 1`, `[a.b]` and `y = 3`. Its reference skips the entire `[other]` section. Conversely, `a.a.b = 1` can give `a` and `a.a` identical spans, roles, shapes and even the same key name. Their identities must still distinguish the two positions in the document when read back in a fresh process on the same base. Resolve each reference to one provider-local occurrence during binding. A transient parser ID cannot serve as the external reference.
 
 Expose one reference per displayed occurrence. A kind/name selector on a configuration file matches roles and member keys, never parser kinds such as `key` or `array`. Do not issue or accept raw syntax references for keys, values or comments. Use explicit lines or file boundaries for raw edits. A missing suffix has no reference.
+
+The provider derives a member's optional name from the key, independently of its reference. In YAML use the text of a directly written scalar, before converting it to a number, boolean or null. Decode escapes, folding, indentation and trailing line breaks in the original context. Omitted keys, collections and aliases supply no scalar text of their own. Keep these members in the list, but exclude them from name filters. A decoded empty string is a name.
 
 Keep code names intact. A configuration path starts at a document root and follows zero or more typed segments. With no segments, lookup returns that root. Spell this path `[]` in text, as in `--current --config-path '[]'`. A missing path or blank string is not a root query. `[""]` names an empty key, `[0]` selects the first element and `["0"]` names a key. In a multi-document YAML stream, select the document before using `[]`; the operation cannot pick a document by its shape.
 

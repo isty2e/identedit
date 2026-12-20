@@ -307,14 +307,14 @@ fn object<'a, T: Deserialize<'a>>(
     })
 }
 
-fn object_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(super) fn object_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<T, D::Error> {
     let raw = <&RawValue>::deserialize(d)?;
     decode_object(raw.get().as_bytes()).map_err(serde::de::Error::custom)
 }
 
-fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> serde_json::Result<T> {
+pub(super) fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> serde_json::Result<T> {
     if !bytes.trim_ascii_start().starts_with(b"{") {
         return Err(serde::de::Error::custom("Expected a JSON object"));
     }

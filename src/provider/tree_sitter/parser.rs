@@ -143,7 +143,7 @@ pub(super) fn collect_named_nodes(
     }
 }
 
-fn visit_nodes<'tree>(
+pub(in crate::provider) fn visit_nodes<'tree>(
     root: Node<'tree>,
     source: &[u8],
     visit: &mut impl FnMut(Node<'tree>, Option<String>),

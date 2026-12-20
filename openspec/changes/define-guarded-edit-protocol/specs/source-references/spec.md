@@ -30,12 +30,32 @@ A base token SHALL bind the resolved path and all original file bytes, including
 - **THEN** binding fails without changing either file
 
 ### Requirement: Configuration references identify editable subjects
-A structural read of a configuration file SHALL expose one reference per displayed occurrence, with role `Member`, `Element` or `Root` and value shape `Scalar`, `Mapping` or `Sequence`. Only a member has a key name. The reference SHALL identify the occurrence under its base, not a separate key or value token. Binding SHALL check the subject, identity and complete list of spans.
+A structural read of a configuration file SHALL expose one reference per displayed occurrence, with role `Member`, `Element` or `Root` and value shape `Scalar`, `Mapping` or `Sequence`. Only members can have key names. The reference SHALL identify the occurrence under its base, not a separate key or value token. Binding SHALL check the subject, identity and complete list of spans.
 
 #### Scenario: An array held by a member
 - **WHEN** a caller reads the structure of `{"plugins":["a"]}`
 - **THEN** the document is a mapping root, `plugins` is a sequence member and its child is an unnamed scalar element
 - **AND** neither the key token nor the literal `["a"]` supplies another reference for the member
+
+### Requirement: Match YAML members by scalar key text
+The provider SHALL use the decoded text of a directly written YAML scalar key as the member name. Members without such a key SHALL remain addressable by reference but SHALL NOT match a name filter.
+
+#### Scenario: Omitted and empty YAML keys
+- **WHEN** a YAML mapping has both an omitted key and an explicit `""` key
+- **THEN** the member list includes both entries with distinct references
+- **AND** only the explicit empty string matches an empty name filter
+
+#### Scenario: A key written across lines
+- **WHEN** a YAML member uses a folded block key whose decoded text is `long key`
+- **THEN** the member name and the name filter both use `long key`, including when the page shows only part of the entry
+
+### Requirement: Page the occurrences before adding context
+When listing nodes, the reader SHALL return each matching occurrence once on every page touched by its spans and on no other page. A nonempty span touches the lines containing its bytes. A zero-width span belongs to the line containing the next byte, or the final line at EOF. In an empty file it belongs to the first page without adding a line. Context SHALL NOT select additional occurrences or combine references.
+
+#### Scenario: A root without declarations
+- **WHEN** a TOML file contains only comments and the caller lists its root one line at a time
+- **THEN** the page containing the last line returns the same root reference as an unrestricted list
+- **AND** earlier pages and pages starting past EOF return no root
 
 ### Requirement: One reference for all parts of an occurrence
 A `NodeRef` SHALL carry a nonempty list of distinct, non-overlapping half-open byte spans in source order. Code nodes have one span; a configuration occurrence can have several. The provider SHALL exclude unrelated entries between parts and keep the complete reference even in a partial view. Binding SHALL match the exact list, subject and identity to one occurrence under the observed base. Equal spans alone SHALL NOT establish identity.

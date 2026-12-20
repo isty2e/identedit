@@ -7,6 +7,8 @@ use crate::handle::SelectionHandle;
 mod fallback;
 mod json;
 mod parsed_source;
+#[cfg(any(test, feature = "guarded"))]
+pub(crate) mod structure;
 mod tree_sitter;
 mod util;
 
@@ -82,6 +84,20 @@ impl ProviderRegistry {
     #[cfg(test)]
     pub(crate) fn from_providers(providers: Vec<Box<dyn StructureProvider>>) -> Self {
         Self { providers }
+    }
+
+    #[cfg(any(test, feature = "guarded"))]
+    pub(crate) fn occurrence_provider(
+        &self,
+        path: &Path,
+    ) -> Result<&dyn StructureProvider, IdenteditError> {
+        // TOML and YAML already precede installed grammars. JSON must also
+        // return configuration entries rather than raw syntax tokens.
+        if JsonProvider.can_handle(path) {
+            Ok(&JsonProvider)
+        } else {
+            self.provider_for(path)
+        }
     }
 
     pub fn provider_for(&self, path: &Path) -> Result<&dyn StructureProvider, IdenteditError> {

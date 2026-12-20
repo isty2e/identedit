@@ -39,7 +39,9 @@ model {
         - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[])`
         - `NodeHit = { reference: NodeRef, name: Text?, windows: LineWindow[] }`
 
-        One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Return each structural reference once with its context windows. Merge overlapping windows, never the reference spans. Do not repeat the file or base per row.
+        One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Merge overlapping windows within each hit, never across references. Do not repeat the file or base per row.
+
+        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Looking up a symbol or rebinding a reference uses the whole file.
       """
     }
 
@@ -64,9 +66,13 @@ model {
         - `shape = Scalar | Mapping | Sequence`
         - `identity: NodeIdentity`
 
-        Use one half-open byte span for code. Keep configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts. Only members have key names; an element does not inherit its parent's name.
+        Use one half-open byte span for code. Keep configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
+
+        Only members can have key names. The provider supplies decoded scalar text on the hit, independently of the reference. An omitted YAML key has no name; an explicit empty string has a name of length zero.
 
         Match the complete list, subject and identity under the enclosing base. Even identical ranges and roles can name different parents of a dotted key. The identity distinguishes them across invocations. Bind to [[composition.selection]] without using a process-local ID as the wire identity.
+
+        In the guarded build, `src/provider/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `src/guarded/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
       """
     }
 

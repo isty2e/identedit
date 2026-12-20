@@ -27,6 +27,8 @@ use catalog::{
 use header::HeaderDialect;
 use header::parse_c_cpp_header_with_dialect;
 use parser::parse_with_spec;
+#[cfg(any(test, feature = "guarded"))]
+pub(super) use parser::visit_nodes;
 
 pub struct TreeSitterProvider {
     spec: &'static LanguageSpec,

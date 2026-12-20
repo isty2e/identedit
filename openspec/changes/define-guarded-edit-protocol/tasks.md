@@ -17,7 +17,7 @@ Follow the order below rather than sorting by task number. Tasks 1.3 and 4.4 kee
 
 Start 1.3 any time after 1.2. It must be ready for 2.3, but the line edits do not depend on it.
 
-- [ ] 1.3 Emit compact node windows and bind the complete references from `read` in a fresh process. Cover overlapping symbol context, a sequence member and unnamed child, coincident root and entry spans, same-named parents sharing a dotted declaration, and a table split across windows. Keep adjacent TOML declarations distinct and skip intervening comments and blank lines. Reject stale, incomplete, reordered, repeated, merged and widened ranges. Migrate read examples.
+- [x] 1.3 Emit compact node windows and bind the complete references from `read` in a fresh process. Cover overlapping symbol context, paging zero-width spans, omitted vs empty and multiline YAML keys, a sequence member and unnamed child, coincident root and entry spans, same-named parents sharing a dotted declaration, and a table split across windows. Keep adjacent TOML declarations distinct and skip intervening comments and blank lines. Reject stale, incomplete, reordered, repeated, merged and widened ranges. Migrate read examples.
 
 ## 2. Extend the same plan to batches, structural edits and moves
 
