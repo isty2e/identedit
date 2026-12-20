@@ -1,0 +1,79 @@
+model {
+  source = boundary "01 · Source observation" {
+    summary "One version per resolved path. A small page still names the whole input."
+    description """
+      Open [[view:observations]] for the read models. The binding pass uses the same acquisition rules, not the bytes displayed in a previous command.
+    """
+
+    reader = operation "Observe" {
+      summary "Resolve a path, read it once and derive all views from that buffer."
+      description """
+        Filesystem I/O ends at [[source.snapshot]]. Never reopen for the hash or feed normalized parser text into the base token. A base-only read works on binary input.
+      """
+    }
+
+    snapshot = local "SourceSnapshot" {
+      summary "resolved path · original bytes"
+      description """
+        - `resolved: ResolvedPath`
+        - `bytes: Bytes`
+
+        The source for both the token and displayed windows. The path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
+      """
+    }
+
+    token = exchange "BaseToken" {
+      summary "opaque version of path + entire file"
+      description """
+        - `value: OpaqueToken`
+
+        Derive from a domain tag, a length-delimited resolved path and all original bytes using BLAKE3. A token for another path fails even if the bytes match. Unlike a plan digest, it identifies a source version.
+      """
+    }
+
+    file = exchange "ReadFile" {
+      summary "file · base · selected view"
+      description """
+        - `file: Operand`
+        - `base: BaseToken`
+        - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[])`
+        - `NodeHit = { reference: NodeRef, name: Text?, windows: LineWindow[] }`
+
+        One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Return each structural reference once with its context windows. Merge overlapping windows, never the reference spans. Do not repeat the file or base per row.
+      """
+    }
+
+    window = exchange "LineWindow" {
+      summary "total · first · lines[] · optional anchors[]"
+      description """
+        - `total: LineCount`
+        - `first: LineNo?`
+        - `lines: Text[]`
+        - `anchors: Anchor[]?`
+
+        `first` is one-based and null exactly for an empty page. Text excludes terminators; tabs and spaces survive. `lines[i]` addresses `first + i`. Optional anchors align by index; `Anchor = line + 8 hex digits` covers one line's content.
+      """
+    }
+
+    node = exchange "NodeRef" {
+      summary "ordered ranges · subject · occurrence identity"
+      description """
+        - `spans: NonEmpty<ByteSpan>`
+        - `subject: Syntax(NodeKind) | Config(role, shape)`
+        - `role = Member | Element | Root`
+        - `shape = Scalar | Mapping | Sequence`
+        - `identity: NodeIdentity`
+
+        Use one half-open byte span for code. Keep configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts. Only members have key names; an element does not inherit its parent's name.
+
+        Match the complete list, subject and identity under the enclosing base. Even identical ranges and roles can name different parents of a dotted key. The identity distinguishes them across invocations. Bind to [[composition.selection]] without using a process-local ID as the wire identity.
+      """
+    }
+
+    reader -> snapshot "acquires"
+    snapshot -> token "derives"
+    token -> file "one per file"
+    file -> window "line or context"
+    file -> node "node view"
+  }
+}

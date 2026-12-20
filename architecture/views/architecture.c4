@@ -1,0 +1,86 @@
+views {
+  view index {
+    title '00 · Identedit · Guarded editing proposal'
+    description '''
+      Proposed data flow, not the installed CLI. Open a boundary, then use the top-right details icon on a model for fields and constraints.
+      Blue: caller data. Slate: local values. Amber: plan data. Green: live execution.
+    '''
+    include source, requests, composition, plans, execution, reports
+    include execution -> reports with { title 'Preview or terminal outcome' }
+    rank same { source, requests }
+    rank same { composition, plans }
+    rank same { execution, reports }
+    autoLayout TopBottom 85 115
+  }
+
+  view observations of source {
+    title '01 · Read once, project many views'
+    description 'One version backs all displayed windows. A reference can cover several ranges without selecting the text between them.'
+    include source.*
+    rank same { source.reader, source.snapshot }
+    rank same { source.token, source.file }
+    autoLayout TopBottom 75 100
+  }
+
+  view request-models of requests {
+    title '02 · Requests and original positions'
+    description 'The base belongs to the file entry. The origin belongs to the input occurrence, not the file bucket.'
+    include requests.cli, requests.batch, requests.request, requests.file, requests.origin
+    include requests.edit with { navigateTo edit-forms }
+    rank same { requests.cli, requests.batch }
+    rank same { requests.file, requests.edit }
+    autoLayout TopBottom 75 95
+  }
+
+  view edit-forms of requests.edit {
+    title '02a · Typed targets and operations'
+    description 'An address names the subject. Its role and shape give the operation meaning; the provider checks how to express it in this source.'
+    include requests.edit, requests.lineEdit, requests.structural, requests.config, requests.fragment
+    autoLayout TopBottom
+  }
+
+  view composition-models of composition {
+    title '03 · Which writes conflict?'
+    description 'Check logical targets and actual write claims, not the extent of the selection or the surrounding rendering context.'
+    include composition.*
+    rank same { composition.planner, composition.bound }
+    rank same { composition.write, composition.claim }
+    autoLayout TopBottom 75 95
+  }
+
+  view plan-models of plans {
+    title '04 · What survives a handoff?'
+    description 'Only amber values are encoded. The plan digest is computed over the encoded bytes and retained separately.'
+    include plans.*
+    rank same { plans.codec, plans.artifact }
+    rank same { plans.fixed, plans.file }
+    autoLayout TopBottom 70 85
+  }
+
+  view execution-models of execution {
+    title '05 · What must be checked again?'
+    description 'Green values belong to one invocation. A preview consumes checked evidence without entering the writer.'
+    include execution.*
+    rank same { execution.preflight, execution.checked }
+    rank same { execution.writer, execution.undo }
+    autoLayout TopBottom 75 110
+  }
+
+  view receipt-models of reports {
+    title '06 · Which answer can the caller rely on?'
+    description 'Status comes from execution. Diagnostics and structure changes have independent coverage, even when they use the same parser.'
+    include reports.*
+    rank same { reports.facts, reports.render, reports.result }
+    autoLayout TopBottom 75 100
+  }
+
+  view handoffs {
+    title '07 · From input to execution evidence'
+    description 'Follow a text request. A plan retains fixed effects but no queries. Effect facts support a preview or a completed commit; they do not prove success.'
+    include source.snapshot, requests.batch, composition.bound, plans.fixed, execution.checked, reports.facts
+    rank same { source, requests }
+    rank same { composition, plans }
+    rank same { execution, reports }
+    autoLayout TopBottom 65 90
+  }
+}

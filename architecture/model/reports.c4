@@ -1,0 +1,114 @@
+model {
+  reports = boundary "06 · Caller results" {
+    summary "Status answers what completed. Counts and optional details answer different questions."
+    description """
+      Open [[view:receipt-models]]. A false `changed` on a completed commit is not a retry signal. [[view:stale-retry]] shows why a missing receipt is different.
+    """
+
+    render = operation "Project the result" {
+      summary "Serialize the actual phase. Optional detail never determines the outcome."
+      description """
+        Project a planning failure, publication result, checked preview or transaction outcome. For requested inverse output pair the publisher's receipt with the outcome of that same invocation. Do not infer success from an artifact on disk. Distinguish argument errors and lost stdout from target failures.
+      """
+    }
+
+    observe = operation "Assess proposed buffers" {
+      summary "Diagnose the result and compare structure. Neither decision controls commit."
+      description """
+        Apply [[plans.policy]] to the verified buffers. Diagnose the entire proposal, including raw edits in configuration files. Compare structure only if both projections are available and comparable. Keep a finding even if projection fails. Never reopen targets or treat a planning check as a result observation.
+      """
+    }
+
+    facts = local "EffectFacts" {
+      summary "per-source effects · locations · observations"
+      description """
+        - `files: NonEmptyMap<ResolvedPath, FileFacts>`
+        - `names: Map<ResolvedPath, Operand>`
+        - `FileFacts = { effect: FileEffect, diagnostics: Observation<Finding>, structure: Observation<NamedDelta> }`
+        - `FileEffect = Check | Text(before, after) | Move(destination, stepIndex)`
+        - `locations: LocatedOrigin[]`
+        - `LocatedOrigin = { file, origin, role, span }`
+        - `Observation<T> = OutOfScope | Unavailable(reason) | Checked(T[])`
+
+        Count effects by resolved path. Use the first binding for display, including destinations. Project the input span, origin and role of each [[plans.text]] splice in file order before bounding the list. Preserve repeated locations. These are contributions, not the subject's ranges. Keep both observations per source, including exclusions for checks and whole-file moves. Preserve checked move order.
+      """
+    }
+
+    result = exchange "Edit result" {
+      summary "planned | preview | committed | failure"
+      description """
+        - `Planned(PublishedPlan)`
+        - `Preview { plan_digest, would_change, report }`
+        - `Committed { changed, report, inverse: PublishedPlan? }`
+        - `PublishedPlan = { output, plan_digest }`
+        - `Failed(Failure)`
+
+        Return `status` and the variant fields at the top level. A planned result has `output` and `plan_digest`. For preview or commit use `change_count > 0` for the phase's flag. Include `inverse` on commit exactly when requested, even on a no-op or suppressed diff. It identifies the inverse, not the forward plan. Discovery returns a separate read result.
+      """
+    }
+
+    report = exchange "Effect report" {
+      summary "checked_files · change_count · detail · optional diff"
+      description """
+        - `checked_files: Count`
+        - `change_count: Count`
+        - `locations: Bounded<LocatedOrigin>`
+        - `diagnostics: Coverage<Finding>`
+        - `structure_changes: Coverage<NamedDelta>`
+        - `diff: { text, file_moves }?`
+
+        Keep bounded entries with totals and omitted counts separate from complete diff text and ordered moves. Suppressing diff leaves counts unchanged. Text-only preview rejects any move instead of hiding it.
+      """
+    }
+
+    coverage = exchange "Observation coverage" {
+      summary "checked · unavailable · out of scope"
+      description """
+        - `checked: Count`
+        - `unavailable: Count`
+        - `out_of_scope: Count`
+        - `files: Bounded<FileObservation>`
+        - `entries: Bounded<T>`
+        - `Finding = { file, check, kind, proposedLocation? }`
+
+        Count coverage separately for each report. Retain per-file status, reasons, totals and omissions. No entries may mean no findings, incomplete coverage or omitted detail. An empty list alone cannot distinguish them. A finding names the check, not the validity of the program. Named deltas compare provider observations, not inferred renames.
+      """
+    }
+
+    error = exchange "Failure" {
+      summary "rejected | rolled_back | rollback_failed"
+      description """
+        - `Rejected { error }`
+        - `RolledBack { error, restored }`
+        - `RollbackFailed { error, restored, unresolved }`
+
+        Use bound resolved paths for restored and unresolved entries. A redirected spelling may no longer identify the affected file. For a non-Unicode path, preserve the native units so the caller still receives the outcome and the exact location.
+
+        In `src/apply/preflight/guarded.rs`, `recover` visits installed text replacements in reverse order. It reports a path as restored only after checking the original bytes at that location. A failed check leaves that path unresolved and does not block independent restorations. Never return success flags or a partial success diff.
+      """
+    }
+
+    diagnostic = exchange "Command error" {
+      summary "cause · relevant paths · original input positions · conditional evidence"
+      description """
+        - `type: ErrorKind`
+        - `paths: Operand[]`
+        - `origins: Origin[]`
+        - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | OtherDetail`
+        - `publication: { output, published }?`
+
+        Identify offending operands by their supplied spelling, not a different alias chosen for display. Report publication separately from the cause. A published inverse does not imply success. Preserve the recovery outcome and write error.
+
+        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check or move. Equality proves neither completion nor authorship.
+      """
+    }
+
+    observe -> facts "per-file observations"
+    facts -> render "preview / commit"
+    render -> result "one status"
+    result -> report "preview or commit"
+    result -> error "failure only"
+    report -> coverage "observations"
+    error -> diagnostic "cause"
+  }
+}

@@ -1,0 +1,114 @@
+model {
+  plans = boundary "04 · Fixed plans" {
+    summary "A portable request describes intent. A saved plan is bound to exact local inputs."
+    description """
+      Open [[view:plan-models]]. [[composition.planner]] fixes the effects. A saved plan encodes them; it is neither an editable request nor a lock. An immediate patch can save an inverse without saving the forward plan. See [[view:reverse-edit]].
+    """
+
+    codec = operation "Save or load" {
+      summary "Publish without replacement. Compare the expected digest against the buffer being decoded."
+      description """
+        Stage privately beside a new output path, separate from every target, including absent move destinations. Loading rejects legacy versions, inconsistent records and malformed ranges. Decoding alone does not admit a write.
+      """
+    }
+
+    artifact = local "Plan artifact" {
+      summary "serialized bytes · derived digest"
+      description """
+        - `bytes: Bytes`
+        - `plan_digest: PlanDigest = hash(bytes)`
+
+        Hash the exact published or loaded bytes. Publication supplies `{output, plan_digest}` for a forward or inverse plan. Keep that pair outside the artifact. Preview hashes what it reads. An independent `--expect` pins the artifact, not its author.
+      """
+    }
+
+    fixed = persisted "FixedPlan" {
+      summary "version · inputs · sources"
+      description """
+        - `version: PlanVersion`
+        - `inputs: NonEmpty<InputId>`
+        - `sources: NonEmpty<PlannedSource>`
+
+        The digest table makes [[requests.origin]] resolvable without storing requests. Retain every check, but no selectors, regex programs, `current` or live locks. This same logical value is the output of immediate planning.
+      """
+    }
+
+    inverse = operation "Derive inverse" {
+      summary "Fixed plan + verified originals → fixed plan on the result"
+      description """
+        - `inverse(plan: FixedPlan, originals: Map<ResolvedPath, SourceSnapshot>) → FixedPlan`
+
+        Use the exact inputs checked for this plan. Guard the inverse with the resulting paths, bytes and vacancies. Keep no-op text effects distinct from checks, with no scheduled write. Inverting again recovers the forward effect.
+
+        The result has no locks or permission to write. Save only on request. A failed commit uses [[execution.undo]] instead.
+      """
+    }
+
+    file = persisted "PlannedSource" {
+      summary "resolved subject · aliases · base · fixed action"
+      description """
+        - `subject: ResolvedPath`
+        - `operands: NonEmpty<OperandBinding>`
+        - `base: BaseToken`
+        - `origins: NonEmpty<Origin>`
+        - `action: CheckOnly | Text(TextEffect) | Move(MoveEdge)`
+
+        One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and locations.
+      """
+    }
+
+    operand = persisted "OperandBinding" {
+      summary "absolute spelling or relative spelling with physical cwd"
+      description """
+        - `Absolute(spelling) | Relative(spelling, physicalCwd)`
+
+        Resolve existing parents, reject final links and compare with the separately recorded subject or destination. No inode pin survives across invocations. Rechecking just the first spelling loses conditions on other aliases.
+      """
+    }
+
+    move = persisted "MoveEdge" {
+      summary "destination · initial occupancy · origin"
+      description """
+        - `destination: { operands: NonEmpty<OperandBinding>, resolved: ResolvedPath }`
+        - `initial: Absent | VacatedBy(otherSource)`
+        - `origin: Origin`
+
+        The enclosing source supplies the start path. VacatedBy identifies the source that must move first. A terminal destination must be absent. Share the ordered bindings at each path across incoming and outgoing edges. On reversal retain the bindings at their paths, recompute source tokens and derive the new dependencies.
+      """
+    }
+
+    text = persisted "TextEffect" {
+      summary "File-ordered edits · result digest · reporting scope · attribution"
+      description """
+        - `splices: ordered NonEmpty<Splice>`
+        - `result: ContentDigest`
+        - `reporting: ReportScope`
+        - `Splice = { span: ByteSpan, replacement: Bytes, origin: Origin, role: Edit | Source | Destination }`
+
+        Check bounds on half-open input spans. Each end must be at or before the next start. Copy untouched bytes and emit replacements in stored order. Check the result digest. Keep same-value edits and every tie at a gap. An origin can recur anywhere; never use it as an ordering key.
+
+        Derive one inverse splice per contribution. Replace its output interval with the original slice, keeping origin and file order. Swap Source and Destination, including affixes in the reverse source. At a shared gap, X–Y–X must remain X–Y–X even when the inserted bytes match. See [[view:reverse-edit]].
+      """
+    }
+
+    policy = persisted "ReportScope" {
+      summary "Which observations to request, independent of the rendered splice"
+      description """
+        - `Plain | Structural(providerFamily, grammarPolicy)`
+
+        Choose once per file, including configuration edits and both fragment legs even at EOF. The policy selects syntax rules for the complete result and the provider's named-node comparison for both buffers. A fallback may lack either capability. Plain alone requests neither.
+
+        Keep the observation policy across save and inversion. Store no executable or verdict. Report unavailable capabilities independently. Never substitute the planner's format checks for a result observation.
+      """
+    }
+
+    codec -> artifact "reads / publishes"
+    artifact -> fixed "encodes"
+    inverse -> fixed "returns another plan"
+    fixed -> file "1..*"
+    file -> operand "all spellings"
+    file -> text "text only"
+    file -> move "move only"
+    text -> policy "reporting scope"
+  }
+}

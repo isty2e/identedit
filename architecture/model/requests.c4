@@ -1,0 +1,124 @@
+model {
+  requests = boundary "02 · Request boundary" {
+    summary "Normalize flags or JSON. Separate prior observations from fresh lookups."
+    description """
+      Open [[view:request-models]] for binding and input identity. See [[view:edit-forms]] for valid targets and operations. These are logical types, not a second wire schema.
+    """
+
+    cli = operation "Decode command" {
+      summary "Read · Plan · Patch · Preview · Apply"
+      description """
+        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact; only apply accepts an expected digest. Output flags cannot turn a preview into a write.
+      """
+    }
+
+    batch = local "RequestBatch" {
+      summary "ordered inputs · original positions"
+      description """
+        - `inputs: NonEmpty<(InputId, Request)>`
+        - `InputId = { ordinal: Index, digest: RequestDigest }`
+
+        The ordinal distinguishes identical buffers in one invocation. Hash the input bytes, or the normalized request serialization for flags. Retain duplicates until conflict checking.
+      """
+    }
+
+    request = exchange "Request" {
+      summary "version · files[1..]"
+      description """
+        - `version: RequestVersion`
+        - `files: NonEmpty<FileRequest>`
+
+        One shape for single and multiple files. Reject invalid combinations and unknown, duplicate or null fields at ingress. No completion, preview or repair switches live here.
+      """
+    }
+
+    file = exchange "FileRequest" {
+      summary "file · base · edits[]"
+      description """
+        - `file: Operand`
+        - `base: Observed(BaseToken) | Current`
+        - `edits: Edit[]`
+
+        An empty list contributes a check but permits an incoming fragment. Reject numeric coordinates and [[source.node]] with `current` before grouping. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
+      """
+    }
+
+    origin = local "Origin" {
+      summary "input ordinal · JSON Pointer"
+      description """
+        - `input: InputOrdinal`
+        - `pointer: JsonPointer`
+
+        The ordinal indexes the batch's digest table. Use original positions, not normalized buckets. One fragment move yields two legs with the same origin; a scoped edit or distributed member may contribute multiple splices interleaved with other origins. Retain the contributing file pointer for a check-only entry.
+      """
+    }
+
+    edit = exchange "Edit" {
+      summary "valid target × operation, by family"
+      description """
+        - `Line(LineAddress, LineOp)`
+        - `Structural(StructuralAddress, StructuralOp)`
+        - `Boundary(Start | End, Insert(text))`
+        - `WholeFile(Move(destination))`
+
+        These are alternatives, not optional fields. File boundaries take literal text. Whole-file moves accept binary input. The provider checks structural operations against [[composition.selection]].
+      """
+    }
+
+    lineEdit = local "Line edit" {
+      summary "numbers or anchors · inclusive range or single line"
+      description """
+        - `LineAddress = Numbers(first, last) | Anchors(start, end)`
+        - `LineOp = Replace(text) | Delete | Before(text) | After(text)`
+
+        Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
+
+        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Before/after take one line and nonempty text. `Lines::compose` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. It fixes logical line endings before adding literal file-boundary text.
+      """
+    }
+
+    structural = local "Structural edit" {
+      summary "Resolve one occurrence. Check the operation against its role, shape and source representation."
+      description """
+        - `StructuralAddress = NodeRef | Symbol(Name | ConfigPath) | Selector(kind, name)`
+        - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(FragmentTarget) | Append(value) | ReplaceOrCreate(value)`
+
+        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors use roles and only members have names. Reject raw syntax handles and selectors there. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path. It becomes Replace on a match and can bind a missing suffix on a miss. Regex works on code syntax, including comments and strings.
+      """
+    }
+
+    config = local "ConfigPath" {
+      summary "Document choice · zero or more typed segments"
+      description """
+        - `document: Index?`
+        - `path: Segment[]`
+        - `Segment = Key(text) | Index(number)`
+
+        Start at the selected document. An explicit `[]` selects its root, including under `current`. A missing or blank path does not. `[\"\"]` names an empty key. Reject ambiguity before checking operation support, including a root query across several documents. Never create a root from an empty path. A reference binds independently of path lookup.
+      """
+    }
+
+    fragment = local "FragmentTarget" {
+      summary "destination file · insertion site · literal affixes"
+      description """
+        - `destination: FileRequestRef = Index`
+        - `site: Before(Address) | After(Address) | Start | End`
+        - `Address = StructuralAddress selecting a code syntax node | SingleLine`
+        - `prefix: Text`
+        - `suffix: Text`
+
+        Index the original request's files from zero, never a combined batch or resolved path table. Check the site under that entry's own binding before grouping. Empty affixes add nothing. Do not infer whitespace or drop the deletion if the insertion fails.
+      """
+    }
+
+    cli -> batch "plan / patch"
+    batch -> request "1..*"
+    batch -> origin "attributes"
+    request -> file "1..*"
+    file -> edit "0..*"
+    edit -> lineEdit "line"
+    edit -> structural "structural"
+    structural -> config "path symbol"
+    structural -> fragment "move only"
+  }
+}

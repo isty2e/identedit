@@ -1,0 +1,114 @@
+model {
+  composition = boundary "03 · Request composition" {
+    summary "Check original addresses and conflicting writes before rendering the complete result."
+    description """
+      Open [[view:composition-models]]. The planner receives [[requests.batch]] and [[source.snapshot]] values. Original selectors, write claims and net effects answer different questions.
+    """
+
+    planner = operation "Bind and compose" {
+      summary "Resolve on shared originals. Check claims and operation contracts before freezing effects."
+      description """
+        Resolve request-local file indices before grouping. Check every guard on the shared originals. Expand moves before classifying files. Report a failure for the whole batch or emit one [[plans.fixed]]. A syntax finding about the result is not a planning failure.
+      """
+    }
+
+    bound = local "BoundBatch" {
+      summary "sources by resolved path · move graph · input identities"
+      description """
+        - `sources: NonEmptyMap<ResolvedPath, BoundSource>`
+        - `moves: Map<ResolvedPath, MoveEdge>`
+        - `inputs: NonEmpty<InputId>`
+
+        Conjoin repeated conditions. Reserve both ends of each whole-file move. Allow a destination occupied by the next source of an acyclic chain, but not an independent content edit, duplicate endpoint or cycle.
+      """
+    }
+
+    file = local "BoundSource" {
+      summary "one snapshot · operands · checks · original writes"
+      description """
+        - `snapshot: SourceSnapshot`
+        - `operands: NonEmpty<OperandBinding>`
+        - `checks: Origin[]`
+        - `writes: ResolvedWrite[]`
+        - `reporting: ReportScope`
+
+        Resolve every address on this snapshot. Include incoming legs and same-value assignments. Only a source with no text operations or outgoing whole-file move becomes check-only. A byte check requires no parsing.
+      """
+    }
+
+    selection = local "Structural selection" {
+      summary "One original occurrence · one or more ranges · role and shape"
+      description """
+        - `Syntax(span: ByteSpan, kind)`
+        - `Config(occurrence, spans: NonEmpty<ByteSpan>, role, shape)`
+        - `CreationSite(parentOccurrence | EmptyRoot(document), missingSegments: NonEmpty<Segment>)`
+        - `occurrence: (document, providerLocalId)`
+        - `role = Root | Member | Element`
+        - `shape = Scalar | Mapping | Sequence`
+
+        Resolve queries and [[source.node]] to the same occurrence in the bound document. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup. Only explicit creation of a missing suffix can yield a CreationSite.
+
+        The provider derives the value to replace, entry parts to delete or sequence tail to extend from the occurrence and operation. A root has no parent entry. Reject edits the source cannot express while preserving other entries. Never retry a configuration edit as Syntax.
+      """
+    }
+
+    write = local "ResolvedWrite" {
+      summary "origin · claimed region · intended effect"
+      description """
+        - `origin: Origin`
+        - `claims: NonEmpty<Claim>`
+        - `effect: LiteralEdit | FormatEdit(subject, renderScope, operation) | MoveLeg`
+        - `MoveLeg = Source(removal) | Destination(insertion)`
+
+        Keep same-value claims. Retain the original line range and payload until the other line claims are known. A deletion supplies no lines; an empty replacement supplies one. Regex writes use original match spans. Both move legs share an origin. Derive each format write from the resolved occurrence. Its source ranges, the context needed to render it and the bytes it claims can all differ.
+      """
+    }
+
+    claim = local "Claim" {
+      summary "Spans and gaps · line boundaries · logical targets · paths"
+      description """
+        - `Span(start, endExclusive) | Gap(offset) | LineRange(first, last)`
+        - `Entry(occurrence) | Tail(occurrence) | Missing(parent, suffix) | Path(resolved)`
+
+        Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
+
+        Reserve an opaque root rewrite in full, including a gap for an empty root. Sharing rendering context alone creates no claim.
+      """
+    }
+
+    result = local "ProposedFile" {
+      summary "Original subject · final bytes · literal changes · reporting scope"
+      description """
+        - `subject: ResolvedPath`
+        - `after: Bytes`
+        - `splices: ordered NonEmpty<Splice>`
+        - `reporting: ReportScope`
+
+        Check format writes alone. Require one value per replacement, append or created leaf. Preserve surviving entries, their parents, order and multiplicity. On child deletion in TOML, keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
+
+        For line edits, [[composition.planner]] preserves the combined logical rows, including a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+
+        Reproduce the checked rendering within the claims. Combine with raw writes on the same original. Emit a single file-ordered [[plans.text]] sequence, even when one operation contributes on both sides of another. Only the complete proposal feeds diagnostics.
+      """
+    }
+
+    failure = local "PlanningFailure" {
+      summary "Version · selection · conflict · operation contract"
+      description """
+        - `Input(origin, cause) | Conflict(witnesses)`
+        - `Combined(subject, cause)`
+
+        A conflict reports the responsible original positions in input order, not file order. A combined failure without a unique pair identifies the file. Distinguish failure to parse a required source from provider setup failure.
+      """
+    }
+
+    planner -> bound "all inputs bound"
+    planner -> failure "on rejection"
+    bound -> file "per path"
+    planner -> selection "resolve structure"
+    selection -> write "interpret operation"
+    file -> write "0..*"
+    write -> claim "1..*"
+    file -> result "compose text"
+  }
+}
