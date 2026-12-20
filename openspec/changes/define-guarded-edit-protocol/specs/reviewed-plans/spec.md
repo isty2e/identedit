@@ -1,0 +1,118 @@
+# Spec Delta
+
+## Purpose
+
+Let a caller review fixed edits, hand them to another process and reject execution against different targets or input versions.
+
+## ADDED Requirements
+
+### Requirement: Publish one fixed plan
+`plan` SHALL publish a complete versioned plan at a new output path separate from the targets, without editing them. It SHALL retain concrete conditions, fixed effects, reporting scope and request provenance (input ordinal, digest and attributable positions). Only requests compose. A saved plan SHALL NOT be a request, require the original request to execute, or rerun a selection or repair.
+
+#### Scenario: Hand off without the original request
+- **WHEN** a caller saves a plan from two requests, then removes the request files
+- **THEN** `preview` and `apply` can still check and use the plan on matching inputs
+- **AND** submitting the plan as another input to `plan` fails
+
+#### Scenario: Publication conflict
+- **WHEN** the output already exists or names a planned move destination
+- **THEN** planning fails without overwriting the output or occupying the destination
+
+### Requirement: Check the location and complete version
+Preview and apply SHALL recheck every spelling against its planned resolved path, the original working directory for relative operands and the exact bytes of each source. They SHALL reject platform-detected duplicate files across distinct source paths and final-component symlinks, including dangling ones. They SHALL distinguish absence from an empty file and SHALL NOT silently redirect a path or refresh a condition.
+
+#### Scenario: Equal bytes in two checkouts
+- **WHEN** a relative operand is used from a different working directory containing an identical file
+- **THEN** the command rejects the plan without editing either checkout
+
+#### Scenario: Absolute operand
+- **WHEN** an absolute path still resolves to the planned location with identical bytes but the working directory or inode changed
+- **THEN** those differences alone do not invalidate the plan
+- **AND** redirecting a parent symlink to a different location with identical bytes invalidates it
+
+#### Scenario: Distinct paths become aliases
+- **WHEN** two planned source paths with identical bytes become hard links to the same file before apply on a platform that detects the alias
+- **THEN** apply rejects the batch even though both individual versions still match
+
+#### Scenario: Destination acquired after review
+- **WHEN** a previously absent move destination now contains an empty file or dangling symlink
+- **THEN** the move fails and leaves the entry intact
+
+### Requirement: Identify the reviewed artifact
+`plan` and `preview` SHALL return `plan_digest` in JSON for the exact serialized plan bytes. `apply --expect DIGEST` SHALL require a match against the bytes actually consumed. Without `--expect`, apply SHALL check the supplied plan without asserting a prior review. Unsupported, malformed or inconsistent plans SHALL fail before target mutation.
+
+#### Scenario: Same inputs, different replacement
+- **WHEN** another valid plan for the same input replaces the reviewed plan
+- **THEN** applying with the reviewed digest rejects it, even if all source versions match
+
+#### Scenario: Old changeset
+- **WHEN** a caller submits an unversioned legacy changeset to preview or apply
+- **THEN** the command rejects it and directs the caller to plan from a request
+
+### Requirement: Preserve the order of fixed text edits
+Each text effect SHALL retain a nonempty sequence of literal edits with their origins, roles and half-open input byte spans. Each span SHALL be in bounds and end at or before the next start. Preview and apply SHALL reconstruct the file in stored order, preserving untouched bytes. Loading SHALL NOT regroup edits by origin, reorder or collapse ties, or reapply request conflict rules.
+
+#### Scenario: Invalid edit order
+- **WHEN** the next edit starts before the preceding edit ends, even if sorting could make the spans disjoint
+- **THEN** preview and apply reject the plan before any write
+
+#### Scenario: A gap and a replacement share a boundary
+- **WHEN** deleting `b` and replacing `c` with `XY` takes `abc` to `aXY`
+- **THEN** the saved inverse inserts `b` at offset 1 and replaces `[1,3)` with `c` in the input `aXY`
+- **AND** preview and apply both reconstruct `abc` even though these would conflict as independent requests
+
+### Requirement: Derive a guarded inverse for every plan
+Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL pair each text edit with one inverse edit in file order, retaining its origin. Execution SHALL match undoing the edits last to first. It SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the original bytes and path occupancy. Checks and unchanged text SHALL require no reverse writes.
+
+#### Scenario: Invert a structural no-op
+- **WHEN** a structural edit replaces a value with identical bytes
+- **THEN** its inverse checks the same version and retains the reporting scope without scheduling a write
+- **AND** a check-only entry for those bytes requests no structural reports in either direction
+
+#### Scenario: Contributions from the same operation surround another edit
+- **WHEN** operation X deletes `b` and `d` and operation Y deletes `c` in `abcde`, leaving `ae`
+- **THEN** the saved inverse contains three insertions at byte offset 1, in output order `b` (X), `c` (Y), `d` (X)
+- **AND** preview and apply reconstruct `abcde` as if inserting `d`, `c`, `b` at 1 in memory; no intermediate result reaches the target
+- **AND** inverting again restores the three original spans, replacements, origins and roles
+
+#### Scenario: Repeated bytes do not make locations interchangeable
+- **WHEN** a fixed plan deletes the three `b` bytes of `abbbe` with origins X, Y, X in file order
+- **THEN** the inverse retains that order and all three contributions even though each inserts `b` into the same gap
+
+#### Scenario: Reverse a fragment move
+- **WHEN** a plan removes a fragment from `a.py` and inserts it with literal affixes into `b.py`
+- **THEN** the inverse attributes both legs to the same original request, with `b.py` as source and `a.py` as destination
+- **AND** its source covers the inserted bytes including affixes and its destination names the gap left in `a.py`
+
+#### Scenario: Move chain with an intervening change
+- **WHEN** `A` moves to `B` and `B` moves to a previously absent `C`
+- **THEN** the inverse restores both original files and leaves `C` absent on matching inputs
+- **AND** if `A` is occupied again or `C` has changed before inverse preflight, the entire inverse fails without moving either file
+
+#### Scenario: Undo a repair
+- **WHEN** an edit repairs a file with a syntax error and the matching result is later reversed
+- **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
+
+### Requirement: Keep inverse storage optional
+`patch` and `apply` SHALL NOT save an inverse by default. When requested, they SHALL publish it privately without replacement at a new non-target path before changing any target. On commit they SHALL return `inverse: { output, plan_digest }` for exactly those published bytes if and only if requested. Publication alone SHALL NOT count as a successful edit.
+
+#### Scenario: Pin the inverse at publication
+- **WHEN** a caller requests an inverse and receives `committed`, even with `changed: false` or `--no-diff`
+- **THEN** the returned inverse digest matches the saved inverse's JSON preview on unchanged inputs
+- **AND** substituting another valid plan for the same inputs makes `apply` with that expected digest reject the substitute without writes
+
+#### Scenario: Cannot save the requested inverse
+- **WHEN** the requested inverse path already exists or names a target
+- **THEN** the command refuses the edit without overwriting the output or changing any target
+
+#### Scenario: Commit fails after saving the inverse
+- **WHEN** the command publishes the inverse, writes one file and fails on the next
+- **THEN** the failure reports the published inverse separately from the write error and recovery outcome
+- **AND** recovery uses only the effects that became visible, not the inverse of the complete batch
+
+### Requirement: Diagnose stale input without claiming prior success
+A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, moves, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
+
+#### Scenario: Lost receipt
+- **WHEN** a text edit took effect but the caller never received the receipt and tries the same plan again
+- **THEN** if the same path still holds the different proposed bytes, the retry rejects as stale with `matches_proposed: true` and writes nothing

@@ -1,0 +1,107 @@
+# Spec Delta
+
+## Purpose
+
+Give scripts one way to decide what happened after an immediate edit or a saved plan, regardless of the target type.
+
+## ADDED Requirements
+
+### Requirement: Separate preview from completion
+`preview` SHALL report the checked proposal without changing targets or reserving a write. `patch` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. Only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
+
+#### Scenario: One predicate for every target
+- **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, move or mixed batch
+- **THEN** it is true for every completed commit including no-ops, and false for planning, preview, discovery and failure
+
+#### Scenario: Files changed since preview
+- **WHEN** preview reports `would_change: true` but an unrelated comment in a source changes before apply
+- **THEN** apply rejects the stale plan and reports no committed effect
+
+### Requirement: Match lock access to the requested action
+Preview and check-only sources SHALL use shared locks without requiring write access. A text commit SHALL acquire an exclusive lock before checking the effect, even when all edits cancel out. Contention SHALL fail preflight without writing. No lock SHALL carry over from preview to commit.
+
+#### Scenario: Another reader holds a shared lock
+- **WHEN** a cooperating reader holds a shared lock on a source the caller can read and write
+- **THEN** a preview and a check-only commit can still inspect the source
+- **AND** a text commit reports contention until the reader releases its lock
+
+### Requirement: Count net effects by input file
+The effect count SHALL include one per text file whose final bytes differ from its original, plus one per whole-file move. The phase's effect flag SHALL be true exactly when this count is positive. Each distinct checked source SHALL count once toward coverage even if it has no edits. Operation and location counts SHALL NOT determine the effect.
+
+#### Scenario: Edits cancel out
+- **WHEN** a caller replaces the first line of `a\nb\nc\n` with `a\nb` and deletes the original second line
+- **THEN** preview and commit both count zero changes, while replacing it with `a\nz` instead counts one
+
+#### Scenario: Move chain with a guard
+- **WHEN** two whole-file moves form a chain of identical contents and a third file is only checked
+- **THEN** the batch counts three checked sources and two changes regardless of how many directory entries differ
+
+### Requirement: Preserve reporting scope across execution paths
+JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Structural edits, including configuration operations and both legs of a fragment move, SHALL request both reports even on a no-op. Plain line and boundary edits alone, checks and whole-file moves SHALL request neither. Saved and inverse plans SHALL preserve the policy and scope.
+
+#### Scenario: Same inserted bytes, different operation
+- **WHEN** moving a function to another file's end would insert the same bytes as an independent plain end insertion
+- **THEN** the move requests observations at both ends, but the plain insertion alone requests none at its destination
+
+#### Scenario: Create the first configuration entry
+- **WHEN** creation inserts the first key into either an empty JSON file or `{}`
+- **THEN** both operations request both observations, even if one compiles to a file-boundary insertion
+
+#### Scenario: A raw edit breaks the assembled configuration
+- **WHEN** a configuration replacement passes its own checks but a separate line edit introduces a syntax error detected by the file's recorded checker
+- **THEN** the diagnostic describes the complete proposed file, not the intermediate configuration rendering
+- **AND** the finding alone does not reject the batch, even if the structure comparison is unavailable
+
+### Requirement: Report findings independently of the edit outcome
+Each report SHALL distinguish checked results (including no findings), unavailable checks with reasons, and out-of-scope files. Diagnostics SHALL identify the file, check and finding, with positions in the proposed file when known. A finding or unavailable observation SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. A clean report does not establish compiler acceptance.
+
+#### Scenario: Two deletions empty a Python suite
+- **WHEN** deleting both methods leaves a class with an empty required block under the bundled Python check
+- **THEN** JSON preview reports that finding without writing, and a successful apply reports `committed` with the finding under the same checker
+- **AND** the caller can use a requested inverse even if the edited file cannot be parsed
+
+#### Scenario: Incomplete fragments
+- **WHEN** two replacements each look incomplete in isolation but together form an expression accepted by the checker
+- **THEN** neither intermediate fragment supplies a result diagnostic
+
+#### Scenario: A missing provider after planning
+- **WHEN** the recorded provider is unavailable during apply but the paths, bytes and fixed effects still check out
+- **THEN** the affected observations report unavailability without reselecting targets or blocking the write
+
+### Requirement: Keep optional views separate from outcomes
+JSON preview and commit SHALL include the full text diff and ordered whole-file moves unless suppressed. Suppressing the diff SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. A text-only diff SHALL be a preview of text edits only.
+
+#### Scenario: Mixed batch
+- **WHEN** a batch edits text and moves a binary file
+- **THEN** JSON includes a text diff and a separate move, `--no-diff` preserves counts, and a text-only preview refuses rather than hiding the move
+
+#### Scenario: Observation unavailable
+- **WHEN** a checker finds an empty block but structure extraction fails
+- **THEN** the report retains that finding and marks the structure comparison unavailable rather than reporting zero changes
+
+### Requirement: Distinguish displayed and bound paths
+Diff headers, move entries, locations and observations SHALL use the first supplied spelling of each bound path. Saving and reversing a plan SHALL preserve that choice at each path. An operand failure SHALL identify the offending spelling. Recovery SHALL identify restored and unresolved entries by bound path.
+
+#### Scenario: Two spellings of one path
+- **WHEN** a batch addresses `src/a.py` and then `alias/a.py` through a link to the `src` directory
+- **THEN** both preview and commit use `src/a.py` for the one file, including after loading a saved plan
+- **AND** if the link is redirected between preview and apply, the command rejects the plan and identifies `alias/a.py`
+
+#### Scenario: A guarded source fails a late check
+- **WHEN** a caller supplies `alias/a.py` and the resolved source is busy or has changed during execution
+- **THEN** the error identifies `alias/a.py` and any reported source versions use the same token format as the read
+
+### Requirement: Report physical contributions in plan order
+For each text file, preview and commit reports with locations SHALL project one input span, origin and role per splice in the current plan's order before bounding the list. Repeated origins and equal spans SHALL remain distinct. Location bounds SHALL NOT limit execution or inversion.
+
+#### Scenario: Repeated inverse locations
+- **WHEN** a saved inverse inserts three contributions from X, Y and X at the same offset and all three fit in the report
+- **THEN** preview and commit show three locations at that offset in order X, Y, X and count the changed file once
+
+### Requirement: Report failure at the effect boundary
+The executor SHALL check the whole batch before the first target mutation and recheck affected paths and versions before each write. It SHALL distinguish `rejected` before any target mutation, `rolled_back` after verified restoration and `rollback_failed` when restoration is incomplete or uncertain. It SHALL stop on write failure, attempt safe recovery, and identify affected paths and unresolved effects. Failures SHALL NOT carry success flags.
+
+#### Scenario: Failure after the first write
+- **WHEN** a second write fails after the first succeeded
+- **THEN** the executor reports `rolled_back` only if it can establish restoration of all effects
+- **AND** if another writer replaced the first result, recovery leaves that work intact and reports `rollback_failed` with the unresolved path

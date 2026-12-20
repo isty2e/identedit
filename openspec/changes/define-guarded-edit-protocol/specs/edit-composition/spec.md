@@ -1,0 +1,199 @@
+# Spec Delta
+
+## Purpose
+
+Let callers submit independent edits together and find out whether they can all hold on the same inputs before any target changes.
+
+## ADDED Requirements
+
+### Requirement: Compose requests on shared originals
+`plan` and `patch` SHALL accept the same versioned requests. They SHALL check each entry under its own binding and resolve all targets on one original per resolved file. Grouping inputs SHALL preserve their order, occurrences, local references and original positions. Operations SHALL NOT consume one another's output. A selector identifies a source location, not a required name or role in the result. Reordering independent edits SHALL preserve the proposed bytes and moves.
+
+#### Scenario: Rename a container and edit a member
+- **WHEN** one edit changes just the class name `A` to `B` and another edits the original `A.f` body
+- **THEN** either input order edits the original method and renames the class to `B`
+- **AND** a query for `B.f` cannot use the pending rename to find a target
+
+#### Scenario: One stale contributor
+- **WHEN** two requests for the same file supply incompatible versions, even if one only checks the file
+- **THEN** the batch fails without publishing a plan or changing targets
+
+### Requirement: Preserve the composed logical lines
+Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. CRLF, CR and LF each separate payload lines. Unlike a file terminator, a trailing payload break SHALL produce a final empty line. The planner SHALL preserve an empty final line even when the original file lacks a terminal newline. It SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
+
+#### Scenario: Empty replacement and deletion differ
+- **WHEN** the file contains only `a` without a terminator
+- **THEN** replacing it with `""` yields `"\n"`, replacing it with `"x\n"` yields `"x\n\n"`, and deleting it yields zero bytes
+
+#### Scenario: A surviving blank line becomes the last line
+- **WHEN** the original is `"a\nb\nc"` and the edits replace line 2 with `""` and delete line 3
+- **THEN** either order yields `"a\n\n"`, whereas deleting line 3 alone yields `"a\nb"`
+
+#### Scenario: Two separate line endings would read as one
+- **WHEN** the original is `"a\rb\nz\nc"` and the edits delete line 2 and replace line 3 with `""`
+- **THEN** either order yields `"a\r\r\nc"` with the extra CR contributed by the replacement
+- **AND** replacing line 3 with `"x"` instead yields `"a\rx\nc"`
+
+### Requirement: Distinguish line insertions from literal file boundaries
+A line or file-boundary insertion SHALL supply nonempty text. Before and after SHALL select a single original line. Both spellings of an interior gap SHALL use the preceding line's terminator. At the start, use the first line's ending; at unterminated EOF, use the nearest preceding ending. Use LF if there is no such ending. A file-boundary insertion SHALL use the supplied text literally, without inferring or converting line endings.
+
+#### Scenario: Insert at the end of an unterminated file
+- **WHEN** the original is `"a\r\nb"` and the payload is `"last"`
+- **THEN** inserting after line 2 gives `"a\r\nb\r\nlast"`, while a literal insertion at file end gives `"a\r\nblast"`
+- **AND** these two edits conflict if submitted together
+
+#### Scenario: Empty file
+- **WHEN** the original has zero bytes
+- **THEN** either file boundary permits a literal insertion, both name the same gap, and no line can be selected
+
+### Requirement: Interpret structural operations on the selected subject
+A structural address SHALL resolve to one occurrence, or a supported site for explicit creation. Replace-or-create SHALL require a configuration path and become replacement on a match. Support, claims and effects SHALL depend on the resulting subject and operation, not the address. Configuration references, paths and selectors SHALL target only members, elements or roots. Ambiguity, missing evidence or unsupported operations SHALL reject the batch without a raw fallback.
+
+#### Scenario: Different addresses for one member
+- **WHEN** a reference, a path and a unique member selector by key all select the same mapping entry
+- **THEN** deleting through any of them removes the entry with its separator, and using two together conflicts
+
+#### Scenario: No switch to raw configuration syntax
+- **WHEN** a caller targets the array in `{"plugins":["a"]}` as a raw `array` node or asks to move the `plugins` member as a syntax fragment
+- **THEN** planning fails rather than exposing a second interpretation of that entry
+- **AND** the caller can still request a raw line or file-boundary edit explicitly
+
+#### Scenario: Distinct addresses
+- **WHEN** the same object contains a literal key `a.b` and a nested `b` under `a`
+- **THEN** the one-key and two-key paths select different entries, just as a numeric string key differs from a sequence index
+
+#### Scenario: An ambiguous ancestor blocks creation
+- **WHEN** a caller targets `a.y` in `{"a":{"x":1},"a":{"y":2}}` with creation enabled
+- **THEN** lookup fails at `a` even though only one branch contains `y`
+- **AND** an observed reference that uniquely identifies the `y` member on the matching base permits replacement there
+
+#### Scenario: A sequence is not necessarily an entry
+- **WHEN** the provider selects a document root as a configuration sequence
+- **THEN** it can accept an append but has no parent entry to replace or delete
+- **AND** selecting the sequence as a member of an enclosing mapping instead supplies both an append site and a deletable entry
+
+#### Scenario: Missing child
+- **WHEN** a request creates a missing child and another tries to replace that child in the same batch
+- **THEN** the replacement fails against the original in either order
+
+#### Scenario: Selection requires an unavailable provider
+- **WHEN** the planner cannot resolve a requested symbol because its provider is unavailable
+- **THEN** it rejects the batch without a plan or target writes; an unavailable result diagnostic cannot substitute for selection
+
+### Requirement: Address the document root explicitly
+A configuration path with zero segments (`[]`) SHALL select the document root under either `current` or an observed base. The document selection SHALL be unambiguous before operation checks. A missing or blank path SHALL NOT select the root. Creation SHALL require a nonempty missing suffix.
+
+#### Scenario: Append to a root sequence without a prior read
+- **WHEN** a caller appends `"b"` to path `[]` under `current` in the JSON document `["a"]`
+- **THEN** the root sequence contains `"a"` followed by `"b"`, just as with an observed reference to that root
+- **AND** `[]` cannot replace, delete or create the root, and `[""]` addresses a key rather than the root
+
+#### Scenario: Operation support cannot disambiguate documents
+- **WHEN** a YAML stream contains one mapping and one sequence in separate documents
+- **THEN** appending to `[]` without a document index fails as ambiguous even though only the sequence supports append
+- **AND** selecting the sequence document by index addresses its root without consuming an element index
+
+### Requirement: Distinguish paths from exact occurrences
+Every step of a configuration path SHALL resolve uniquely up to any missing suffix. An exact reference that identifies one occurrence on the matching base SHALL NOT require a unique path. The provider SHALL distinguish occurrences even when their keys and values coincide. The usual operation, format and conflict checks still apply.
+
+#### Scenario: Duplicate keys and equal values
+- **WHEN** a provider exposes both members of `{"a":1,"a":1}`
+- **THEN** the path `a` is ambiguous, but replacing the second member through its reference with `2` produces `{"a":1,"a":2}`
+- **AND** disjoint replacements of the two members can compose, while two replacements of the same occurrence conflict
+
+### Requirement: Confine format-aware writes to the requested changes
+Each member or element replacement, new leaf or append SHALL supply one value. Deletion SHALL remove the entry and necessary separators. The provider SHALL check each payload in context and the combined format edits on the original. It SHALL preserve the parent, order and multiplicity of surviving occurrences and all content outside requested changes. If it cannot establish this, the batch SHALL fail. Independent raw edits are outside this check and can change the final path or role.
+
+#### Scenario: An extra entry hidden by a repeated key
+- **WHEN** a caller replaces the first value in `{"a":1,"a":2}` with `10, "a":99`
+- **THEN** the provider rejects the extra member even though a last-key-wins lookup would still return `2`
+
+#### Scenario: Member containing an array
+- **WHEN** `plugins` selects the member in `{"plugins":["a"],"debug":false}`
+- **THEN** appending `"b"` adds one element, replacing with `[]` keeps the key, and deleting removes the entire member while retaining `debug`
+- **AND** a replacement of `[], "extra": 1` fails even though inserting those bytes could produce valid JSON
+
+#### Scenario: An explicit raw edit of another setting
+- **WHEN** a TOML member edit replaces `a.x` with `10` and a disjoint line edit changes `b.y` to `99`
+- **THEN** the batch includes both writes; preserving siblings while rendering `a.x` does not prohibit the explicit change to `b.y`
+- **AND** the member edit alone cannot introduce that second assignment
+
+#### Scenario: Inserting a table must not reassign a child
+- **WHEN** `[[items]]` with `name = "a"` is followed by `[other]` and then `[items.meta]`, and a caller appends a table named `b`
+- **THEN** a successful append leaves `meta` on the original element
+- **AND** the provider rejects a rendering that attaches `meta` to `b` even if every original byte survives
+
+### Requirement: Preserve explicit TOML containers on child deletion
+After combining format edits, the provider SHALL retain a TOML container with its own surviving declaration, even when empty. An implicit ancestor SHALL disappear exactly when the edits remove its last defining declaration and leave none in its place. This rule applies recursively, including to arrays of tables. The provider SHALL NOT synthesize an empty container for such an ancestor.
+
+#### Scenario: Two deletions remove the last declarations together
+- **WHEN** `a.b.x = 1` and `a.b.y = 2` are the only TOML assignments and a batch deletes both leaves
+- **THEN** neither `a.b` nor `a` remains, in either request order, and any standalone comment between the assignments survives
+- **AND** deleting just one leaf retains both parents and the other leaf
+
+#### Scenario: A header still declares an empty table
+- **WHEN** a caller deletes the only assignment under `[a]`
+- **THEN** the header remains and `a` is an empty table
+
+#### Scenario: The last field and the last element are different targets
+- **WHEN** a document contains one `[[items]]` header with just `name = "a"`
+- **THEN** deleting `items[0].name` leaves the header and one empty table in `items`
+- **AND** deleting `items[0]` instead removes `items`, whereas deleting the only element of `items = [1]` retains the empty array
+
+### Requirement: Compose by write extent, not rendering context
+Each text edit SHALL claim every span and gap it needs on the original before conflict checks. Neither a subject's span list nor the enclosing rendering region is itself a write claim. A conflict on any part SHALL reject the entire batch. An opaque creation SHALL reserve its entire rewrite. Rendering context alone SHALL NOT widen claims or exclude compatible writes. The format writes alone SHALL reproduce the checked rendering and preserve all unclaimed bytes.
+
+#### Scenario: Other edits between the parts of a deletion
+- **WHEN** `a.x = 1`, `other = 3` and `a.y = 2` are separate TOML lines and a batch deletes `a` and sets `other` to `4`
+- **THEN** either request order removes both declarations of `a` and keeps `other = 4`
+- **AND** replacing `a.y` instead of `other` conflicts with the deletion and leaves all three lines untouched
+
+#### Scenario: Two writes inside one rendered object
+- **WHEN** a JSON object has `"a": 1,` and `"b": 2` on separate lines and the batch replaces member `a` with `10` and the line containing `b` with `"b": 20`
+- **THEN** either order keeps both changes even if the provider renders the whole object to check the member edit
+- **AND** a line replacement covering both members instead conflicts with the member edit
+
+#### Scenario: Opaque creation
+- **WHEN** a missing-path creation reserves a document root and a raw edit writes inside that root
+- **THEN** the batch rejects both writes even if the creation alone would copy the raw edit's original bytes unchanged
+
+### Requirement: Preserve write claims before computing differences
+During request composition the planner SHALL reject conflicting writes even when one would leave the original value unchanged. Conflicts include overlapping nonempty replacements or deletions, multiple insertions at one gap, insertion inside or at either end of a replacement or deletion, and incompatible writes to a logical config value. An attributable conflict SHALL identify the original request positions responsible in input order.
+
+#### Scenario: Explicit existing value
+- **WHEN** the original is `x=1, y=2` and two requests set `x=3` and `y=4`
+- **THEN** they compose, but adding `y=2` as an explicit assignment to the first request conflicts with the second
+
+#### Scenario: Two spellings of one gap
+- **WHEN** two edits insert after line 8 and before line 9 at the same boundary
+- **THEN** they conflict, as does an insertion at either edge of a deleted range
+- **AND** adjacent nonempty replacements with no shared bytes do not conflict on adjacency alone
+
+#### Scenario: Same function, different matches
+- **WHEN** two scoped substitutions match separate nonempty spans in the same function
+- **THEN** they can compose, whereas replacing the whole function conflicts with either substitution
+
+### Requirement: Reserve whole-file move paths
+A whole-file move SHALL exclude independent content writes at either endpoint. A destination SHALL be absent or vacated by another move in the same acyclic chain. Duplicate sources, duplicate destinations and cycles SHALL fail.
+
+#### Scenario: Move chain
+- **WHEN** the batch moves `A` to `B` and `B` to an absent `C`
+- **THEN** the original `B` goes to `C` and the original `A` goes to `B`
+- **AND** adding a content edit of `A`, `B` or `C` rejects the batch
+
+### Requirement: Bind both legs of a fragment move
+A fragment destination SHALL identify a file entry in its own request. Before grouping, the planner SHALL check the address form against that entry's base. It SHALL attribute both legs to one move and accept or reject them together. Only after expansion SHALL it classify a source as check-only if it has no local or incoming edits.
+
+#### Scenario: Fragment destination conflicts
+- **WHEN** another edit claims the insertion gap of a cross-file fragment move
+- **THEN** the conflict rejects the entire move, including its source deletion
+
+#### Scenario: Destination has no local edits
+- **WHEN** a node moves from `a.py` to the end of `b.py` and the destination entry has `edits: []`
+- **THEN** the plan includes both the removal and the insertion, each guarded by its own file version
+- **AND** if the destination version is stale, neither leg executes
+
+#### Scenario: Combine two requests with local references
+- **WHEN** two requests each refer to file entry 1 in their own `files` array
+- **THEN** combining the requests preserves both destinations regardless of input order
+- **AND** a missing entry in one request cannot be supplied by the other
