@@ -1,0 +1,115 @@
+views {
+  dynamic view guarded-apply {
+    variant sequence
+    title 'A · Review once, apply the exact artifact'
+    description 'A fresh patch uses the same planner and preflight but skips plan publication and reload.'
+    caller -> source.reader 'Read a window'
+    caller <- source.reader 'One base token and ordered text'
+    caller -> requests.cli 'plan: combine original requests'
+    requests.cli -> composition.planner 'Bind every condition and edit'
+    composition.planner -> source.reader 'Acquire one original per path'
+    composition.planner <- source.reader 'Bytes and resolved paths'
+    requests.cli <- composition.planner 'Fixed effects and reporting scope'
+    requests.cli -> plans.codec 'Publish at a new path'
+    plans.codec -> reports.render 'Published path and digest'
+    caller <- reports.render 'planned + output + plan_digest'
+    caller -> requests.cli 'preview: inspect the saved file'
+    requests.cli -> plans.codec 'Read and hash the artifact'
+    requests.cli <- plans.codec 'Fixed plan and digest'
+    requests.cli -> execution.preflight 'Recheck the decoded plan'
+    requests.cli <- execution.preflight 'Checked preview facts, locks released'
+    requests.cli -> reports.render 'Preview facts and artifact digest'
+    caller <- reports.render 'Preview + digest + diff + findings'
+    caller -> requests.cli 'apply --expect reviewed digest'
+    requests.cli -> plans.codec 'Match and decode the same buffer'
+    requests.cli -> execution.preflight 'Recheck on fresh locked inputs'
+    requests.cli <- execution.preflight 'Checked batch with live guards'
+    requests.cli -> execution.writer 'Consume batch'
+    execution.writer -> reports.render 'Committed effects and observations'
+    caller <- reports.render 'Committed + changed + findings'
+  }
+
+  dynamic view failed-commit {
+    variant sequence
+    title 'B · Failure after a visible rename'
+    description 'The original B moves to C before A can occupy B. The second step fails; another writer has since replaced C.'
+    caller -> requests.cli 'A to B, B to C, C absent'
+    requests.cli -> execution.preflight 'Check both sources and endpoints'
+    requests.cli <- execution.preflight 'Admitted batch, tail first'
+    requests.cli -> execution.writer 'Consume batch'
+    execution.writer -> workspace 'Recheck B and vacant C; rename B to C'
+    execution.writer <- workspace 'Visible: record rollback entry and installed guard'
+    execution.writer -> workspace 'Recheck A and now vacant B; rename A to B'
+    execution.writer <- workspace 'Rejected before second rename'
+    execution.writer -> workspace 'Check installed C and vacancy of B before undo'
+    execution.writer <- workspace 'C changed: leave it intact' {
+      notes 'If C still matched, restore C to B without replacement and verify original occupancy and bytes before reporting rolled_back.'
+    }
+    execution.writer -> reports.render 'Recovery incomplete for B and C'
+    caller <- reports.render 'rollback_failed + unresolved paths'
+  }
+
+  dynamic view stale-retry {
+    variant sequence
+    title 'C · Receipt lost after a successful write'
+    description 'This trace explains an accidental retry. Inspect current state rather than automatically resubmitting a command.'
+    execution.writer -> workspace 'Install the planned text'
+    execution.writer -> reports.render 'Commit completed; stdout is lost'
+    caller -> requests.cli 'Retry the same saved plan and digest'
+    requests.cli -> plans.codec 'Check digest and decode the artifact'
+    requests.cli -> execution.preflight 'Recheck the source'
+    execution.preflight -> workspace 'Read the complete verified path'
+    execution.preflight <- workspace 'Not the original; equals proposed bytes'
+    execution.preflight -> reports.render 'Stale input; no second write'
+    caller <- reports.render 'rejected + matches_proposed: true' {
+      notes 'The bytes do not identify the writer. An immediate current append would bind again and could duplicate the change.'
+    }
+  }
+
+  dynamic view reverse-edit {
+    variant sequence
+    title 'D · Undo interleaved edits'
+    description 'One operation contributes before and after another. Preserve file order across handoff and inversion. For a partial commit use B instead.'
+    caller -> requests.cli 'Apply a saved plan with an explicit inverse output path'
+    requests.cli -> plans.codec 'Read and decode the forward plan'
+    requests.cli -> execution.preflight 'Check the forward plan on abcde'
+    requests.cli <- execution.preflight 'Delete b (X), c (Y), d (X) to get ae'
+    requests.cli -> plans.inverse 'Derive from the plan and checked original'
+    requests.cli <- plans.inverse 'At offset 1 of ae, emit b (X), c (Y), d (X)' {
+      notes 'In place, insert d, then c, then b at 1. Grouping by origin yields abdce or acbde. Install only the complete result.'
+    }
+    requests.cli -> plans.codec 'Publish privately without replacement'
+    requests.cli <- plans.codec 'Inverse output and digest; no target writes yet'
+    requests.cli -> execution.writer 'Commit the checked forward batch'
+    requests.cli <- execution.writer 'Installed ae'
+    requests.cli -> reports.render 'Combine commit outcome and inverse receipt'
+    caller <- reports.render 'Committed + inverse { output, plan_digest }'
+    caller -> requests.cli 'Apply inverse with its returned digest'
+    requests.cli -> plans.codec 'Check digest and decode the same bytes'
+    requests.cli -> execution.preflight 'Check the complete result state again'
+    requests.cli <- execution.preflight 'Verified ae and reconstructed abcde' {
+      notes 'A mismatch here rejects the whole inverse before any write.'
+    }
+    requests.cli -> execution.writer 'Commit the checked inverse'
+    execution.writer -> reports.render 'Restored abcde'
+    caller <- reports.render 'Committed; locations at 1 in order X, Y, X'
+  }
+
+  dynamic view structural-reports {
+    variant sequence
+    title 'E · A finding is not a failed write'
+    description 'The destination has no local edits. The incoming move makes it a structural participant even at a file boundary.'
+    caller -> requests.cli 'Move the last method to the end of another file'
+    requests.cli -> composition.planner 'Bind both files and expand the move'
+    composition.planner -> source.reader 'Read both original versions'
+    requests.cli <- composition.planner 'Two text effects, both structural'
+    requests.cli -> execution.preflight 'Check the complete batch under locks'
+    execution.preflight -> reports.observe 'Inspect both final buffers and compare structure'
+    execution.preflight <- reports.observe 'Source class now has an empty block'
+    requests.cli <- execution.preflight 'Admitted batch with the finding'
+    requests.cli -> execution.writer 'Commit both effects'
+    requests.cli <- execution.writer 'Both writes complete'
+    requests.cli -> reports.render 'Report the outcome and the finding'
+    caller <- reports.render 'Committed, changed, proposed location of empty block'
+  }
+}

@@ -1,0 +1,30 @@
+specification {
+  element boundary {
+    notation 'Responsibility within the proposed CLI'
+    style { color indigo }
+  }
+  element participant {
+    notation 'Outside the editing protocol'
+    style { color gray }
+  }
+  element operation {
+    notation 'Operation and decision owner'
+    style { color indigo; shape component }
+  }
+  element exchange {
+    notation 'Caller input or output'
+    style { color blue }
+  }
+  element local {
+    notation 'In-memory value'
+    style { color slate }
+  }
+  element persisted {
+    notation 'Part of a saved plan'
+    style { color amber }
+  }
+  element live {
+    notation 'Valid only for this execution'
+    style { color green }
+  }
+}

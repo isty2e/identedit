@@ -1,0 +1,5 @@
+{
+  "$schema": "https://likec4.dev/schemas/config.json",
+  "name": "identedit-guarded-edit",
+  "title": "Identedit · Guarded edit protocol (proposal)"
+}

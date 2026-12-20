@@ -1,0 +1,34 @@
+# Proposal
+
+## Why
+
+An agent can preview an edit in one checkout and apply it to another with identical files. Agents also have to copy per-line metadata to reuse a read, and saving a plan can erase distinctions needed to combine edits safely.
+
+## What Changes
+
+- **BREAKING**: Return a reusable file version with compact numbered source. Distinguish edits against that observation from edits against the current file.
+- **BREAKING**: Compose requests before rendering changes. Replace `edit` and saved-plan `merge` with `plan` over one or more requests. Let `patch` run the same batch immediately, including multi-file edits.
+- **BREAKING**: Resolve code symbols, configuration paths and observed references through the same selection step. Configuration references identify members, elements and roots rather than raw syntax nodes. One reference can cover several ranges without claiming the text between them, or distinguish entries that share a path.
+- **BREAKING**: Report findings about the proposed syntax in preview and commit results instead of treating them as write failures. Keep source conditions, selection, conflict and operation checks mandatory.
+- **BREAKING**: Bind saved plans to paths, exact input versions and fixed effects. Use `preview` to inspect a plan and `apply` to execute it, with an option to require the exact plan reviewed. Reject old changesets rather than guessing their missing conditions.
+- Derive a guarded inverse for every plan from its verified inputs and fixed effects. Preserve file order when contributions from several requests undo at the same gap. Save the inverse only on request and return its path and digest on commit.
+- **BREAKING**: Give all edit targets the same execution results. Distinguish a preview, a successful no-op, a rejection and an incomplete recovery.
+
+## Capabilities
+
+### New Capabilities
+
+- `source-references`: Read compact source windows and distinguish historical references from current lookups.
+- `edit-composition`: Resolve edits on shared originals, check their effects and explain conflicts.
+- `reviewed-plans`: Save and inspect fixed changes and check their identity and input versions on use.
+- `edit-execution`: Execute immediate and deferred changes and report their effects and failure states.
+
+### Modified Capabilities
+
+None. This is the first OpenSpec change for the project.
+
+## Impact
+
+With `--features guarded`, the development build exposes compact reads and immediate multi-file line and file-boundary edits under `guarded`. Preview and inversion operate on in-memory plans in tests. The published CLI and protocol remain in force until cutover. Installation and release are separate decisions.
+
+The change affects CLI users, scripts, saved changesets, agent guidance, and the Rust paths for selection, planning, preflight and reporting. Callers that need to combine or replan work must keep their requests. No background service, new runtime tool, grammar installation change or project-wide compiler check is proposed.

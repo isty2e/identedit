@@ -1,0 +1,24 @@
+model {
+  caller = participant 'Agent or script' {
+    description 'Keeps original requests for composition and the expected digest for a reviewed apply.'
+  }
+  workspace = participant 'Working files' {
+    description 'Resolved paths, bytes and directory entries. Another process can change them between commands.'
+    style { shape storage }
+  }
+
+  source.file -> requests.file 'Read token and addresses' {
+    description 'The caller chooses an observed version or an explicit current lookup.'
+  }
+  requests.batch -> composition.bound 'Requests with origins'
+  source.snapshot -> composition.bound 'Original bytes per path'
+  composition.bound -> plans.fixed 'Check operations and freeze effects'
+  composition.failure -> reports.render 'Reject with original positions'
+  composition.planner -> execution.preflight 'patch: in memory'
+  plans.fixed -> execution.checked 'Recheck under locks'
+  execution.checked -> plans.inverse 'Verified originals and fixed plan'
+  plans.codec -> reports.render 'Publication evidence or load failure'
+  execution.preflight -> reports.observe 'Checked buffers and reporting scope'
+  execution.checked -> reports.facts 'Effects and observations'
+  execution.terminal -> reports.render 'Terminal outcome'
+}

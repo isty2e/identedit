@@ -1,0 +1,80 @@
+model {
+  execution = boundary "05 · Preflight and commit" {
+    summary "Only the transaction can write. Decoding a plan or previewing it grants no later write."
+    description """
+      Open [[view:execution-models]] to see which evidence expires. See [[view:guarded-apply]] and [[view:failed-commit]] for the two paths after preflight.
+    """
+
+    preflight = operation "Check fixed effects" {
+      summary "Lock in stable order. Recheck paths, source versions, aliases, vacancies and reconstructed bytes."
+      description """
+        Both paths enter with a [[plans.fixed]]. Recheck every spelling and repeat platform duplicate-file detection. Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch before writing. Observations use these buffers but do not decide admission.
+      """
+    }
+
+    checked = live "CheckedBatch" {
+      summary "live sources · fixed execution order · effect facts"
+      description """
+        - `plan: &FixedPlan`
+        - `sources: NonEmptyMap<ResolvedPath, CheckedSource>`
+        - `order: Step[]`
+        - `Step = { expected: Map<ResolvedPath, EntryState>, action: Replace | Rename }`
+        - `EntryState = Absent | Present(contentDigest, liveIdentity)`
+        - `effects: EffectFacts`
+
+        Exists only under the current locks. Preview projects its evidence and releases it. For requested inverse output, pass the plan and these original snapshots to [[plans.inverse]] before commit. Commit consumes the batch once. Move chains run from the vacant end; each step expects the state left by earlier steps.
+      """
+    }
+
+    checkedFile = live "CheckedSource" {
+      summary "held lock · original state · checked action"
+      description """
+        - `lock: Shared(FileLock) | Exclusive(FileLock)`
+        - `original: SourceSnapshot`
+        - `binding: &PlannedSource`
+        - `originalState: Present(contentDigest, liveIdentity)`
+        - `action: CheckOnly | Text(proposedBytes) | Rename(destination)`
+
+        Preview and check-only sources need only shared read access. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Checks and unchanged text produce no steps. Only the latter can request observations.
+
+        Borrow all operand spellings from the admitted plan. Recheck resolution and expected state before each write. Report the failing spelling and use path-bound source tokens for version mismatches.
+      """
+    }
+
+    writer = operation "Commit or recover" {
+      summary "Replace text or move without clobbering. Stop on failure and unwind confirmed effects."
+      description """
+        The visibility point is replacement or rename. Account for each visible effect before directory sync. If no installed guard can be established, mark the path unresolved instead of attempting a blind reversal. Respect observed competing writes. Advisory locks do not provide a global filesystem snapshot.
+      """
+    }
+
+    undo = live "UndoEntry" {
+      summary "inverse action · expected post-write state"
+      description """
+        - `Replace { path, originalBytes, installed: Present(contentDigest, liveIdentity) }`
+        - `Rename { from, to, moved: Present(contentDigest, liveIdentity) }`
+
+        Record the installed content digest and live identity at visibility. Unwind in reverse order. Require the installed file to match and recheck vacancy at the original name immediately before a reverse rename. Never rely on a past vacancy flag. A full inverse cannot replace this log.
+      """
+    }
+
+    terminal = live "ExecutionOutcome" {
+      summary "committed · rejected · restored · unresolved"
+      description """
+        - `Committed(EffectFacts) | Rejected(cause)`
+        - `RolledBack(cause, restored)`
+        - `RollbackFailed(cause, restored, unresolved)`
+
+        These outcomes describe target mutation. The CLI retains any publication receipt separately and passes both to [[reports.render]]. Reject before the first target effect. After failure verify original bytes and occupancy; mark uncertain or contested paths unresolved. A lost receipt is not a fifth outcome.
+      """
+    }
+
+    preflight -> checked "all checks pass"
+    preflight -> terminal "rejected"
+    checked -> checkedFile "one per source"
+    checked -> writer "commit only"
+    writer -> undo "record each effect"
+    writer -> terminal "finish or recover"
+    undo -> terminal "verify reversal"
+  }
+}

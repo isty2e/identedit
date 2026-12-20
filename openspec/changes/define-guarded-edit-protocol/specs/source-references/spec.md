@@ -1,0 +1,75 @@
+# Spec Delta
+
+## Purpose
+
+Let a caller reuse a source observation for editing without copying file names, hashes and anchors for every line.
+
+## ADDED Requirements
+
+### Requirement: Compact source windows
+A line read SHALL return the file, one opaque base token, total line count, first returned line number and ordered line texts without terminators. JSON SHALL use an array of strings. Text output SHALL number the lines. Anchors SHALL be opt-in. A window and its token SHALL describe the same observation.
+
+#### Scenario: Read part of a file
+- **WHEN** a caller requests lines 104 through 106 of a longer file
+- **THEN** the first number is 104 and the three texts retain tabs, blank lines and trailing spaces
+- **AND** the caller can address line 105 using that number and the single base token
+
+#### Scenario: Nothing to display
+- **WHEN** an otherwise valid window starts beyond the last line, including in an empty file
+- **THEN** the result has no lines, a null first number, the actual total and a usable base token
+
+### Requirement: Versioned references
+A base token SHALL bind the resolved path and all original file bytes, including line endings and bytes outside the view. Numeric line ranges and references to observed nodes SHALL require that token. Every supplied reference and guard SHALL match the bound source; failure SHALL NOT fall back to a new lookup.
+
+#### Scenario: Unseen change
+- **WHEN** only a line ending outside the displayed window changes before a request uses the token
+- **THEN** the request fails as stale even if the selected text is unchanged
+
+#### Scenario: Equal content elsewhere
+- **WHEN** a caller supplies a token for a different resolved path containing identical bytes
+- **THEN** binding fails without changing either file
+
+### Requirement: Configuration references identify editable subjects
+A structural read of a configuration file SHALL expose one reference per displayed occurrence, with role `Member`, `Element` or `Root` and value shape `Scalar`, `Mapping` or `Sequence`. Only a member has a key name. The reference SHALL identify the occurrence under its base, not a separate key or value token. Binding SHALL check the subject, identity and complete list of spans.
+
+#### Scenario: An array held by a member
+- **WHEN** a caller reads the structure of `{"plugins":["a"]}`
+- **THEN** the document is a mapping root, `plugins` is a sequence member and its child is an unnamed scalar element
+- **AND** neither the key token nor the literal `["a"]` supplies another reference for the member
+
+### Requirement: One reference for all parts of an occurrence
+A `NodeRef` SHALL carry a nonempty list of distinct, non-overlapping half-open byte spans in source order. Code nodes have one span; a configuration occurrence can have several. The provider SHALL exclude unrelated entries between parts and keep the complete reference even in a partial view. Binding SHALL match the exact list, subject and identity to one occurrence under the observed base. Equal spans alone SHALL NOT establish identity.
+
+#### Scenario: One table in separate sections
+- **WHEN** a TOML document contains `[a]`, `[other]` and `[a.b]` in that order
+- **THEN** the reference for `a` covers its own section and the `a.b` section without covering `other`
+- **AND** binding rejects a shortened, reordered or enclosing range list even with the original base and identity
+
+#### Scenario: The same declaration contributes to two parents
+- **WHEN** `a.a.b = 1` supplies the same source range for the mappings `a` and `a.a`
+- **THEN** their identities distinguish them even though both are mapping members named `a`
+- **AND** binding each reference in a fresh process on the same base selects the same occurrence as its own path without claiming the whole declaration for every edit
+
+### Requirement: Keep TOML declaration boundaries in references
+For a TOML table or array of tables spanning multiple declarations, the provider SHALL keep one span per contributing header or assignment, even for adjacent declarations. It SHALL exclude standalone comments and blank lines between declarations.
+
+#### Scenario: Declaration boundaries survive a compact read
+- **WHEN** `a.x = 1` and `a.y = 2` are consecutive TOML assignments or separated by a blank line and a standalone comment
+- **THEN** the reference for `a` contains two spans, one per assignment, even when the display uses one window
+- **AND** binding rejects a single combined span in either case
+
+### Requirement: Explicit binding time
+Each source entry SHALL specify either an observed base or `current`. Only explicit `current` permits a lookup without a prior version. Queries SHALL resolve uniquely against the entire eligible source, not just a displayed page. A current anchored range SHALL check both supplied endpoints, not claim prior knowledge of the interior. Binding SHALL fix the complete version for subsequent use.
+
+#### Scenario: No borrowed base
+- **WHEN** two entries name the same file and one uses a numeric line with `current` while the other supplies a matching token
+- **THEN** the numeric edit is invalid in either order, even when both paths resolve to the same file
+
+#### Scenario: Current versus observed lines
+- **WHEN** the interior of a range changed before binding but both endpoint anchors still match
+- **THEN** an explicit current anchored edit targets the current range and an edit using the old base is rejected
+- **AND** bare line numbers with `current` are rejected
+
+#### Scenario: Partial view of duplicate names
+- **WHEN** only one of two matching definitions appears in the displayed page
+- **THEN** a query matching both fails as ambiguous rather than picking the visible one
