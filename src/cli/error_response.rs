@@ -28,7 +28,7 @@ struct CandidateSummary {
 struct Publication {
     #[serde(serialize_with = "crate::guarded::source::report_path")]
     output: std::path::PathBuf,
-    published: bool,
+    published: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,9 +129,15 @@ fn guarded_cause(cause: &IdenteditError) -> ErrorResponse {
 fn error_response(error: &IdenteditError) -> ErrorResponse {
     match error {
         #[cfg(any(test, feature = "guarded"))]
-        IdenteditError::PlanPublication { output, published, source } => {
+        IdenteditError::PlanPublication { output, installation, source } => {
+            use crate::error::PlanInstallation;
             let mut response = guarded_cause(source);
-            response.error.publication = Some(Publication { output: output.clone(), published: *published });
+            let published = match installation {
+                PlanInstallation::NotInstalled => Some(false),
+                PlanInstallation::Unconfirmed => None,
+                PlanInstallation::Installed => Some(true),
+            };
+            response.error.publication = Some(Publication { output: output.clone(), published });
             response
         },
         #[cfg(any(test, feature = "guarded"))]

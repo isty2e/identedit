@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::plan::{FixedPlan, LoadedPlan, Origin, ReportScope, Role};
+use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, ReportScope, Role};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::apply::guarded::{Mode, execute};
@@ -99,6 +99,19 @@ fn python_reporting() -> ReportScope {
     }
 }
 
+fn inverse_for(
+    plan: &FixedPlan,
+    originals: &[SourceSnapshot],
+) -> Result<FixedPlan, IdenteditError> {
+    let mut reversed = InverseSources::default();
+    for original in originals {
+        let source = plan.source(&original.binding.resolved);
+        let output = source.materialize(original, Some(&mut reversed))?;
+        assert_eq!(source.materialize(original, None).unwrap(), output);
+    }
+    plan.assemble_inverse(reversed)
+}
+
 #[test]
 fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
     let dir = tempfile::tempdir().unwrap();
@@ -120,17 +133,16 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
 
     let originals = [d, c, b, a].map(|file| SourceSnapshot::read(file).unwrap());
     let [check, same, rewritten, shortened] = &originals;
-    assert!(plan.inverse(&originals[1..]).is_err());
-    let inverse = plan.inverse(&originals).unwrap();
+    assert!(inverse_for(&plan, &originals[1..]).is_err());
     let output = dir.path().join("undo.plan");
-    inverse.publish(&output).unwrap();
+    let receipt =
+        serde_json::to_value(execute(&plan, Mode::CommitWithInverse(&output)).unwrap()).unwrap();
     let bytes = fs::read(output).unwrap();
     let forward: Value = serde_json::from_slice(&forward_bytes).unwrap();
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(saved["inputs"], forward["inputs"]);
     let inverse = LoadedPlan::decode(&bytes, None).unwrap().plan;
 
-    let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
     assert_eq!(receipt["checked_files"], 4);
     assert_eq!(
         receipt["file_effects"],
@@ -192,9 +204,11 @@ fn bounding_reported_locations_does_not_truncate_a_batch_or_its_inverse() {
         entries.push(entry(file, (1..=rows).rev().map(delete).collect()));
     }
     let plan = batch(entries).unwrap();
-    let inverse = plan
-        .inverse(&files.each_ref().map(|f| SourceSnapshot::read(f).unwrap()))
-        .unwrap();
+    let inverse = inverse_for(
+        &plan,
+        &files.each_ref().map(|f| SourceSnapshot::read(f).unwrap()),
+    )
+    .unwrap();
     for (step, expected) in [(&plan, ""), (&inverse, original.as_str())] {
         let receipt = serde_json::to_value(execute(step, Mode::Commit).unwrap()).unwrap();
         let locations = &receipt["locations"];
@@ -320,14 +334,16 @@ fn invert_checked_text(
     original: &SourceSnapshot,
     expected: &str,
 ) -> (FixedPlan, SourceSnapshot) {
-    let output = plan
-        .source(&original.binding.resolved)
-        .materialize(original)
+    let mut reversed = InverseSources::default();
+    let source = plan.source(&original.binding.resolved);
+    let output = source
+        .materialize(original, Some(&mut reversed))
         .unwrap()
         .unwrap();
     assert_eq!(output, expected);
+    assert_eq!(source.materialize(original, None).unwrap().unwrap(), output);
     let result = SourceSnapshot::from_bytes(original.binding.clone(), output.into_bytes());
-    let inverse = plan.inverse(std::slice::from_ref(original)).unwrap();
+    let inverse = plan.assemble_inverse(reversed).unwrap();
     (inverse, result)
 }
 
@@ -337,7 +353,7 @@ fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) -> Fi
     let undo = inverse.source(path);
     assert_eq!(undo.reporting(), plan.source(path).reporting());
     assert_eq!(
-        undo.materialize(&result).unwrap().unwrap().as_bytes(),
+        undo.materialize(&result, None).unwrap().unwrap().as_bytes(),
         original.bytes
     );
     inverse
@@ -414,7 +430,7 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
     assert_eq!(fs::read(&from).unwrap(), b"\n");
     assert_eq!(fs::read_to_string(&to).unwrap(), inserted);
 
-    let inverse = reload(plan.inverse(&originals).unwrap());
+    let inverse = reload(inverse_for(&plan, &originals).unwrap());
     let [source, destination] = originals.each_ref().map(|file| &file.binding.resolved);
     for (path, expected, provider, grammar) in [
         (
@@ -497,7 +513,10 @@ fn a_line_move_keeps_blank_rows_without_copying_either_outer_separator() {
         for (path, expected) in [(&from, remaining), (&to, received)] {
             let original = SourceSnapshot::read(path).unwrap();
             let file = plan.source(&original.binding.resolved);
-            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+            assert_eq!(
+                file.materialize(&original, None).unwrap().unwrap(),
+                expected
+            );
         }
     }
 }
@@ -515,10 +534,10 @@ fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
     for (original, expected) in results {
         let file = plan.source(&original.binding.resolved);
         assert_eq!(file.reporting(), ReportScope::Plain);
-        assert_eq!(file.materialize(original).unwrap().unwrap(), expected);
+        assert_eq!(file.materialize(original, None).unwrap().unwrap(), expected);
         fs::write(&original.binding.file, expected).unwrap();
     }
-    let inverse = reload(plan.inverse(&originals).unwrap());
+    let inverse = reload(inverse_for(&plan, &originals).unwrap());
     for (original, role, span, text) in [
         (&originals[0], Role::Destination, 2..3, "M\n"),
         (&originals[1], Role::Source, 3..6, ""),
@@ -556,7 +575,10 @@ fn opposite_moves_use_request_local_files_and_original_bytes() {
         {
             let original = SourceSnapshot::read(path).unwrap();
             let file = plan.source(&original.binding.resolved);
-            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+            assert_eq!(
+                file.materialize(&original, None).unwrap().unwrap(),
+                expected
+            );
             assert_eq!(file.splices()[0].position.file.input, source);
             assert_eq!(file.splices()[1].position.file.input, 1 - source);
         }
@@ -612,7 +634,10 @@ fn a_destination_claims_only_its_gap_even_through_an_alias() {
         for files in both_orders(incoming, inside) {
             let plan = requests(files).unwrap();
             let file = plan.source(&original.binding.resolved);
-            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+            assert_eq!(
+                file.materialize(&original, None).unwrap().unwrap(),
+                expected
+            );
         }
     }
     let numbered = transfer(json!({"after":{"lines":[1,1]}}));
@@ -1067,7 +1092,7 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
         let broken = SourceSnapshot::read(&file).unwrap();
         assert_eq!(broken.bytes, invalid.as_bytes());
 
-        let undo = reload(repair.inverse(std::slice::from_ref(&broken)).unwrap());
+        let undo = reload(inverse_for(&repair, std::slice::from_ref(&broken)).unwrap());
         let path = &original.binding.resolved;
         assert_eq!(undo.source(path).reporting(), python_reporting());
         assert_eq!(undo.source(path).splices(), damage.source(path).splices());
@@ -1103,7 +1128,12 @@ fn both_orders_bind_the_original_and_retain_attribution_through_inversion() {
             assert_eq!(splices[1].span, Span { start: 2, end: 4 });
             round_trip(&plan, &original, expected);
             let wrong = SourceSnapshot::from_bytes(original.binding.clone(), b"a\nb\nc".to_vec());
-            assert!(plan.inverse(&[wrong]).is_err());
+            let plain = plan
+                .source(&wrong.binding.resolved)
+                .materialize(&wrong, None)
+                .unwrap_err();
+            let collecting = inverse_for(&plan, &[wrong]).unwrap_err();
+            assert_eq!(error_body(plain), error_body(collecting));
         }
     }
 }
@@ -1325,9 +1355,7 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
         open.set_modified(std::time::UNIX_EPOCH).unwrap();
         let before = open.metadata().unwrap().modified().unwrap();
         let plan = plan(&file, vec![replace(1, text), delete(2)]).unwrap();
-        let inverse = plan
-            .inverse(&[SourceSnapshot::read(&file).unwrap()])
-            .unwrap();
+        let inverse = inverse_for(&plan, &[SourceSnapshot::read(&file).unwrap()]).unwrap();
         let preview = execute(&plan, Mode::Preview).unwrap();
         assert_eq!(preview.text[0].after, expected);
         assert_eq!(fs::read(&file).unwrap(), original.as_bytes());
@@ -1438,9 +1466,7 @@ fn current_check_freezes_binary_bytes_and_is_its_own_inverse() {
         Input::decode(0, request.to_string().as_bytes()).unwrap(),
     ])
     .unwrap();
-    let inverse = plan
-        .inverse(&[SourceSnapshot::read(&file).unwrap()])
-        .unwrap();
+    let inverse = inverse_for(&plan, &[SourceSnapshot::read(&file).unwrap()]).unwrap();
     assert!(execute(&inverse, Mode::Preview).unwrap().text.is_empty());
     fs::write(&file, [0xff, 1]).unwrap();
     let error = error_body(execute(&inverse, Mode::Commit).unwrap_err());

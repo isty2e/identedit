@@ -278,9 +278,13 @@ Resolve existing parents through the filesystem before joining the final compone
 
 Keep each supplied spelling with its input ordinal and file index, in request order at each resolved path. Preserve these pairs on save and inversion for [display](#account-for-every-checked-file) and [error attribution](#attribute-the-cause-before-reporting-recovery). Check every binding. Never use a display name for a guard.
 
+In `cli/guarded`, parse `plan -o` (`--output`) and both `--save-inverse` arguments with one [output path rule](specs/reviewed-plans/spec.md#requirement-distinguish-plan-files-from-standard-input). Reject the bare token `-` as a usage error before reading requests or plan bytes. Preserve the native spelling, including `./-` for a file named `-`. Stripping `./` would turn the returned name into stdin on `preview` or `apply`.
+
 Use one publisher for forward and inverse plans. Reject target paths even when the filesystem treats different spellings as the same name. Before staging the plan, check that the output entry is absent, then recheck every target binding. In the opposite order, a target removed between checks could leave its name free for the plan.
 
-Stage a complete private file beside the requested output. Publish without replacing any entry, including an empty file or dangling symlink created after the initial check. If a later step fails, report whether publication occurred. For `plan`, proceed only on a successful `planned` receipt, never on file existence. Use `-o` for the artifact: redirecting stdout saves a receipt or an error, not a plan.
+Stage a complete private file beside the requested output. Publish without replacing any entry, including an empty file or dangling symlink created after the initial check. For `plan`, proceed only on a successful `planned` receipt. Redirecting stdout saves a receipt or an error, not a plan.
+
+`guarded/plan/publish` owns the [installation evidence](#publish-before-installing-targets). Carry one of `NotInstalled`, `Unconfirmed` or `Installed` with the cause. Failures before `persist_noclobber` are `NotInstalled`. An error from that call is `Unconfirmed`, even for an apparent name conflict. Success establishes `Installed` before directory sync. On error, stop without retrying or removing the output.
 
 Version 1 is a private JSON artifact with `version`, `inputs` and `sources`. Encode sources as a sequence, not an object keyed by display paths. Preserve the native OS representation of each resolved path and physical working directory. Store each input’s ordinal, digest and edit count per file in request order, before routing moves. Store positions as indices and derive JSON pointers for reports.
 
@@ -290,9 +294,18 @@ Hash the exact serialized plan bytes for `plan_digest`. Read the artifact once f
 
 ### 5. Reverse the effect, not the request
 
-For a fixed plan `P` that takes verified inputs `A` to `B`, the planner can derive a fixed plan `Q = inverse(P, A)`. Applying `Q` to `B` restores the exact bytes of `A` at each bound path. Inverting `Q` on `B` recovers the individual edits of `P`, including their attribution, though the serialized plan digests can differ. Admit a new edit kind only when it supports both properties.
+Let `A` and `B` be the bytes at all bound paths before and after the fixed edits in `P`. For verified `A`, the renderer can return both `B` and a plan `Q` on `B`. Require two laws:
 
-Keep no undo history by default. Only build `Q` when the caller requests inverse output from `patch` or `apply`. During locked preflight, collect the inverse splices as the ordinary renderer builds the proposed buffer. Reuse its input slices and output offsets. This requires no extra file read, rendering pass or diff. A hash can check the original but cannot supply deleted text.
+- **Same forward effect.** Discarding `Q` gives the ordinary render of `P` on `A`. Both modes check the same inputs and result digests and reject the same mismatches.
+- **Reversal.** Rendering `Q` on `B` with inversion returns `A` and a plan equivalent to `P`: same bindings, guards, request provenance, reporting policy and ordered splices, including their origins and roles.
+
+Require both laws for each new edit kind. Neither extends to the transaction. An occupied inverse path can prevent an otherwise valid commit. Conversely, a commit and a [failed recovery](specs/edit-execution/spec.md#scenario-the-inverse-still-matches-after-failed-recovery) can leave the same target bytes and the same inverse.
+
+#### Collect the inverse during locked preflight
+
+Keep no undo history by default. The `--save-inverse PATH` option on `guarded patch` and `guarded apply` uses the same destination rules as `plan -o PATH`. The caller supplies the path for this invocation. Keep it out of requests and saved plans. Managed history under XDG state would require separate opt-in and a retention policy.
+
+`apply/preflight/guarded` owns the locks and live path checks. It distinguishes preview, commit without saving and commit with an inverse path. In all three cases, `guarded/plan` verifies each snapshot’s binding and version, renders any text once and checks the result digest. This calculation needs no open file. When the caller requests an inverse, collect it during the same calculation:
 
 - **Text:** Derive the inverse base token from the bound path and complete proposed bytes. Compute the inverse result digest from the original bytes. Even when edits cancel, keep each inverse splice and the reporting scope. Neither direction writes unchanged text.
 - **Checks:** After verifying the bytes, carry over the original condition and all operand bindings. Keep the lock, but release the byte buffer. An all-check batch is its own inverse.
@@ -303,15 +316,46 @@ Keep inverse splices in file order. Between any two replacements the inverse see
 
 Consider two scoped substitutions with empty replacements on `abcde`: X matches `b` and `d`, Y matches `c`. The result is `ae`. All three inverse spans are `[1,1)`. A streaming renderer emits `b` (X), `c` (Y), `d` (X). An in-place renderer visits them backwards: `ae → ade → acde → abcde`. Only the final buffer is installed. Grouping by request would produce `abdce` or `acbde`. Even when the three bytes are identical, grouping loses the original attribution.
 
-Assemble `Q` only after every source passes preflight. Include every checked path and operand spelling, even those absent from the write list. If any source fails, discard the collected contributions without publishing or writing targets.
+Assemble `Q` in `guarded/plan` from the same traversal of `P`, keyed by resolved path. Keep every spelling and the original `inputs` table (ordinals, request digests and edit counts before routing moves). Each checked source contributes exactly one action, even a binary check with no output text. Finish only after the whole traversal succeeds. On failure discard the partial result.
 
-Once every [replacement is ready](#prepare-all-replacements-before-the-first-write), use the [plan publisher](#4-freeze-only-what-execution-needs) to save the requested inverse privately at a new path. A no-op can publish immediately after preflight. A save error stops the edit. Keep the publisher’s `{output, plan_digest}` through commit or recovery. On success return it under `inverse`, even on a no-op or with `--no-diff`. Reading the path later could identify a different plan.
+The write list drops checks and unchanged text. The receipt can omit locations, and no digest supplies deleted text. Collecting inverse splices adds no target read, second render or diff. It does cost space for original slices and metadata, plus the work of hashing the text buffers, encoding the plan and publishing it.
 
-Report publication separately from target failure. If the command publishes the inverse but fails the batch recheck or stops before replacing the first target, return `status: "rejected"` with `error.publication.published: true`. Preserve that evidence alongside the cause and any recovery outcome. For example, if two files should change from `(a, b)` to `(x, y)` but only the first replacement succeeded, `Q` expects `(x, y)`, not `(x, b)`. [Recover only the visible writes](#recover-the-visible-prefix).
+#### Publish before installing targets
 
-Use normal preview and apply for `Q`, with fresh preflight against all of `B`. Use `apply undo.plan --expect DIGEST` with the returned digest to pin the published bytes. Render the complete restoration before writing. The result must match undoing the forward splices last to first. Assess the new before/after pair under the recorded policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
+Pass the writer either no inverse or the destination paired with the complete `Q`. Under the same locks, [prepare every replacement](#prepare-all-replacements-before-the-first-write), then call the [plan publisher](#4-freeze-only-what-execution-needs) once if requested. A no-op skips target preparation and the pre-install recheck but still attempts the requested save. Even an all-check commit fails if that save fails.
 
-Managed history under XDG state would require separate opt-in and a retention policy.
+After a successful save, keep the publisher’s `{output, plan_digest}` instead of `Q`. Never reopen the path to identify the saved bytes. On `committed`, include that pair as `inverse` exactly when requested, even with `changed: false` or `--no-diff`. For `patch` and `apply`, omit success fields from JSON errors and report the following:
+
+| Failure point | `status` | `error.publication` |
+| --- | --- | --- |
+| No save requested | `rejected`, `rolled_back` or `rollback_failed` per [§6](#recover-the-visible-prefix) | Absent |
+| Save requested but not started, e.g. digest mismatch or failed preparation | `rejected` | Absent |
+| Publisher fails before calling the no-replace install, including on a binding recheck | `rejected` | `{output, published: false}` |
+| The no-replace install itself [reports an error](#risks--trade-offs) | `rejected` | `{output, published: null}` |
+| Plan installed but its directory sync fails | `rejected` | `{output, published: true}` |
+| Save succeeds, then the batch recheck or first install fails before any replacement takes effect | `rejected` | `{output, published: true}` |
+| A target replacement became visible after the save, then the transaction failed | `rolled_back` or `rollback_failed` | `{output, published: true}` |
+
+The publisher rechecks bindings, not contents. Suppose C is check-only and another writer intervenes while the last replacement is being prepared. Redirect an alias of C and the publisher rejects that entry before saving. Change only C’s bytes in place and the save can succeed, but the subsequent batch recheck rejects the stale source. Both commands report `rejected`, with different publication evidence.
+
+Keep the publisher’s own errors intact. After a successful save, cover the entire batch recheck and install loop with one error path. Attach publication to the [attributed cause](#attribute-the-cause-before-reporting-recovery) before recovery classifies the outcome. `cli/error_response` reads `GuardedFailure` at the outer level. Wrapping it in `PlanPublication` would hide the recovery status and paths.
+
+Never infer commit from publication or delete a published plan on failure. [Recover only visible writes](#recover-the-visible-prefix): if `(a, b)` should become `(x, y)` but only the first write succeeded, `Q` expects `(x, y)`, not `(x, b)`. Conversely, if all replacements became visible and recovery could not restore any, `Q` can pass every check despite `rollback_failed`.
+
+#### Pin each direction separately
+
+In `apply change.plan --expect P_DIGEST --save-inverse undo.plan`, `--expect` pins the bytes read from `change.plan`. The committed `inverse.plan_digest` identifies the bytes written to `undo.plan`. Pass it as `Q_DIGEST` in `apply undo.plan --expect Q_DIGEST`. Two edits can both produce `b` at the same path, one from `a`, one from `c`. Both inverses accept `b`, but only one restores `a`.
+
+Use ordinary preview and apply for `Q`, with fresh preflight against all of `B`. Render the complete restoration before any target write. Assess the new before/after pair under the recorded policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
+
+For redo, a retained `P` with its own digest can be checked again on `A`. Otherwise, for example after an immediate patch, request an inverse at a new path when applying `Q`. Use the new receipt’s digest. Even whitespace in the original serialized `P` affects its digest, so the new plan need not match it.
+
+#### If the commit receipt is missing
+
+Inspect the current targets, including any paths reported as unresolved. Never repeat the command or apply an inverse automatically. A stale comparison on one path cannot establish the state of the whole batch.
+
+- With an independently retained digest for `Q`, stop if the candidate differs. If you decide to undo, pass that digest to `apply --expect` so a later substitution also fails.
+- Without that digest, treat a trusted candidate as a [new proposal](specs/reviewed-plans/spec.md#scenario-review-a-candidate-after-losing-the-receipt). Check the paths and proposed restoration in the JSON preview with its diff. If you accept that edit, pass the preview’s digest to `apply --expect`. The preview identifies the current plan, not what happened earlier.
 
 ### 6. Admit the batch once and record effects at commit
 
@@ -419,13 +463,13 @@ When resolving and combining edits, `guarded/compose` keeps the positions of ind
 
 Attach a representative only when the cause lacks attribution. Preserve an alias failure, a conflicting pair or an edit position through outer calls. Request shape and edit errors keep `{input, pointer}`. A digest mismatch before decoding has no file origin. Derive `error.request_pointers` from the same origins.
 
-If this command started saving a plan, attach `error.publication: {output, published}` to any subsequent failure, including one during the save. Only an output failure should blame that path. In `guarded/plan/publish`, preserve a target recheck error instead of converting it to output I/O. If B fails after saving an inverse, keep B's type, message, attribution and evidence alongside `published: true`.
+In `cli/error_response`, omit `error.publication` if the save never started. Otherwise include the requested output and map the [three installation outcomes](#publish-before-installing-targets) to `published` without dropping a `null`. A failed binding recheck during publication still identifies the target. If B fails after a successful save, keep B’s type, message, attribution and evidence alongside `published: true`.
 
 Return zero on success, nonzero on failure. Emit typed JSON on stdout for command failures and usage diagnostics on stderr for argument errors. In `cli/error_response`, render guarded causes separately from the shared 0.9.0 messages. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change in either the message or the suggestion.
 
 A failure on B can mean `rejected` before any replacement, `rolled_back` after restoring A, or `rollback_failed` with A unresolved. Report restored and unresolved paths at their bound locations, even if the spelling in the cause now points elsewhere. Inspect unresolved paths before deciding what to do next.
 
-Receipt delivery is separate from mutation. If the process stops or the caller loses stdout, missing success evidence does not establish rejection. Inspect current files before retrying. A stale same-path comparison can show `matches_proposed`; it cannot recover the original receipt or justify retrying a fresh append.
+Receipt delivery is separate from mutation. If the process stops or the caller loses stdout, [inspect current files](#if-the-commit-receipt-is-missing) before retrying. A stale same-path comparison can show `matches_proposed`; it cannot recover the original receipt or justify retrying a fresh append.
 
 After a successful inverse, the original plan can match again. The sequence `A → B → A` and an untouched `A` have the same bytes at the same paths. Neither a base token nor a plan digest is an idempotency key.
 
@@ -435,6 +479,7 @@ After a successful inverse, the original plan can match again. The sequence `A �
 - [Full-file work for small windows] → Pay for one observation per file per binding. Compact output saves repeated metadata, not source I/O. Measure response sizes separately from execution time.
 - [Concurrent writes] → Locks can be advisory and path checks are not a filesystem compare-and-swap. Preserve guarded replacement, no-clobber plan publication and explicit incomplete recovery. Do not promise restoration of inode identity or metadata.
 - [Contention during recovery] → A preview can hold a shared lock on a newly installed file and prevent reversal. Leave that path unresolved. Locking replacements exclusively before installation would also block previews. Decide that separately after checking Windows rename and lock behavior.
+- [Unconfirmed plan installation] → On NFS, a [rename can succeed but report an error](https://man7.org/linux/man-pages/man2/rename.2.html#BUGS). A repeated operation can then find the name occupied, just as it could if another writer created the file. The publisher has closed the staged file, and identical bytes cannot identify the writer. Report [uncertainty](specs/edit-execution/spec.md#scenario-the-plan-installation-reports-an-error-with-no-conclusive-outcome) for either kind of plan.
 - [Sensitive local artifacts] → Plans contain paths and replacement text. An inverse can contain secrets the edit removed. Keep artifacts local and private. A digest detects substitution only if the caller retains the expected value independently.
 
 ## Migration Plan
@@ -480,6 +525,8 @@ Use `move` for lines and code within or across files. Keep literal affixes for c
 For a [file path change](#file-path-changes), run `git mv`, `mv` or `repren` separately, then read the new path and plan edits against that version. A failed edit or an inverse will not undo the rename. Identedit rejects the entire batch if it contains a whole-file move, even if its other edits are valid. Read `diff.text` as before and stop consuming `diff.file_moves`.
 
 Replace `.transaction.status` and `.changed == true` as completion tests with the [top-level status check](#7-derive-the-answer-before-discarding-the-buffers). Look up a file in `file_effects` by its first supplied spelling. Other aliases do not get separate rows. `locations` can omit a file entirely, and `--no-diff` removes only `diff`. Read `error.origins` for attribution, not `error.message`.
+
+For callers of earlier development builds, use `./-` instead of `-` to save a literal file or reopen one named `-` in an old receipt. Accept `null` in addition to booleans for `published`. First check whether `error.publication` exists, then test `published` explicitly. A default such as `// false` in jq loses the distinction between no attempt, a known refusal and an unconfirmed install. Older builds reported `false` even for an unconfirmed install.
 
 Callers that treated a proposed-result parse error as proof that nothing changed must branch on transaction status first. Inspect `diagnostics` in JSON preview before applying if findings should stop a write. After a commit, correct the result or apply a previously requested inverse. Do not repeat a committed edit because of a finding.
 

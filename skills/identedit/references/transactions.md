@@ -23,23 +23,27 @@ A stale file rejects the whole batch. For a text edit, `error.matches_proposed` 
 
 ## Apply a saved plan (development builds only)
 
-After reviewing the preview, use its `plan_digest` in the same shell. The commands below use the private temporary directory from the preview example.
+After reviewing the preview, run the following in the same shell. It uses the preview’s `plan_digest` and the private temporary directory from the example above. Omit `--save-inverse "$work/undo.plan"` if you do not need an undo plan.
 
 ```bash
 digest=$(jq -er 'select(.status == "preview") | .plan_digest' "$work/preview.json") &&
 cargo run --quiet --features guarded -- guarded apply change.plan \
-  --expect "$digest" --no-diff > "$work/result.json" &&
+  --expect "$digest" --save-inverse "$work/undo.plan" --no-diff > "$work/result.json" &&
 jq -e '.status == "committed"' "$work/result.json" &&
 jq -r '.file_effects[] | select(.effect == "different_bytes") | .file' "$work/result.json"
 ```
 
-A committed no-op passes the status check and prints no filenames. If `apply` fails, inspect `$work/result.json` and stderr. If the receipt is missing, check the files before deciding whether to retry.
+A committed no-op passes the status check and prints no filenames. If `apply` fails, inspect `$work/result.json` and stderr [before retrying](#when-a-save-or-commit-fails).
 
 Use `-` for a plan on stdin. `--expect` checks the exact bytes before locking any target. Even a whitespace change to the plan fails this check. Omit `--expect` only if you intend to apply whichever plan you supply.
 
 `guarded apply` and `guarded patch` take fresh locks. If any file will change, the filesystem must supply a stable identity for every input, including check-only files. Preview and no-op commits do not need this identity.
 
-Both commands prepare every replacement beside its target. On Unix, they check that they can open each affected directory for syncing while all the files are open. They then recheck every input, including files that will not change, and check each later target again just before replacing it. Another writer can still ignore a lock and change a file after its last check.
+When files will change, both commands prepare every replacement beside its target. On Unix, they check that they can open each affected directory for syncing while all the files are open.
+
+Both commands save any requested inverse before replacing targets. A failed save stops the edit. A no-op skips replacement preparation but still requires the requested save to succeed.
+
+Before the first replacement, the command rechecks every input, including files that will not change. It checks each later target again just before replacing it. Another writer can still ignore a lock and change a file after its last check.
 
 Read `status` before deciding what to do next:
 
@@ -50,9 +54,45 @@ Read `status` before deciding what to do next:
 
 Recovery works backward through visible replacements. It skips a file if it cannot lock it exclusively or verify that both the file identity and contents still match what it installed. If verification of B fails after the command replaces A, `error.origins` identifies B. If recovery cannot restore A, `unresolved` lists A.
 
-When saving a plan fails, `error.publication` gives the output path and whether the command created it. A target recheck can fail during the save. In that case the error identifies the target and `published` is false. A directory sync can fail after publication, leaving `published` true.
+### Undo and redo
+
+An inverse is a plan that restores the original bytes. Before undoing an edit, `apply` checks the entire batch, including unchanged and check-only files. A stale input at this stage stops the undo before any writes.
+
+If any target path was relative, run `preview` and `apply` for both undo and redo from the directory where you ran the original `plan` or `patch` command.
+
+Use the digest from the commit receipt to identify the inverse. A different plan can pass the same checks and restore different text. Preview the file and compare its digest before reviewing the diff:
+
+```bash
+undo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' "$work/result.json") &&
+cargo run --quiet --features guarded -- guarded preview "$work/undo.plan" > "$work/undo-preview.json" &&
+jq -e --arg digest "$undo" 'select(.status == "preview" and .plan_digest == $digest)' "$work/undo-preview.json"
+```
+
+If the preview matches and you want to undo the edit, pin those bytes with `--expect`. Request a new inverse to save the redo:
+
+```bash
+cargo run --quiet --features guarded -- guarded apply "$work/undo.plan" \
+  --expect "$undo" --save-inverse "$work/redo.plan" > "$work/undo.json" &&
+redo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' "$work/undo.json")
+```
+
+To redo the edit, use `cargo run --quiet --features guarded -- guarded apply "$work/redo.plan" --expect "$redo"`. Use the new digest even if the redo makes the same edits as the original plan. The saved bytes can differ.
+
+### When a save or commit fails
+
+In a JSON failure, check `status` for the target files and `error.publication` for the plan. If `error.publication` is absent, the command never started saving a plan. Otherwise `output` names the requested path and `published` reports the outcome:
+
+- `false`: the command stopped before trying to install the plan, for example because the path was occupied.
+- `null`: the install reported an error. The file might be this plan or someone else’s, or there might be no file.
+- `true`: the command installed the plan. A later directory sync, target check or write failed.
+
+Earlier development builds also reported `false` for uncertain installs. Update callers to distinguish `null` from `false` and a missing `publication` object. In jq, `// false` would conflate all three.
+
+The command never removes a published inverse during recovery. Use a new output path for a retry if the entry still exists. Even a successful preview of an inverse cannot prove that the edit committed: a failed recovery can leave the same bytes.
 
 Some filesystems can report a rename error after replacing a file. The command includes that file in recovery if it can still identify it at the target path. If the lookup fails or finds another file, even a `rejected` response can miss a write. On such filesystems, inspect the affected paths after a rename error before retrying.
+
+If you lost the receipt, inspect the current files, especially any unresolved paths. Do not retry or undo automatically. If you kept the inverse digest separately, require a match. Otherwise treat a trusted candidate as a new proposal: review its target paths and diff in a JSON preview, then use that preview’s `plan_digest` with `apply --expect` only if you accept the proposed edit.
 
 The 0.9.0 commands below take changesets, not guarded plans.
 

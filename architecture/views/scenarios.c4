@@ -2,7 +2,7 @@ views {
   dynamic view guarded-apply {
     variant sequence
     title 'A · Review once, apply the exact artifact'
-    description 'A fresh patch uses the same planner and preflight but skips plan publication and reload.'
+    description 'A fresh patch uses the same planner and preflight but keeps the forward plan in memory. Either commit can save an inverse (scenario D).'
     caller -> source.reader 'Read a window'
     caller <- source.reader 'One base token and ordered text'
     caller -> requests.cli 'plan: combine original requests'

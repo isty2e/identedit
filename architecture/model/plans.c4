@@ -8,7 +8,9 @@ model {
     codec = operation "Save or load" {
       summary "Publish without replacement. Compare the expected digest against the buffer being decoded."
       description """
-        For forward and inverse plans, check that the output name is free, then recheck every target binding to exclude aliases. Stage privately beside the output. Never replace an existing entry, including a dangling link. If directory sync fails after publication, leave the complete file in place and report publication in [[reports.diagnostic]].
+        For forward and inverse plans, check that the output name is free, then recheck every target binding to exclude aliases. Stage privately beside the output. Never replace an existing entry, including a dangling link.
+
+        Supply [[reports.diagnostic]] with `NotInstalled` on failure before the install call, `Unconfirmed` on an error from the call itself, or `Installed` once it succeeds, even if directory sync then fails. Never retry the install or remove the output on error.
 
         `LoadedPlan` pairs the fixed plan with the digest of the same input buffer. Check any expected digest before decoding. Never hash a re-encoding or reopen the path to identify what was reviewed.
 
@@ -22,7 +24,7 @@ model {
         - `bytes: Bytes`
         - `plan_digest: PlanDigest = hash(bytes)`
 
-        Hash the exact published or loaded bytes. Publication supplies `{output, plan_digest}` for a forward or inverse plan. Keep that pair outside the artifact. Preview hashes what it reads. An independent `--expect` pins the artifact, not its author.
+        A successful save returns `{output, plan_digest}` outside the artifact. Preview identifies the bytes it reads now. After a lost receipt, a new preview can support a new review but cannot identify what was saved earlier. An independent `--expect` pins the bytes, not their author or a transaction outcome.
       """
     }
 
@@ -40,9 +42,11 @@ model {
     inverse = operation "Derive inverse" {
       summary "Fixed plan + verified originals → fixed plan on the result"
       description """
-        During [[execution.preflight]], pair each forward splice with its output span and the original bytes it replaced. Use the proposed bytes at that path for the inverse base token and the original bytes for the result digest. Even when the file is unchanged, keep the reporting scope and compute each inverse location in the output. A check keeps its verified condition without retaining its bytes.
+        [[execution.preflight]] supplies locked snapshots. The renderer checks the same bindings, versions and result digests with or without inversion. For a requested inverse, pair each splice with its output span and the bytes it replaced during that same render.
 
-        Assemble one [[plans.fixed]] only after every source passes. Preserve the input table and all operand bindings. Inverting again on the complete result recovers each forward splice, including its origin and role.
+        Derive the reverse base token from the bound path and proposed bytes, and the result digest from the original bytes. Unchanged text keeps its reporting scope and inverse locations. A check contributes a check without retaining its bytes.
+
+        Build one [[plans.fixed]] from all resolved paths, keeping the input table and every operand binding. Inverting again on the complete result recovers the ordered forward splices, origins and roles, but need not reproduce the serialized bytes.
 
         The result has no locks or permission to write. Save only on request. A failed commit uses [[execution.undo]] instead.
       """

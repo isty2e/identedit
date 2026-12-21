@@ -24,7 +24,7 @@ model {
         - `plan: &FixedPlan`
         - `sources: NonEmptyMap<ResolvedPath, CheckedSource>`
         - `effects: EffectFacts`
-        - `inverse: NotRequested | Save(output, FixedPlan)`
+        - `mode: Preview | Commit(NoInverse | SaveInverse(output, FixedPlan))`
 
         Exists only under the current locks. Preview projects its evidence and releases it. Commit consumes the batch once. A requested inverse covers every checked source, even if none needs a replacement.
       """
@@ -49,7 +49,7 @@ model {
       description """
         Check each changed file’s spellings and locked identity before staging it. Prepare and sync all replacements beside their targets. Keep each temporary name, open file and identity with a reference to the checked text. With all files still open, check access to each directory that needs syncing. Preparation failure leaves all targets untouched and publishes nothing.
 
-        Publish any requested inverse through [[plans.codec]] now, even for a no-op. A save error stops the edit. Keep publication evidence separate from the target outcome.
+        Publish the requested inverse through [[plans.codec]] under the same locks. A no-op goes straight from preflight to this step. Stop on any save error. On success keep the receipt, not the inverse plan, through installation or recovery.
 
         If there are replacements, recheck the full [[execution.checked]] under the original locks: all spellings, live identities and complete versions. Finish with the first target. Repeat that check on each later target just before its turn. This does not provide a global snapshot.
 
@@ -72,11 +72,13 @@ model {
     terminal = live "ExecutionOutcome" {
       summary "committed · rejected · restored · unresolved"
       description """
-        - `Committed(EffectFacts) | Rejected(cause)`
+        - `Committed(EffectFacts, inverse: PublishedPlan?) | Rejected(cause)`
         - `RolledBack(cause, restored: NonEmpty<ResolvedPath>)`
         - `RollbackFailed(cause, restored: ResolvedPath[], unresolved: NonEmpty<ResolvedPath>)`
 
-        Pass publication evidence separately to [[reports.render]]. A failure with no visible target replacements is a rejection even if the inverse was published. Otherwise classify each log entry once: restored after successful reversal and verification of the original bytes, unresolved on any failure or uncertainty. Preserve the original cause. A lost receipt is not a fifth outcome.
+        Pass the inverse receipt to [[reports.render]] only on commit. On failure keep publication evidence with the original cause in [[reports.diagnostic]]. A failure with no visible target replacements is a rejection even if the inverse was published.
+
+        Otherwise classify each log entry once: restored after successful reversal and verification of the original bytes, unresolved on any failure or uncertainty. A lost receipt is not a fifth outcome.
       """
     }
 

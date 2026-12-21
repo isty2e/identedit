@@ -18,6 +18,17 @@ Let a caller review fixed edits, hand them to another process and reject executi
 - **WHEN** the requested output names a target or an existing entry, including an empty file or a dangling symlink
 - **THEN** planning fails without replacing that entry or changing any target
 
+### Requirement: Distinguish plan files from standard input
+`plan -o` and `--save-inverse` on `patch` and `apply` SHALL reject a bare `-` as an output argument before reading input or writing files. `./-` SHALL name a literal file subject to the ordinary publication rules. For plan input, `preview -` and `apply -` SHALL read stdin.
+
+#### Scenario: A request on stdin with an invalid output
+- **WHEN** a caller supplies `plan --request - -o -` or `patch --request - --save-inverse -`
+- **THEN** the command fails with a usage diagnostic on stderr and empty stdout without consuming stdin, saving a plan or editing targets
+
+#### Scenario: A literal dash survives the handoff
+- **WHEN** a caller saves a plan at `./-` and provides a different valid plan on stdin
+- **THEN** preview with the returned output path reads the file and reports the saved digest, while `preview -` reports the other plan’s digest
+
 ### Requirement: Check the location and complete version
 Preview and apply SHALL recheck every spelling against its planned resolved path, the original working directory for relative operands and the exact bytes of each source. They SHALL reject platform-detected duplicate files across distinct source paths and final-component symlinks, including dangling ones. They SHALL distinguish absence from an empty file and SHALL NOT silently redirect a path or refresh a condition.
 
@@ -62,7 +73,7 @@ Each text effect SHALL retain a nonempty sequence of literal edits with their or
 - **AND** preview and apply both reconstruct `abc` even though these would conflict as independent requests
 
 ### Requirement: Derive a guarded inverse for every plan
-Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL preserve request ordinals and digests and pair each text edit with one inverse edit in file order, keeping its origin. Execution SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the exact bytes at each bound path as if undoing edits last to first. Checks and unchanged text SHALL require no target writes.
+Every fixed plan on verified inputs SHALL have an inverse in the same format. It SHALL keep all bindings, checks, reporting policies and each request’s ordinal, digest and edit counts. Each text edit SHALL have one inverse edit in file order with the same origin. Inverting again SHALL recover the ordered edits and roles. Execution SHALL check the entire result before writing, without rerunning requests. Success SHALL restore exact bytes at every bound path without rewriting unchanged files.
 
 #### Scenario: Invert a structural no-op
 - **WHEN** a structural edit replaces a value with identical bytes
@@ -95,19 +106,39 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
 
 ### Requirement: Keep inverse storage optional
-`patch` and `apply` SHALL NOT save an inverse by default. On request they SHALL publish it privately at a new non-target path without overwriting any entry, after preparing all replacements and before writing targets. A save error SHALL stop the edit. On commit they SHALL return `inverse: { output, plan_digest }` for the exact published bytes if and only if requested. Failures during or after the save SHALL report the cause and publication status. Publication alone SHALL NOT imply success.
+Only `patch` and `apply` accept an inverse path. Without it they SHALL NOT save an inverse. With it they SHALL publish privately at that non-target path without replacing any entry, after preparing all replacements and before writing targets. Save errors SHALL stop the edit. Commits SHALL return `inverse: { output, plan_digest }` for the exact saved bytes if and only if requested. Failures during or after saving SHALL report cause and publication status. Publication SHALL NOT imply success.
 
 #### Scenario: Preparation fails before publication
 - **WHEN** the caller requests an inverse but the executor cannot prepare a replacement
-- **THEN** the command rejects the edit without publishing the inverse or replacing any target
+- **THEN** the command reports `rejected` with the preparation error and no `error.publication`
+- **AND** it neither publishes the inverse nor replaces any target
+
+#### Scenario: Save an inverse without replacing a target
+- **WHEN** a caller moves the first `()` to the end of a Python file containing exactly `f()()` and requests an inverse with `--no-diff`
+- **THEN** a successful commit reports `changed: false` and `inverse` but no `diff`
+- **AND** the saved inverse inserts `()` at offset 1 and removes `[3,5)` from the same `f()()`
+
+#### Scenario: A check survives the handoff
+- **WHEN** a patch changes A, checks a binary file B and saves an inverse, then only B changes
+- **THEN** applying that inverse rejects the whole batch and leaves A in its edited state
 
 #### Scenario: Pin the inverse at publication
-- **WHEN** a caller requests an inverse and receives `committed`, even with `changed: false` or `--no-diff`
-- **THEN** the returned inverse digest matches the saved inverse's JSON preview on unchanged inputs
-- **AND** substituting another valid plan for the same inputs makes `apply` with that expected digest reject the substitute without writes
+- **WHEN** a commit returns an inverse that restores `a` from `b`
+- **THEN** `inverse.plan_digest` matches the `plan_digest` from a JSON preview of that file on unchanged inputs
+- **AND** if another valid plan that takes the same `b` to `c` replaces the inverse, `apply --expect` with the returned digest rejects it without writing targets or saving a requested redo plan
+
+#### Scenario: Review a candidate after losing the receipt
+- **WHEN** the caller loses the receipt for an inverse from `b` to `a` and the same path now holds a valid plan from `b` to `c`
+- **THEN** JSON preview on `b` shows the change to `c` and the digest of the plan it read, not the outcome or digest of the earlier save
+- **AND** if the original inverse returns to that path, applying with the new preview digest rejects it before writing
+
+#### Scenario: Request a redo when applying the inverse
+- **WHEN** a caller applies a pinned inverse from `b` to `a` and requests another inverse at a new path
+- **THEN** the commit restores `a` and returns the output path and digest of the plan that takes `a` back to `b`
+- **AND** applying the same inverse to `b` without requesting a redo saves no plan and returns no `inverse`
 
 #### Scenario: Cannot save the requested inverse
-- **WHEN** the requested inverse path names a target or an existing entry, including a dangling symlink
+- **WHEN** the publisher checks the inverse path and finds a target or an existing entry, including a dangling symlink
 - **THEN** the command reports `rejected` with `error.publication.published: false`
 - **AND** it neither overwrites the output nor changes any target
 
@@ -122,9 +153,10 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **AND** the inverse remains at the requested path, so a retry requesting an inverse needs a different output path while that entry exists
 
 #### Scenario: Commit fails after saving the inverse
-- **WHEN** the command publishes the inverse, writes one file and fails on the next
-- **THEN** the failure reports the published inverse separately from the write error and recovery outcome
-- **AND** recovery uses only the effects that became visible, not the inverse of the complete batch
+- **WHEN** the command publishes the inverse and replaces A, then B’s write fails before taking effect
+- **THEN** it reports B’s error and `error.publication.published: true`
+- **AND** the status is `rolled_back` if it verifies restoration of A or `rollback_failed` otherwise
+- **AND** it attempts to restore only A, leaves the saved inverse in place and returns no `inverse` receipt
 
 ### Requirement: Diagnose stale input without claiming prior success
 A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
