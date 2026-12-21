@@ -18,7 +18,7 @@ use crate::hashline::{
     HashlineCheckError, HashlineCheckResult, HashlineMismatchStatus, LineAnchor, check_line_anchors,
 };
 
-use super::diff::{ColorMode, DiffResponse, render_file_diff};
+use super::diff::{ColorMode, DiffResponse, render_text_diff};
 
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
@@ -108,11 +108,7 @@ pub(super) fn run_apply(args: ApplyArgs) -> Result<ApplyCommandOutput, Identedit
     if args.diff {
         let preview = preview_multi_file_changeset(&changeset)?;
         let color = args.color.unwrap_or(ColorMode::Auto);
-        let output = preview
-            .files
-            .iter()
-            .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
-            .collect();
+        let output = render_text_diff(&preview.files, color);
         return Ok(ApplyCommandOutput::Text(output));
     }
 

@@ -22,13 +22,6 @@ use super::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preview is internal until plan loading is available"
-        )
-    )]
     Preview,
     Commit,
 }
@@ -113,7 +106,8 @@ fn verify(plan: &FixedPlan, update: &PreflightTextPlan) -> Result<(), IdenteditE
     source.recheck()?;
     // Once the path is verified, changed bytes take precedence over size or mtime drift.
     if original.bytes != update.original_text.as_bytes() {
-        return Err(source.version_mismatch(&original.bytes));
+        let snapshot = SourceSnapshot::from_bytes(source.binding().clone(), original.bytes);
+        return Err(source.version_mismatch(&snapshot));
     }
     update
         .original_fingerprint
@@ -402,7 +396,7 @@ fn final_byte_check_reports_the_supplied_operand_and_both_read_versions() {
     let link = dir.path().join("alias");
     symlink(".", &link).unwrap();
     let file = link.join("source");
-    for changed in ["two", "another value"] {
+    for changed in ["two", "another value", ""] {
         fs::write(&file, "one").unwrap();
         let modified = fs::metadata(&file).unwrap().modified().unwrap();
         let before = SourceSnapshot::read(&file).unwrap();
@@ -418,19 +412,21 @@ fn final_byte_check_reports_the_supplied_operand_and_both_read_versions() {
             Ok(())
         })
         .unwrap_err();
-        let IdenteditError::FilePreconditionFailed {
+        let IdenteditError::StaleText {
             path,
-            expected_hash,
-            actual_hash,
+            expected,
+            actual,
+            matches_proposed,
         } = error
         else {
             panic!("{error}");
         };
         let after = SourceSnapshot::read(&file).unwrap();
         assert_eq!(after.bytes, changed.as_bytes());
-        assert_eq!(Path::new(&path), file);
-        assert_eq!(expected_hash, before.base.to_string());
-        assert_eq!(actual_hash, after.base.to_string());
+        assert_eq!(path, file);
+        assert_eq!(expected, before.base);
+        assert_eq!(actual, after.base);
+        assert_eq!(matches_proposed, changed.is_empty());
     }
 }
 

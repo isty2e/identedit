@@ -5,9 +5,9 @@ use clap::Subcommand;
 use serde::Serialize;
 
 use crate::apply::guarded::{Mode, Receipt, execute};
-use crate::cli::diff::DiffResponse;
+use crate::cli::diff::{ColorMode, DiffResponse, render_text_diff};
 use crate::error::IdenteditError;
-use crate::guarded::plan::PublishedPlan;
+use crate::guarded::plan::{LoadedPlan, PublishedPlan};
 
 mod edits;
 mod read;
@@ -24,6 +24,20 @@ pub(super) enum Command {
         #[command(flatten)]
         edits: Box<edits::Args>,
     },
+    /// Check a saved plan without writing. Print JSON with the plan digest and proposed changes.
+    Preview {
+        /// Plan file from guarded plan, or - for stdin.
+        plan: PathBuf,
+        /// Print only the unified diff on success.
+        #[arg(long, conflicts_with = "no_diff")]
+        diff: bool,
+        /// Colorize --diff output (default: auto).
+        #[arg(long, requires = "diff", value_enum, value_name = "WHEN")]
+        color: Option<ColorMode>,
+        /// Omit the diff from the JSON preview.
+        #[arg(long)]
+        no_diff: bool,
+    },
     /// Commit line, boundary, code and configuration edits against the original files.
     Patch(Box<edits::Args>),
 }
@@ -33,6 +47,20 @@ pub(super) enum Command {
 struct PlanResponse<'a> {
     #[serde(flatten)]
     receipt: PublishedPlan<'a>,
+}
+
+#[derive(Serialize)]
+struct TextDiff {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct PreviewResponse<'a> {
+    plan_digest: String,
+    #[serde(flatten)]
+    receipt: Receipt<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<TextDiff>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +81,31 @@ impl Command {
                     .and_then(|plan| plan.publish(&output))
                     .map_err(edit_failure)?;
                 super::serialize_response(&PlanResponse { receipt })
+            }
+            Self::Preview {
+                plan,
+                diff,
+                color,
+                no_diff,
+            } => {
+                let loaded = read_input(&plan)
+                    .and_then(|bytes| LoadedPlan::decode(&bytes, None))
+                    .map_err(edit_failure)?;
+                let receipt = execute(&loaded.plan, Mode::Preview).map_err(edit_failure)?;
+                if diff {
+                    return Ok(render_text_diff(
+                        &receipt.text,
+                        color.unwrap_or(ColorMode::Auto),
+                    ));
+                }
+                let diff = (!no_diff).then(|| TextDiff {
+                    text: render_text_diff(&receipt.text, ColorMode::Never),
+                });
+                super::serialize_response(&PreviewResponse {
+                    plan_digest: loaded.digest.to_string(),
+                    receipt,
+                    diff,
+                })
             }
             Self::Patch(args) => {
                 let plan = args.bind().map_err(edit_failure)?;

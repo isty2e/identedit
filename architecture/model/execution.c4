@@ -8,7 +8,9 @@ model {
     preflight = operation "Check fixed effects" {
       summary "Lock in stable order. Recheck paths, source versions, aliases and reconstructed bytes."
       description """
-        Both paths enter with a [[plans.fixed]]. Recheck every spelling and repeat platform duplicate-file detection. Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch before writing. Observations use these buffers but do not decide admission.
+        Both paths enter with a [[plans.fixed]]. Recheck every spelling and check for duplicates on the opened files before locking each one. Use device and inode on Unix. On Windows, use the volume and 128-bit file ID. If Windows returns a reserved ID, fall back to canonical paths for duplicate detection. Do not persist these identities in the plan.
+
+        Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch before writing. Observations use these buffers but do not decide admission.
       """
     }
 

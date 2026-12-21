@@ -19,6 +19,8 @@ mod patch;
 mod provider;
 mod selector;
 mod transform;
+#[cfg(windows)]
+mod windows_file;
 
 use crate::cli::render_error_response;
 

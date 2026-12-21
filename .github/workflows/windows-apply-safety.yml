@@ -8,9 +8,14 @@ on:
       - "Cargo.toml"
       - "src/apply.rs"
       - "src/apply/**"
+      - "src/cli/diff.rs"
+      - "src/cli/error_response.rs"
       - "src/cli/guarded.rs"
       - "src/cli/guarded/**"
+      - "src/error.rs"
       - "src/guarded/**"
+      - "src/main.rs"
+      - "src/windows_file.rs"
       - "tests/guarded.rs"
       - "tests/guarded/plan.rs"
   workflow_dispatch:
@@ -38,8 +43,10 @@ jobs:
           rollback_refuses_to_overwrite_external_change_after_commit
           move_commit_failure_rolls_back_previously_committed_moves
           guarded::plan::publish:: guarded::tests::artifact::publication_
+          guarded::source::tests::windows_duplicate_checks_ignore_unavailable_file_ids
+          guarded::tests::hard_links_are_request_conflicts_even_when_created_after_binding
 
-      - name: Test private plan publication without replacement
+      - name: Test private plan publication and saved previews
         run: >-
           cargo test --locked --target x86_64-pc-windows-gnu
           --features guarded --test guarded -- plan::
