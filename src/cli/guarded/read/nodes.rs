@@ -9,7 +9,7 @@ use super::{LineWindow, Mode};
 use crate::cli::guarded::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
-use crate::guarded::nodes::{Address, Node, NodeRef, ReadNodes, Selection};
+use crate::guarded::nodes::{Address, ConfigPath, Node, NodeRef, ReadNodes, Selection};
 use crate::guarded::source::{BaseToken, SourceSnapshot};
 use crate::handle::Span;
 use crate::hashline::source_line_spans;
@@ -77,7 +77,10 @@ impl Options {
         } else if let Some(symbol) = self.symbol {
             Selection::One(Address::symbol(&symbol)?)
         } else if let Some(path) = self.config_path {
-            Selection::One(Address::config_path(&path, self.document_index)?)
+            Selection::One(Address::ConfigPath(ConfigPath::parse(
+                &path,
+                self.document_index,
+            )?))
         } else {
             if self.kind.as_deref().is_some_and(|k| k.trim().is_empty()) {
                 return Err(invalid("--kind must not be empty"));

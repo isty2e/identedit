@@ -137,7 +137,7 @@ fn append_to_comma_delimited_array_text(
 
     let prefix = if inner.contains('\n') || inner.contains('\r') {
         let line_ending = line_ending_literal(array_text);
-        let indent = indentation_of_last_value_line(array_text, insert_at);
+        let indent = indentation_before_offset(array_text, insert_at);
         format!(",{line_ending}{indent}")
     } else {
         ", ".to_string()
@@ -209,20 +209,7 @@ fn first_block_sequence_item_indent(sequence_text: &str) -> Option<String> {
     None
 }
 
-fn indentation_of_last_value_line(text: &str, end: usize) -> String {
-    let prefix = &text[..end];
-    let line_start = prefix
-        .rfind('\n')
-        .map(|index| index + 1)
-        .or_else(|| prefix.rfind('\r').map(|index| index + 1))
-        .unwrap_or(0);
-    prefix[line_start..]
-        .chars()
-        .take_while(|character| *character == ' ' || *character == '\t')
-        .collect()
-}
-
-fn indentation_before_offset(source_text: &str, offset: usize) -> String {
+pub(super) fn indentation_before_offset(source_text: &str, offset: usize) -> String {
     let prefix = &source_text[..offset];
     let line_start = prefix
         .rfind('\n')

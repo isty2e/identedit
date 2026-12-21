@@ -11,7 +11,7 @@ use super::{
     span_from_node, unique_match,
 };
 
-mod create_missing;
+pub(in crate::patch::config_path) mod create_missing;
 
 pub(in crate::patch::config_path) use create_missing::{
     render_missing_json_object, rewrite_json_with_create_missing,

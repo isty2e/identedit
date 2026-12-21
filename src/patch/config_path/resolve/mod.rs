@@ -7,10 +7,10 @@ use crate::handle::{SelectionHandle, Span};
 
 use super::syntax::{PathToken, token_display};
 
-mod json;
-mod placement;
-mod toml;
-mod yaml;
+pub(super) mod json;
+pub(crate) mod placement;
+pub(super) mod toml;
+pub(super) mod yaml;
 
 pub(super) use json::{
     json_root_value, render_missing_json_object, resolve_json_path,
@@ -179,7 +179,7 @@ pub(super) fn adjusted_delete_span_for_container(
     adjusted_line_delimited_delete_span(source, container_span, entry_span)
 }
 
-fn is_comma_delimited_container(kind: &str) -> bool {
+pub(crate) fn is_comma_delimited_container(kind: &str) -> bool {
     matches!(
         kind,
         "object" | "array" | "flow_mapping" | "flow_sequence" | "inline_table"

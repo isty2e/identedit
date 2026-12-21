@@ -19,6 +19,13 @@ pub use parsed_source::ParsedSource;
 pub use tree_sitter::{HeaderTreeSitterProvider, TreeSitterProvider};
 pub(crate) use util::{node_source, node_text, normalize_bare_cr_for_parser};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigFormat {
+    Json,
+    Yaml,
+    Toml,
+}
+
 pub(crate) fn normalize_extension(value: &str) -> Option<String> {
     let trimmed = value.trim();
     let without_dot = trimmed.strip_prefix('.').unwrap_or(trimmed);

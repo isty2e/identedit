@@ -1,4 +1,4 @@
-pub(super) fn line_start_before_offset(source_text: &str, offset: usize) -> usize {
+pub(crate) fn line_start_before_offset(source_text: &str, offset: usize) -> usize {
     let bytes = source_text.as_bytes();
     let mut cursor = offset.min(bytes.len());
     while cursor > 0 && bytes[cursor - 1] != b'\n' && bytes[cursor - 1] != b'\r' {
@@ -7,7 +7,7 @@ pub(super) fn line_start_before_offset(source_text: &str, offset: usize) -> usiz
     cursor
 }
 
-pub(super) fn line_end_with_ending_after_offset(source_text: &str, offset: usize) -> usize {
+pub(crate) fn line_end_with_ending_after_offset(source_text: &str, offset: usize) -> usize {
     let bytes = source_text.as_bytes();
     let mut cursor = line_end_after_offset(source_text, offset);
     if cursor < bytes.len() {
@@ -20,7 +20,7 @@ pub(super) fn line_end_with_ending_after_offset(source_text: &str, offset: usize
     cursor
 }
 
-pub(super) fn line_end_after_offset(source_text: &str, offset: usize) -> usize {
+pub(crate) fn line_end_after_offset(source_text: &str, offset: usize) -> usize {
     let bytes = source_text.as_bytes();
     let mut cursor = offset.min(bytes.len());
     while cursor < bytes.len() && bytes[cursor] != b'\n' && bytes[cursor] != b'\r' {
@@ -251,7 +251,7 @@ pub(super) fn ends_with_blank_line(value: &str) -> bool {
     value.ends_with("\n\n") || value.ends_with("\r\n\r\n") || value.ends_with("\r\r")
 }
 
-pub(super) fn line_ending_literal(source_text: &str) -> &'static str {
+pub(in crate::patch::config_path) fn line_ending_literal(source_text: &str) -> &'static str {
     let bytes = source_text.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {

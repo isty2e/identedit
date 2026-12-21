@@ -52,7 +52,7 @@ model {
 
         In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
 
-        The provider derives the value to replace, entry parts to delete or sequence tail to extend from the occurrence and operation. A root has no parent entry. Reject edits the source cannot express while preserving other entries. Never retry a configuration edit as Syntax.
+        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `src/patch/config_path/settings.rs`, creation uses the selected parent’s syntax, including block and flow mappings in YAML. Never retry a configuration edit as Syntax.
       """
     }
 
@@ -68,7 +68,7 @@ model {
 
         Expand a text move into a removal and insertion with one origin. A line move transfers row contents, not the separators consumed by deletion. A code move emits literal edits at the span and gap. Check both against all writes on their originals, including each other in one file. Carry each role into [[plans.text]].
 
-        Derive each format write from the resolved occurrence. Its source ranges, the context needed to render it and the bytes it claims can all differ.
+        The planner checks logical targets first. The provider then groups format edits by original parent and assigns each removed separator to one deletion. It fixes spans and gaps before the planner checks physical conflicts. A raw edit cannot change the assignment. The rendering context can extend beyond the claimed bytes.
       """
     }
 
@@ -94,7 +94,9 @@ model {
         - `splices: ordered NonEmpty<Splice>`
         - `reporting: ReportScope`
 
-        Check format writes alone. Require one value per replacement, append or created leaf. Preserve surviving entries, their parents, order and multiplicity. On child deletion in TOML, keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
+        `src/guarded/config.rs` binds each operation to an original entry or creation site. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
+
+        Determine emptiness after combining the format edits. In YAML retain the mapping or sequence, even at a document root. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
         In `src/guarded/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 

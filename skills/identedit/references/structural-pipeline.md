@@ -4,7 +4,7 @@ Use this when `patch` is not enough: multiple operations, transactional multi-fi
 
 ## Node references in a development build
 
-In a checkout, use `guarded read --mode node` to inspect a symbol or configuration entry. `guarded patch` can edit code nodes. Configuration entries are still read-only in this mode. The `read → edit → apply` examples below use the installed 0.9.0 format.
+In a checkout, use `guarded read --mode node` to inspect a symbol or configuration entry. `guarded patch` can edit code nodes and [configuration entries](config-path-patching.md#guarded-configuration-edits-development-builds-only). The `read → edit → apply` examples below use the installed 0.9.0 format.
 
 For example, if `example.py` defines `Processor.process_data`, read the method with three lines of context. Then use `jq` to pass just its reference and the file’s base to a second invocation:
 

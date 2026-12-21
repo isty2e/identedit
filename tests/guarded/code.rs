@@ -358,7 +358,7 @@ fn structural_failures_never_commit_valid_siblings_or_fall_back_to_raw_ranges() 
         json!({"selector":{"kind":"member","name":"a"}}),
     ] {
         let entry = json!({"file":config,"base":page["files"][0]["base"],"edits":[
-            {"target":target,"op":{"type":"delete"}}
+            {"target":target,"op":{"type":"insert_before","text":"!"}}
         ]});
         assert_eq!(rejected(request(entry))["type"], "invalid_request");
     }

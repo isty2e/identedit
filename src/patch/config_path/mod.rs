@@ -13,6 +13,8 @@ mod confinement;
 mod render;
 mod resolve;
 mod safety;
+#[cfg(any(test, feature = "guarded"))]
+pub(crate) mod settings;
 pub(crate) mod syntax;
 
 use composition::{ConfigBoundary, ConfigEffect, ConfigGuard, ConfigWrite, compose_config_effects};
@@ -326,7 +328,7 @@ fn resolve_config_path_in_source<'tree>(
             source_text,
             &path_tokens,
             raw_path,
-            new_text,
+            resolve::yaml::YamlValue::Legacy(new_text),
         )?;
         let side = if source.is_empty() {
             ConfigBoundary::Start
@@ -628,7 +630,7 @@ fn resolve_config_path_set_with_create_missing<'tree>(
                 request.source_text,
                 request.path_tokens,
                 request.raw_path,
-                request.new_text,
+                resolve::yaml::YamlValue::Legacy(request.new_text),
             )?;
             return Ok(ConfigEffect::boundary(
                 ConfigBoundary::End,

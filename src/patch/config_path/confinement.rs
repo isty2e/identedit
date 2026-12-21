@@ -94,12 +94,21 @@ impl<'tree> RenderedWrite<'tree> {
         let Some(value) = value else {
             return false;
         };
-        let extent = trim_range(output.bytes, value.byte_range());
-        !extent.is_empty()
-            && contains(&payload, &extent)
-            && output.only_trivia(payload.start..extent.start)
-            && output.only_trivia(extent.end..payload.end)
+        one_value(output.root, output.bytes, payload, value.byte_range())
     }
+}
+
+pub(crate) fn one_value(
+    root: Node<'_>,
+    bytes: &[u8],
+    payload: Range<usize>,
+    value: Range<usize>,
+) -> bool {
+    let extent = trim_range(bytes, value);
+    !extent.is_empty()
+        && contains(&payload, &extent)
+        && only_trivia(root, bytes, payload.start..extent.start)
+        && only_trivia(root, bytes, extent.end..payload.end)
 }
 
 fn is_value_child(node: Node<'_>) -> bool {
@@ -212,13 +221,13 @@ pub(super) fn validate_value_edits(
 }
 
 #[derive(PartialEq, Eq)]
-struct BlockScalarEnding<'source> {
+pub(crate) struct BlockScalarEnding<'source> {
     last_line_spaces: &'source [u8],
     final_break: bool,
     kept_blank_lines: &'source [u8],
 }
 
-fn block_scalar_ending<'source>(
+pub(crate) fn block_scalar_ending<'source>(
     node: Node<'_>,
     source: &'source [u8],
 ) -> BlockScalarEnding<'source> {
@@ -368,27 +377,24 @@ impl<'a> Projection<'a> {
                 ))
             })
     }
+}
 
-    fn only_trivia(&self, mut span: Range<usize>) -> bool {
-        loop {
-            span = trim_range(self.bytes, span);
-            if span.is_empty() {
-                return true;
-            }
-            let Some(comment) = self
-                .root
-                .descendant_for_byte_range(span.start, span.start + 1)
-            else {
-                return false;
-            };
-            if comment.kind() != "comment"
-                || comment.start_byte() != span.start
-                || comment.end_byte() > span.end
-            {
-                return false;
-            }
-            span.start = comment.end_byte();
+fn only_trivia(root: Node<'_>, bytes: &[u8], mut span: Range<usize>) -> bool {
+    loop {
+        span = trim_range(bytes, span);
+        if span.is_empty() {
+            return true;
         }
+        let Some(comment) = root.descendant_for_byte_range(span.start, span.start + 1) else {
+            return false;
+        };
+        if comment.kind() != "comment"
+            || comment.start_byte() != span.start
+            || comment.end_byte() > span.end
+        {
+            return false;
+        }
+        span.start = comment.end_byte();
     }
 }
 

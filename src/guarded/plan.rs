@@ -348,10 +348,37 @@ fn render(
     splices: &[Splice],
     mut inverse: Option<&mut Vec<Splice>>,
 ) -> Result<String, IdenteditError> {
+    render_parts(
+        text,
+        splices.iter().map(|splice| {
+            (
+                splice.span.start..splice.span.end,
+                splice.replacement.as_str(),
+                splice,
+            )
+        }),
+        |splice, span, removed| {
+            if let Some(undo) = &mut inverse {
+                // Equal output offsets are ordered contributions, not conflicting requests.
+                undo.push(Splice {
+                    span,
+                    replacement: removed.to_owned(),
+                    origin: splice.origin.clone(),
+                    role: splice.role.inverse(),
+                });
+            }
+        },
+    )
+}
+
+pub(super) fn render_parts<'a, T>(
+    text: &str,
+    parts: impl Iterator<Item = (std::ops::Range<usize>, &'a str, T)>,
+    mut record: impl FnMut(T, Span, &str),
+) -> Result<String, IdenteditError> {
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0;
-    for splice in splices {
-        let Span { start, end } = splice.span;
+    for (std::ops::Range { start, end }, replacement, part) in parts {
         let untouched = text
             .get(cursor..start)
             .ok_or_else(|| invalid("Invalid splice order or offset"))?;
@@ -360,19 +387,15 @@ fn render(
             .ok_or_else(|| invalid("Invalid splice extent"))?;
         output.push_str(untouched);
         let offset = output.len();
-        output.push_str(&splice.replacement);
-        if let Some(undo) = &mut inverse {
-            // Equal output offsets are ordered contributions, not conflicting requests.
-            undo.push(Splice {
-                span: Span {
-                    start: offset,
-                    end: output.len(),
-                },
-                replacement: removed.to_owned(),
-                origin: splice.origin.clone(),
-                role: splice.role.inverse(),
-            });
-        }
+        output.push_str(replacement);
+        record(
+            part,
+            Span {
+                start: offset,
+                end: output.len(),
+            },
+            removed,
+        );
         cursor = end;
     }
     output.push_str(&text[cursor..]);

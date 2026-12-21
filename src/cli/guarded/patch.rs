@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
-use crate::guarded::nodes::NodeRef;
+use crate::guarded::nodes::{ConfigPath, NodeRef};
 use crate::guarded::request::{Base, Edit, FileRequest, Gap, Input, Operation, Selector, Target};
 use crate::guarded::source::BaseToken;
 use crate::hashline::LineAnchor;
@@ -43,7 +43,7 @@ struct Inline {
     /// Insert literal text at the file start or end, without adding a separator.
     #[arg(long, group = "target", value_parser = ["start","end"], requires = "insert")]
     boundary: Option<String>,
-    /// Select one code node by its complete JSON reference from a file or '-' (stdin).
+    /// Select a code node or configuration entry by its JSON reference from a file or '-' (stdin).
     #[arg(
         long,
         group = "target",
@@ -55,19 +55,47 @@ struct Inline {
     /// Select one code symbol by local or qualified name.
     #[arg(long, group = "target")]
     symbol: Option<String>,
-    /// Select one code node of this syntax kind with --name.
+    /// Select one setting by path (e.g. services[0].name) or [] for the root.
+    #[arg(long, group = "target", value_name = "PATH")]
+    config_path: Option<String>,
+    /// Select a YAML document by zero-based index.
+    #[arg(long, requires = "config_path", value_name = "N")]
+    document_index: Option<usize>,
+    /// Select one syntax kind or configuration role (member) with --name.
     #[arg(long, group = "target")]
     kind: Option<String>,
     /// Match a name glob in the entire file with --kind.
     #[arg(long, value_name = "GLOB")]
     name: Option<String>,
-    /// Replace with logical lines or literal node text. Use --replace=-value for a leading hyphen.
+    /// Replace with lines, literal code or one configuration value. Use --replace=-value for a leading hyphen.
     #[arg(long, group = "operation", value_name = "TEXT")]
     replace: Option<String>,
     /// Read replacement text from a UTF-8 file or '-' (stdin), including any trailing break.
     #[arg(long, group = "operation", value_name = "PATH")]
     replace_file: Option<PathBuf>,
-    /// Delete the selected lines or exact node.
+    /// Append one value to a configuration sequence.
+    #[arg(long, group = "operation", value_name = "TEXT")]
+    append: Option<String>,
+    /// Read the value to append from a UTF-8 file or '-' (stdin).
+    #[arg(long, group = "operation", value_name = "PATH")]
+    append_file: Option<PathBuf>,
+    /// Replace a value or create missing keys under --config-path.
+    #[arg(
+        long,
+        group = "operation",
+        requires = "config_path",
+        value_name = "TEXT"
+    )]
+    replace_or_create: Option<String>,
+    /// Read the value to replace or create from a UTF-8 file or '-' (stdin).
+    #[arg(
+        long,
+        group = "operation",
+        requires = "config_path",
+        value_name = "PATH"
+    )]
+    replace_or_create_file: Option<PathBuf>,
+    /// Delete the selected lines, code node or configuration entry.
     #[arg(long, group = "operation")]
     delete: bool,
     /// Insert logical lines before one line, or literal text before a node.
@@ -152,9 +180,21 @@ impl Args {
                 "Use --scoped-regex and --scoped-replacement together",
             ));
         }
-        if args.reference.as_deref() == Some(Path::new("-"))
-            && args.replace_file.as_deref() == Some(Path::new("-"))
+        if args.config_path.is_none()
+            && (args.document_index.is_some()
+                || args.replace_or_create.is_some()
+                || args.replace_or_create_file.is_some())
         {
+            return Err(invalid(
+                "Use --config-path with document selection or creation",
+            ));
+        }
+        let value_file = args
+            .replace_file
+            .as_deref()
+            .or(args.append_file.as_deref())
+            .or(args.replace_or_create_file.as_deref());
+        if args.reference.as_deref() == Some(Path::new("-")) && value_file == Some(Path::new("-")) {
             return Err(invalid("Only one input can read stdin"));
         }
         let target = if let [first, rest @ ..] = args.lines.as_slice() {
@@ -167,10 +207,21 @@ impl Args {
             Target::Reference(NodeRef::decode(&read_input(&path)?)?)
         } else if let Some(symbol) = args.symbol {
             Target::Symbol(symbol)
+        } else if let Some(path) = args.config_path {
+            Target::ConfigPath(ConfigPath::parse(&path, args.document_index)?)
         } else if let (Some(kind), Some(name)) = (args.kind, args.name) {
             Target::Selector(Selector { kind, name })
         } else {
-            return Err(invalid("Choose a line, file boundary or code node"));
+            return Err(invalid(
+                "Choose a line, file boundary, code node or setting",
+            ));
+        };
+        let value = |text: Option<String>| match text {
+            Some(text) => Ok(text),
+            None => String::from_utf8(read_input(
+                value_file.ok_or_else(|| invalid("Missing value"))?,
+            )?)
+            .map_err(|_| invalid("Value must be UTF-8")),
         };
         let op = if let Some(text) = args.insert {
             Operation::Insert { text }
@@ -184,12 +235,18 @@ impl Args {
             move_to_line(&line, Gap::After)?
         } else if args.delete {
             Operation::Delete {}
-        } else if let Some(text) = args.replace {
-            Operation::Replace { text }
-        } else if let Some(path) = args.replace_file {
-            let text = String::from_utf8(read_input(&path)?)
-                .map_err(|_| invalid("Replacement must be UTF-8"))?;
-            Operation::Replace { text }
+        } else if args.replace.is_some() || args.replace_file.is_some() {
+            Operation::Replace {
+                text: value(args.replace)?,
+            }
+        } else if args.append.is_some() || args.append_file.is_some() {
+            Operation::Append {
+                text: value(args.append)?,
+            }
+        } else if args.replace_or_create.is_some() || args.replace_or_create_file.is_some() {
+            Operation::ReplaceOrCreate {
+                text: value(args.replace_or_create)?,
+            }
         } else if let (Some(pattern), Some(replacement)) =
             (args.scoped_regex, args.scoped_replacement)
         {
@@ -198,9 +255,7 @@ impl Args {
                 replacement,
             }
         } else {
-            return Err(invalid(
-                "Choose a replacement, deletion, insertion, move or scoped regex",
-            ));
+            return Err(invalid("Choose one edit operation"));
         };
         Ok(vec![Input::flags(FileRequest {
             file,

@@ -1,6 +1,7 @@
 use crate::error::IdenteditError;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
 pub(crate) enum PathToken {
     Key(String),
     Index(usize),

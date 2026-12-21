@@ -11,6 +11,8 @@ use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::provider::GrammarPolicy;
 
+mod config;
+
 fn plan(file: &Path, edits: Vec<Value>) -> Result<FixedPlan, IdenteditError> {
     batch(vec![entry(file, edits)])
 }

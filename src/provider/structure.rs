@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
+use super::ConfigFormat;
 use crate::error::IdenteditError;
 use crate::handle::Span;
 
@@ -74,32 +75,54 @@ impl Occurrence {
     }
 }
 
-enum Layout {
-    Code,
-    SingleDocument,
-    YamlStream,
+#[derive(Clone, Copy)]
+pub(crate) enum Definition<'tree> {
+    Entry {
+        node: Node<'tree>,
+        value: Option<Node<'tree>>,
+    },
+    Table(Node<'tree>),
+    Implicit,
+    Tables,
 }
 
-pub(crate) struct Occurrences {
+impl<'tree> Definition<'tree> {
+    pub(crate) fn value(self) -> Option<Node<'tree>> {
+        match self {
+            Self::Entry { value, .. } => value,
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct Setting<'tree> {
+    pub(crate) parent: Option<usize>,
+    pub(crate) definition: Definition<'tree>,
+}
+
+pub(crate) struct Occurrences<'tree> {
     pub(crate) nodes: Vec<Occurrence>,
-    layout: Layout,
+    pub(crate) config: Option<(ConfigFormat, &'tree Tree)>,
+    // Indexed by occurrence, only for configuration trees. Code inventories need no syntax links.
+    pub(crate) settings: Vec<Setting<'tree>>,
     // A document root has no parent. Keep siblings in source order, including repeated keys.
     children: HashMap<Option<usize>, Vec<usize>>,
 }
 
-impl Occurrences {
-    fn new(layout: Layout) -> Self {
+impl<'tree> Occurrences<'tree> {
+    fn new(format: ConfigFormat, tree: &'tree Tree) -> Self {
         Self {
-            nodes: Vec::new(),
-            layout,
-            children: HashMap::new(),
+            config: Some((format, tree)),
+            ..Self::code(Vec::new())
         }
     }
 
     pub(super) fn code(nodes: Vec<Occurrence>) -> Self {
         Self {
             nodes,
-            ..Self::new(Layout::Code)
+            settings: Vec::new(),
+            config: None,
+            children: HashMap::new(),
         }
     }
 
@@ -110,6 +133,7 @@ impl Occurrences {
         shape: Shape,
         name: Option<String>,
         spans: Vec<Span>,
+        definition: Definition<'tree>,
     ) -> usize {
         let id = self.nodes.len();
         self.nodes.push(Occurrence {
@@ -117,23 +141,24 @@ impl Occurrences {
             name,
             spans,
         });
+        self.settings.push(Setting { parent, definition });
         self.children.entry(parent).or_default().push(id);
         id
     }
 
     pub(crate) fn roots(&self, document_index: Option<usize>) -> Result<&[usize], IdenteditError> {
         let roots = self.children.get(&None).map_or(&[][..], Vec::as_slice);
-        match (&self.layout, document_index) {
-            (Layout::Code, _) => Err(unsupported(
+        match (self.config, document_index) {
+            (None, _) => Err(unsupported(
                 "A configuration path requires a configuration file",
             )),
-            (Layout::YamlStream, Some(index)) => {
+            (Some((ConfigFormat::Yaml, _)), Some(index)) => {
                 roots.get(index).map(std::slice::from_ref).ok_or_else(|| {
                     unsupported(&format!("YAML document index {index} is out of range"))
                 })
             }
             (_, Some(_)) => Err(unsupported("Only YAML supports a document index")),
-            (Layout::SingleDocument, None) if roots.len() > 1 => {
+            (Some((ConfigFormat::Json, _)), None) if roots.len() > 1 => {
                 Err(unsupported("Expected a single configuration document"))
             }
             (_, None) => Ok(roots),
@@ -143,18 +168,51 @@ impl Occurrences {
     pub(crate) fn children(&self, parent: usize) -> &[usize] {
         self.children.get(&Some(parent)).map_or(&[], Vec::as_slice)
     }
+
+    pub(crate) fn ancestors(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.settings[id].parent, |&id| self.settings[id].parent)
+    }
+
+    // A YAML block at EOF can include trailing comments and line breaks. The
+    // last entry determines the value extent both before and after an edit.
+    pub(crate) fn entry_end(&self, mut id: usize, source: &str) -> usize {
+        while self.settings[id]
+            .definition
+            .value()
+            .is_some_and(|n| matches!(n.kind(), "block_sequence" | "block_mapping"))
+            && let Some(&last) = self.children(id).last()
+        {
+            id = last;
+        }
+        let end = self.nodes[id].spans[0].end;
+        // A final block scalar includes the file terminator in its syntax
+        // span, unlike the same scalar followed by a sibling.
+        if end == source.len()
+            && self.settings[id]
+                .definition
+                .value()
+                .is_some_and(|n| n.kind() == "block_scalar")
+        {
+            let line = source.strip_suffix('\n').unwrap_or(source);
+            return line.strip_suffix('\r').unwrap_or(line).len();
+        }
+        end
+    }
 }
 
-pub(super) fn from_tree(tree: &Tree, source: &[u8]) -> Result<Occurrences, IdenteditError> {
+pub(crate) fn from_tree<'t>(
+    tree: &'t Tree,
+    source: &[u8],
+) -> Result<Occurrences<'t>, IdenteditError> {
     let root = tree.root_node();
     if tree.language().eq(&tree_sitter_json::LANGUAGE.into()) {
-        return json_yaml::json(root, source);
+        return json_yaml::json(tree, source);
     }
     if tree.language().eq(&tree_sitter_toml::LANGUAGE.into()) {
-        return toml::collect(root, source);
+        return toml::collect(tree, source);
     }
     if tree.language().eq(&tree_sitter_yaml::LANGUAGE.into()) {
-        return json_yaml::yaml(root, source);
+        return json_yaml::yaml(tree, source);
     }
 
     let mut nodes = Vec::new();

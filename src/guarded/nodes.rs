@@ -11,7 +11,7 @@ use crate::handle::Span;
 use crate::named_structure::{Entry, QualifiedNames, symbol_matches};
 use crate::patch::config_path::syntax::{PathToken, parse_config_path, path_tokens_display};
 use crate::provider::structure::{Occurrence, Occurrences, Shape, Subject};
-use crate::provider::{ProviderRegistry, StructureProvider};
+use crate::provider::{ParsedSource, ProviderRegistry};
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -61,19 +61,25 @@ pub(crate) enum Selection {
 #[derive(Debug)]
 pub(crate) enum Address {
     Symbol(String),
-    ConfigPath {
-        path: Vec<PathToken>,
-        document_index: Option<usize>,
-    },
+    ConfigPath(ConfigPath),
     Reference(NodeRef),
-    Selector {
-        kind: String,
-        name: Pattern,
-    },
+    Selector { kind: String, name: Pattern },
 }
 
-impl Address {
-    pub(crate) fn config_path(
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConfigPath {
+    pub(super) path: Vec<PathToken>,
+    #[serde(
+        default,
+        deserialize_with = "super::request::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    document_index: Option<usize>,
+}
+
+impl ConfigPath {
+    pub(crate) fn parse(
         query: &str,
         document_index: Option<usize>,
     ) -> Result<Self, IdenteditError> {
@@ -82,12 +88,14 @@ impl Address {
         } else {
             parse_config_path(query)?
         };
-        Ok(Self::ConfigPath {
+        Ok(Self {
             path,
             document_index,
         })
     }
+}
 
+impl Address {
     pub(crate) fn symbol(query: &str) -> Result<Self, IdenteditError> {
         let query = query.trim();
         if query.is_empty() {
@@ -116,7 +124,8 @@ impl Selection {
         }
         let text = source.text()?;
         let provider = registry.occurrence_provider(&source.binding.resolved)?;
-        let mut catalog = Catalog::parse(source, provider)?;
+        let parsed = provider.parse_source(&source.binding.resolved, &source.bytes)?;
+        let mut catalog = Catalog::new(source, provider.name(), &parsed)?;
         let nodes = match self {
             Self::One(address) => {
                 let index = catalog.resolver().index(address)?;
@@ -147,22 +156,19 @@ fn matches_filter(node: &Occurrence, kind: Option<&str>, name: Option<&Pattern>)
 pub(super) struct Catalog<'a> {
     source: &'a SourceSnapshot,
     scope: OccurrenceScope,
-    occurrences: Occurrences,
+    pub(super) occurrences: Occurrences<'a>,
 }
 
 impl<'a> Catalog<'a> {
-    pub(super) fn parse(
+    pub(super) fn new(
         source: &'a SourceSnapshot,
-        provider: &dyn StructureProvider,
+        provider: &str,
+        parsed: &'a ParsedSource<'_>,
     ) -> Result<Self, IdenteditError> {
-        let path = &source.binding.resolved;
-        let occurrences = provider
-            .parse_source(path, &source.bytes)?
-            .into_occurrences()?;
         Ok(Self {
             source,
-            scope: OccurrenceScope::new(source.base, provider.name()),
-            occurrences,
+            scope: OccurrenceScope::new(source.base, provider),
+            occurrences: parsed.occurrences()?,
         })
     }
 
@@ -234,24 +240,24 @@ fn named(node: &Occurrence) -> Option<Entry<'_>> {
     })
 }
 
-impl Resolver<'_> {
-    pub(super) fn code_span(&self, address: &Address) -> Result<Span, IdenteditError> {
-        let node = &self.catalog.occurrences.nodes[self.index(address)?];
-        match node.subject {
-            Subject::Syntax { .. } => Ok(node.spans[0]),
-            Subject::Config { .. } => Err(invalid("A configuration entry is not a code node")),
-        }
-    }
+pub(super) enum Lookup {
+    Hit(usize),
+    Missing { parent: Option<usize>, first: usize },
+}
 
-    fn index(&self, address: &Address) -> Result<usize, IdenteditError> {
+impl Resolver<'_> {
+    pub(super) fn index(&self, address: &Address) -> Result<usize, IdenteditError> {
         let nodes = &self.catalog.occurrences.nodes;
         let source = self.catalog.source;
         match address {
             Address::Reference(reference) => self.catalog.scope.bind(nodes, reference),
-            Address::ConfigPath {
-                path,
-                document_index,
-            } => self.config_index(path, *document_index),
+            Address::ConfigPath(query) => match self.config_lookup(query, false)? {
+                Lookup::Hit(id) => Ok(id),
+                Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
+                    selector: format!("config-path={}", path_tokens_display(&query.path)),
+                    file: source.binding.file.display().to_string(),
+                }),
+            },
             Address::Symbol(query) => {
                 let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
                     let entry = named(node)?;
@@ -274,19 +280,32 @@ impl Resolver<'_> {
         }
     }
 
-    fn config_index(
+    pub(super) fn config_lookup(
         &self,
-        path: &[PathToken],
-        document_index: Option<usize>,
-    ) -> Result<usize, IdenteditError> {
+        query: &ConfigPath,
+        create: bool,
+    ) -> Result<Lookup, IdenteditError> {
         use Shape::{Mapping, Sequence};
         use Subject::Config;
 
         let tree = &self.catalog.occurrences;
         let source = self.catalog.source;
-        let roots = tree.roots(document_index)?;
+        let path = &query.path;
+        let roots = tree.roots(query.document_index)?;
+        if create && roots.len() > 1 {
+            return Err(invalid(
+                "Choose a YAML document before replacing or creating a key",
+            ));
+        }
         if path.is_empty() {
-            return unique(roots.iter().copied(), || "config-path=[]".into(), source);
+            return unique(roots.iter().copied(), || "config-path=[]".into(), source)
+                .map(Lookup::Hit);
+        }
+        if roots.is_empty() {
+            return Ok(Lookup::Missing {
+                parent: None,
+                first: 0,
+            });
         }
 
         let mut hits = Vec::new();
@@ -301,14 +320,23 @@ impl Resolver<'_> {
                             shape: Sequence, ..
                         },
                     ) => children.get(*index).copied(),
-                    (PathToken::Key(key), Config { shape: Mapping, .. }) => one_or_none(
-                        children
-                            .iter()
-                            .copied()
-                            .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
-                        || format!("config-path={}", path_tokens_display(&path[..=step])),
-                        source,
-                    )?,
+                    (PathToken::Key(key), Config { shape: Mapping, .. }) => {
+                        let found = one_or_none(
+                            children
+                                .iter()
+                                .copied()
+                                .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
+                            || format!("config-path={}", path_tokens_display(&path[..=step])),
+                            source,
+                        )?;
+                        if found.is_none() && roots.len() == 1 {
+                            return Ok(Lookup::Missing {
+                                parent: Some(current),
+                                first: step,
+                            });
+                        }
+                        found
+                    }
                     _ => None,
                 };
                 let Some(next) = next else { continue 'document };
@@ -321,6 +349,7 @@ impl Resolver<'_> {
             || format!("config-path={}", path_tokens_display(path)),
             source,
         )
+        .map(Lookup::Hit)
     }
 }
 

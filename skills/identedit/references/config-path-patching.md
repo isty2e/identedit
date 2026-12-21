@@ -2,7 +2,44 @@
 
 Use config-aware path targeting for JSON/YAML/TOML edits where replacing a whole block would be brittle.
 
-## Examples
+## Guarded configuration edits (development builds only)
+
+In a checkout, `guarded patch` writes immediately. For example, to change the literal key `sidecar.port` in the first service:
+
+```bash
+cargo run --quiet --features guarded -- guarded patch app.yaml --current --config-path 'services[0]["sidecar.port"]' --replace 9090
+```
+
+Use the same [path and document index as for a read](structural-pipeline.md#looking-up-a-configuration-path). In JSON the target is `{"config_path":{"path":["services",0,"sidecar.port"]}}`. A unique `--kind member --name GLOB` match or a [reference with its observed base](structural-pipeline.md#node-references-in-a-development-build) selects the same entry. Use a reference to distinguish duplicate keys.
+
+- `--replace` changes one value. `--delete` removes the member or element, including its separator. An empty argument is not a value. In TOML you can replace an assigned value, not a table header.
+- `--append` adds one value to a sequence. Use `--config-path '[]'` to append to a root sequence. You cannot replace or delete a document root. To append to `[[items]]`, supply an inline table such as `{ name = "b" }` without a trailing comment. The new table starts after the previous element’s subtables.
+- `--replace-or-create` requires a path. It replaces an existing value or adds missing keys. It never creates sequence elements or turns a scalar into a mapping. In a YAML stream with multiple documents, pass `--document-index N` even if the key exists in only one document. In a JSON file containing only whitespace and an optional BOM, or a YAML file with no documents, the first key starts a mapping at EOF.
+
+Supply one value in the target format. Each value option also takes a file, for example `--append-file -` for stdin. In JSON use `replace`, `delete`, `append` or `replace_or_create` as `op.type` and put the value in `op.text` as a string. Omit `text` for deletion.
+
+YAML creation follows the enclosing style. Adding `[0].b` with value `2` to `[a: 1]` produces `[{a: 1, b: 2}]`. A block scalar cannot go in that flow mapping. The [restrictions on anchors, aliases, merge keys and tags](#rules) still apply. Removing the last child leaves `{}` or `[]`, so the collection can accept another edit.
+
+For a YAML block scalar, the final newline in the input matters. For example, `|+\n  abc\n` supplies `abc` followed by one newline, even before a blank line in the file. The editor may change the `+` or `-` on the header to preserve the string. If the surrounding lines would change the value, the edit fails. You can supply a quoted string such as `"abc\n"` instead.
+
+### Combining edits
+
+For a TOML file containing `a.x = 1`, `other = 3` and `a.y = 2` on separate lines, this [request](protocol.md#guarded-line-requests-development-builds-only) leaves just `other = 4`:
+
+```json
+{"version":1,"files":[{"file":"settings.toml","base":"current","edits":[
+  {"target":{"config_path":{"path":["a"]}},"op":{"type":"delete"}},
+  {"target":{"config_path":{"path":["other"]}},"op":{"type":"replace","text":"4"}}
+]}]}
+```
+
+Deleting both assignments separately also removes the implicit table `a`. An explicit `[a]` or `[[items]]` header survives deletion of its last field. To remove the table element itself, delete `items[0]`.
+
+Every edit selects from the original file. Deleting `[0]` never renumbers a second target, and you cannot edit a newly created key in the same batch. Sibling deletions share the work of removing commas. A line edit can change a different entry, but cannot overwrite a claimed comma or value, even if the replacement leaves that value unchanged. Creating a missing key reserves the entire root it rewrites. The format checks cover the configuration edits alone, so check any raw line changes separately.
+
+## Examples (installed 0.9.0)
+
+The rest of this guide uses the installed CLI and request format.
 
 ```bash
 identedit patch example.yaml --config-path service.retries --set-value 5

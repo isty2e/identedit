@@ -6,12 +6,7 @@ use tree_sitter::{Node, Parser, Tree};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConfigFormat {
-    Json,
-    Yaml,
-    Toml,
-}
+pub(super) use crate::provider::ConfigFormat;
 
 pub(super) fn is_missing_config_path_error(error: &IdenteditError) -> bool {
     matches!(
@@ -97,22 +92,28 @@ pub(super) fn validate_yaml_config_path_reference_safety(
     Ok(())
 }
 
+pub(super) fn parse_rendered(
+    format: &ConfigFormat,
+    updated_source: &str,
+) -> Result<Tree, IdenteditError> {
+    parse_tree_for_format(format, updated_source.as_bytes()).map_err(|error| match error {
+        IdenteditError::ParseFailure { .. } => IdenteditError::InvalidRequest {
+            message: format!(
+                "Config path edit produced invalid {} syntax",
+                config_format_name(format)
+            ),
+        },
+        other => other,
+    })
+}
+
 pub(super) fn validate_rendered_config_document(
     format: &ConfigFormat,
     original_source: &str,
     updated_source: &str,
     original_tree: Option<&Tree>,
 ) -> Result<Tree, IdenteditError> {
-    let tree =
-        parse_tree_for_format(format, updated_source.as_bytes()).map_err(|error| match error {
-            IdenteditError::ParseFailure { .. } => IdenteditError::InvalidRequest {
-                message: format!(
-                    "Config path edit produced invalid {} syntax",
-                    config_format_name(format)
-                ),
-            },
-            other => other,
-        })?;
+    let tree = parse_rendered(format, updated_source)?;
     if matches!(format, ConfigFormat::Yaml) {
         let parsed_original;
         let original_tree =
@@ -139,19 +140,33 @@ pub(super) fn validate_rendered_config_document(
                         .to_string(),
             });
         }
-        let original_references =
-            yaml_reference_or_tag_fingerprints(original_tree.root_node(), original_source);
-        let updated_references =
-            yaml_reference_or_tag_fingerprints(tree.root_node(), updated_source);
-        if original_references != updated_references {
-            return Err(IdenteditError::InvalidRequest {
-                message:
-                    "Config path edit introduced or changed YAML anchor/alias/tag/merge syntax, which is not supported"
-                        .to_string(),
-            });
-        }
+        check_yaml_references(
+            Some(original_tree.root_node()),
+            original_source,
+            tree.root_node(),
+            updated_source,
+        )?;
     }
     Ok(tree)
+}
+
+pub(super) fn check_yaml_references(
+    original: Option<Node<'_>>,
+    original_source: &str,
+    updated: Node<'_>,
+    updated_source: &str,
+) -> Result<(), IdenteditError> {
+    let before = original
+        .map(|node| yaml_reference_or_tag_fingerprints(node, original_source))
+        .unwrap_or_default();
+    if before != yaml_reference_or_tag_fingerprints(updated, updated_source) {
+        return Err(IdenteditError::InvalidRequest {
+            message:
+                "Config path edit introduced or changed YAML anchor/alias/tag/merge syntax, which is not supported"
+                    .to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn detect_config_format(file: &Path) -> Result<ConfigFormat, IdenteditError> {
@@ -224,7 +239,7 @@ pub(super) fn parse_tree_for_format(
     Ok(tree)
 }
 
-fn has_yaml_tag_syntax(root: Node<'_>) -> bool {
+pub(super) fn has_yaml_tag_syntax(root: Node<'_>) -> bool {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
@@ -259,7 +274,7 @@ fn selected_yaml_document_scope(
     Ok(documents.first().copied().unwrap_or(root))
 }
 
-fn yaml_document_scope_for_span(
+pub(super) fn yaml_document_scope_for_span(
     root: Node<'_>,
     document_index: Option<usize>,
     target_span: Span,
@@ -376,8 +391,7 @@ fn yaml_merge_key_mapping_contains_span(
 ) -> bool {
     let mut stack = vec![scope];
     while let Some(node) = stack.pop() {
-        if matches!(node.kind(), "block_mapping" | "flow_mapping")
-            && yaml_mapping_has_plain_merge_key(node, source_text)
+        if yaml_mapping_has_plain_merge_key(node, source_text)
             && span_contains(span_from_node(node), target_span)
         {
             return true;
@@ -392,29 +406,28 @@ fn yaml_merge_key_mapping_contains_span(
 }
 
 fn yaml_mapping_has_plain_merge_key(mapping: Node<'_>, source_text: &str) -> bool {
+    let is_merge = |pair: Node<'_>| {
+        pair.child_by_field_name("key")
+            .and_then(yaml_unwrap_node)
+            .is_some_and(|key| {
+                key.kind() == "plain_scalar" && node_text(key, source_text) == Some("<<")
+            })
+    };
     let pair_kind = match mapping.kind() {
         "block_mapping" => "block_mapping_pair",
         "flow_mapping" => "flow_pair",
+        "flow_pair"
+            if mapping
+                .parent()
+                .is_some_and(|p| p.kind() == "flow_sequence") =>
+        {
+            return is_merge(mapping);
+        }
         _ => return false,
     };
-    for index in 0..mapping.named_child_count() {
-        let Some(pair) = mapping.named_child(index as u32) else {
-            continue;
-        };
-        if pair.kind() != pair_kind {
-            continue;
-        }
-        let Some(key_node) = pair.child_by_field_name("key") else {
-            continue;
-        };
-        let Some(unwrapped) = yaml_unwrap_node(key_node) else {
-            continue;
-        };
-        if unwrapped.kind() == "plain_scalar" && node_text(unwrapped, source_text) == Some("<<") {
-            return true;
-        }
-    }
-    false
+    mapping
+        .named_children(&mut mapping.walk())
+        .any(|n| n.kind() == pair_kind && is_merge(n))
 }
 
 fn yaml_reference_or_tag_fingerprints(
@@ -430,9 +443,7 @@ fn yaml_reference_or_tag_fingerprints(
                 .entry(format!("{}:{text}", node.kind()))
                 .or_insert(0) += 1;
         }
-        if matches!(node.kind(), "block_mapping" | "flow_mapping")
-            && yaml_mapping_has_plain_merge_key(node, source_text)
-        {
+        if yaml_mapping_has_plain_merge_key(node, source_text) {
             *fingerprints.entry("merge:<<".to_string()).or_insert(0) += 1;
         }
         for index in 0..node.child_count() {
