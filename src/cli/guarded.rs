@@ -5,9 +5,9 @@ use clap::Subcommand;
 use serde::Serialize;
 
 use crate::apply::guarded::{Mode, Receipt, execute};
-use crate::cli::diff::{ColorMode, DiffResponse, render_text_diff};
+use crate::cli::diff::{ColorMode, render_text_diff};
 use crate::error::IdenteditError;
-use crate::guarded::plan::{LoadedPlan, PublishedPlan};
+use crate::guarded::plan::{FixedPlan, LoadedPlan, PublishedPlan};
 
 mod edits;
 mod read;
@@ -38,6 +38,14 @@ pub(super) enum Command {
         #[arg(long)]
         no_diff: bool,
     },
+    /// Recheck all targets and commit a saved plan without reopening the requests.
+    Apply {
+        /// Plan file from guarded plan, or - for stdin.
+        plan: PathBuf,
+        /// Require the exact plan_digest from the reviewed JSON preview.
+        #[arg(long, value_name = "DIGEST")]
+        expect: Option<blake3::Hash>,
+    },
     /// Commit line, boundary, code and configuration edits against the original files.
     Patch(Box<edits::Args>),
 }
@@ -64,10 +72,10 @@ struct PreviewResponse<'a> {
 }
 
 #[derive(Serialize)]
-struct PatchResponse<'a> {
+struct CommitResponse<'a> {
     #[serde(flatten)]
     receipt: Receipt<'a>,
-    diff: DiffResponse,
+    diff: TextDiff,
 }
 
 impl Command {
@@ -88,9 +96,7 @@ impl Command {
                 color,
                 no_diff,
             } => {
-                let loaded = read_input(&plan)
-                    .and_then(|bytes| LoadedPlan::decode(&bytes, None))
-                    .map_err(edit_failure)?;
+                let loaded = load_plan(&plan, None)?;
                 let receipt = execute(&loaded.plan, Mode::Preview).map_err(edit_failure)?;
                 if diff {
                     return Ok(render_text_diff(
@@ -107,17 +113,24 @@ impl Command {
                     diff,
                 })
             }
-            Self::Patch(args) => {
-                let plan = args.bind().map_err(edit_failure)?;
-                let mut receipt = execute(&plan, Mode::Commit).map_err(edit_failure)?;
-                let diff = DiffResponse::from_changes(crate::apply::CommittedChanges {
-                    files: std::mem::take(&mut receipt.text),
-                    ..Default::default()
-                });
-                super::serialize_response(&PatchResponse { receipt, diff })
-            }
+            Self::Patch(args) => commit(&args.bind().map_err(edit_failure)?),
+            Self::Apply { plan, expect } => commit(&load_plan(&plan, expect)?.plan),
         }
     }
+}
+
+fn load_plan(path: &Path, expected: Option<blake3::Hash>) -> Result<LoadedPlan, IdenteditError> {
+    read_input(path)
+        .and_then(|bytes| LoadedPlan::decode(&bytes, expected))
+        .map_err(edit_failure)
+}
+
+fn commit(plan: &FixedPlan) -> Result<String, IdenteditError> {
+    let receipt = execute(plan, Mode::Commit).map_err(edit_failure)?;
+    let diff = TextDiff {
+        text: render_text_diff(&receipt.text, ColorMode::Never),
+    };
+    super::serialize_response(&CommitResponse { receipt, diff })
 }
 
 fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {

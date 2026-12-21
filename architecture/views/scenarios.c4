@@ -37,8 +37,10 @@ views {
     requests.cli -> execution.preflight 'Check both sources and proposed bytes'
     requests.cli <- execution.preflight 'Admitted batch under lock'
     requests.cli -> execution.writer 'Consume batch'
-    execution.writer -> workspace 'Recheck and replace A'
+    execution.writer -> workspace 'Stage and sync A and B; check directory access'
+    execution.writer -> workspace 'Recheck B, then A; replace A'
     execution.writer <- workspace 'A visible: record installed identity'
+    execution.writer -> workspace 'Sync A’s directory'
     execution.writer -> workspace 'Recheck and replace B'
     execution.writer <- workspace 'B visible: record installed identity'
     execution.writer -> workspace 'Sync parent directory'
@@ -81,11 +83,12 @@ views {
     }
     requests.cli <- execution.preflight 'All sources checked; complete inverse ready'
     requests.cli -> execution.writer 'Commit the checked batch under its locks'
+    execution.writer -> workspace 'Stage and sync ae'
     execution.writer -> plans.codec 'Publish inverse privately without replacement'
     execution.writer <- plans.codec 'Inverse output and digest; no target writes yet' {
-      notes 'If the first replacement fails before it becomes visible, report rejected and published: true.'
+      notes 'If the batch recheck fails, report rejected and published: true. No target changed.'
     }
-    execution.writer -> workspace 'Recheck and install ae'
+    execution.writer -> workspace 'Recheck the locked source and install ae'
     execution.writer -> reports.render 'Commit outcome and inverse receipt'
     caller <- reports.render 'Committed + inverse { output, plan_digest }'
     caller -> requests.cli 'Apply inverse with its returned digest'
@@ -95,6 +98,7 @@ views {
       notes 'A mismatch here rejects the whole inverse before any write.'
     }
     requests.cli -> execution.writer 'Commit the checked inverse'
+    execution.writer -> workspace 'Stage and sync abcde; recheck ae and replace it'
     execution.writer -> reports.render 'Restored abcde'
     caller <- reports.render 'Committed; locations at 1 in order X, Y, X'
   }

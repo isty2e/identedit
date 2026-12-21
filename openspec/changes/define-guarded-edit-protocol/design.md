@@ -278,7 +278,7 @@ Resolve existing parents through the filesystem before joining the final compone
 
 Keep spellings in request order for each resolved path, including both ends of a text move. Use the first spelling as the display name for diff headers, locations and observations. Save that order so loading and inversion preserve the name at each path. Report a failing operand as supplied. Identify restored and unresolved paths by their bound locations: a redirected spelling may no longer lead there. Never use a display name for a guard.
 
-Use one publisher for forward and inverse plans. Reject target paths even when the filesystem treats different spellings as the same name. Before staging, check that the output entry is absent, then recheck every target binding. In the opposite order, a target removed between checks could leave its name free for the plan.
+Use one publisher for forward and inverse plans. Reject target paths even when the filesystem treats different spellings as the same name. Before staging the plan, check that the output entry is absent, then recheck every target binding. In the opposite order, a target removed between checks could leave its name free for the plan.
 
 Stage a complete private file beside the requested output. Publish without replacing any entry, including an empty file or dangling symlink created after the initial check. If a later step fails, report whether publication occurred. For `plan`, proceed only on a successful `planned` receipt, never on file existence. Use `-o` for the artifact: redirecting stdout saves a receipt or an error, not a plan.
 
@@ -305,9 +305,9 @@ Consider two scoped substitutions with empty replacements on `abcde`: X matches 
 
 Assemble `Q` only after every source passes preflight. Include every checked path and operand spelling, even those absent from the write list. If any source fails, discard the collected contributions without publishing or writing targets.
 
-The transaction uses the [plan publisher](#4-freeze-only-what-execution-needs) to save the requested inverse privately at a new path before the first target write. A save error stops the edit. Keep the publisher’s `{output, plan_digest}` through commit or recovery. On success return it under `inverse`, even on a no-op or with `--no-diff`. Reading the path later could identify a different plan.
+Once every [replacement is ready](#prepare-all-replacements-before-the-first-write), use the [plan publisher](#4-freeze-only-what-execution-needs) to save the requested inverse privately at a new path. A no-op can publish immediately after preflight. A save error stops the edit. Keep the publisher’s `{output, plan_digest}` through commit or recovery. On success return it under `inverse`, even on a no-op or with `--no-diff`. Reading the path later could identify a different plan.
 
-Report publication separately from target failure. If the inverse was published but the first replacement failed before becoming visible, return `status: "rejected"` with `error.publication.published: true`. Preserve that evidence alongside the cause and any recovery outcome. For example, if two files should change from `(a, b)` to `(x, y)` but only the first replacement succeeded, `Q` expects `(x, y)`, not `(x, b)`. [Recover only the visible writes](#6-admit-the-batch-once-and-record-effects-at-commit).
+Report publication separately from target failure. If the command publishes the inverse but fails the batch recheck or stops before replacing the first target, return `status: "rejected"` with `error.publication.published: true`. Preserve that evidence alongside the cause and any recovery outcome. For example, if two files should change from `(a, b)` to `(x, y)` but only the first replacement succeeded, `Q` expects `(x, y)`, not `(x, b)`. [Recover only the visible writes](#recover-the-visible-prefix).
 
 Use normal preview and apply for `Q`, with fresh preflight against all of `B`. Use `apply undo.plan --expect DIGEST` with the returned digest to pin the published bytes. Render the complete restoration before writing. The result must match undoing the forward splices last to first. Assess the new before/after pair under the recorded policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
 
@@ -315,17 +315,56 @@ Managed history under XDG state would require separate opt-in and a retention po
 
 ### 6. Admit the batch once and record effects at commit
 
-The CLI owns decoding and orchestration. Source acquisition owns file identity and bytes. The provider resolves selections and interprets structural operations. The planner checks claims and freezes effects. Decoding cannot admit a write. Preflight checks the plan on current inputs; only the transaction writes or restores targets. Replace the direct line writer and saved-plan interpreter with this path.
+#### What survives review
 
-Acquire locks in deterministic path order. Open sources read-only with shared locks for preview and check-only entries. For a text commit, open for reading and writing and take an exclusive lock up front, even for cancelling edits. Never upgrade a reader. Preview releases its locks before returning. A commit holds all source locks, including check-only locks, through commit or recovery and then releases them.
+The CLI sends the planner’s `FixedPlan` for `patch` or loads one for `apply`. Check `--expect` against the buffer being decoded (§4). Both paths enter the same preflight. Source acquisition supplies bytes and identity. Only the transaction may replace or restore targets. Neither the artifact digest nor a successful preview says the sources still match.
 
-At every preflight, including preview and inverse execution, check all operand bindings, source versions and platform-detectable duplicate files. Two unchanged paths with identical bytes can have become hard links since planning. Report stale source bytes using the same path-bound version tokens as discovery, including at the final check before replacement.
+Acquire locks in deterministic resolved-path order. Check each opened file for duplicates before locking it: a second lock on a hard link can look like contention. Preview and check-only entries need only read access and shared locks. Text commits open for reading and writing and take exclusive locks up front, even for cancelling edits. Never upgrade a reader. Preview releases its locks before returning. Commit holds every source lock through success or recovery, then releases them.
 
-Replace only files whose bytes change. Immediately before each staged replacement, recheck the operand bindings, original bytes and live file identity. Record each visible change before fallible follow-up such as directory sync. If the installed state cannot be established, mark that change unresolved rather than guessing a rollback guard.
+For every preflight, including preview and inverse execution, verify all operand spellings and complete source versions. Reconstruct the proposed bytes from the locked inputs. Read through the locked handle: a second reader can conflict with the lock on Windows. Report stale bytes with the same path-bound version tokens as discovery, including on late checks.
 
-Keep the original text, its permissions and the proposed text together under the source lock until commit or recovery finishes. As each replacement becomes visible, record its file identity and a reference to that checked source. Before restoring it, compare the file with the proposed bytes and check its identity. This catches a same-size rewrite with an unchanged timestamp and a different file containing identical bytes. The recovery log needs neither a copy of the original nor an index into a second array.
+#### What authorizes a replacement
 
-On failure stop forward work. Roll back only the steps that became visible, in reverse order. The full inverse expects a completed batch and cannot recover a partial commit. Guard each rollback step with its recorded post-write state. Refuse to overwrite intervening changes. Verify the original bytes at each restored path. Report uncertain paths as unresolved and continue restoring other files where safe. Only verified restoration counts as rollback.
+| Decision | What must match |
+| --- | --- |
+| Reuse a plan across commands | Every operand’s bound location and the complete bytes there (§4). |
+| Detect a duplicate within a batch | Two distinct bound paths identify the same file by the platform’s duplicate check. |
+| [Replace a target](specs/edit-execution/spec.md#requirement-guard-each-target-replacement) | The path still names the locked file and its bytes still match the original. |
+
+An identical copy at the same path before `apply` can satisfy the plan. Substituting that copy after locking defeats the replacement check. Conversely, rewriting the locked file in place can preserve its identity, size and timestamp while changing the bytes.
+
+Compare device and inode on Unix, or volume and file ID on Windows. Windows reserves [128-bit IDs with all bits zero or all bits one](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/98860416-1caf-4c80-a9ab-8d61e1ccf5a5). Two unavailable IDs never prove a match. In that case fall back to canonical paths only for duplicate detection. Size and timestamp changes can flag a mismatch but equal metadata cannot establish identity. Preserve actual I/O errors.
+
+Derive the ordered writes from the checked sources whose proposed bytes differ. Keep the entire checked batch: `edit A` and `edit A, check B` have the same writes but different conditions. An unchanged text edit keeps its exclusive lock, locations and reporting scope. If no target needs replacement, finish after preflight and any requested inverse publication (§5).
+
+If a commit needs any replacement, require a usable identity for **every** locked source at preflight. Reject before staging if one is unavailable. A new check-only file with the same bytes would otherwise pass while the lock still protects the old file. Distinguish unavailable identity from an observed path change: rereading the same file may never supply an ID. This requirement does not apply to preview or commits without replacements.
+
+#### Prepare all replacements before the first write
+
+Suppose A and B will change and C is check-only. B can pass preflight even though its directory cannot accommodate a temporary file. Installing A before preparing B turns that failure into a rollback. Checking C before preparing B can also miss a change to C during that work.
+
+Use the following order for `patch` and `apply`, including a saved inverse:
+
+1. **Prepare every changed file.** Before creating each adjacent temporary file, recheck the target’s spellings and locked identity without rereading its bytes. Write the proposed text, apply permissions from the locked source and sync the temporary file. Keep its handle open in a mode that permits rename. Establish its identity now, while the transaction still knows which file it created. Once all replacements are ready, briefly open each directory that needs syncing without closing any source or staged file. This catches missing read access or a shortage of file descriptors before the first replacement. The later sync can still fail.
+2. **Publish the inverse if requested.** Preparation failure leaves the targets untouched and publishes nothing. A successful save (§5) survives a later failure.
+3. **[Recheck the whole batch](specs/edit-execution/spec.md#requirement-prepare-the-whole-batch-before-replacing-any-target).** Verify that each spelling resolves to its bound path and that the path still names the locked file. Read the complete bytes through each locked handle and compare them with the planned base, including checks and unchanged text. Release each check-only buffer after comparison. Check the first write target last so it can be replaced immediately. Reject without replacing any target if a check fails.
+4. **Install in order.** Immediately before each later replacement repeat the same check for that target alone. Verify each staged name against its held handle before rename. Record each visible replacement before syncing its directory. On failure stop installing and recover the visible prefix.
+
+For a successful commit with replacements, the transaction reads the first target twice, later targets three times and other sources twice, including preflight. It never rescans the whole batch per write. These checks are separate observations, not a snapshot. An outside writer ignoring the locks can still change C after its last check.
+
+Keep one prepared entry per replacement: a reference to the checked text, the temporary name and the open file with its identity. This requires space and handles for all replacements at once. Discard uninstalled entries on failure, cleaning up only temporary names still owned by the transaction. Never treat a prepared file or a published inverse as a target effect.
+
+#### Recover the visible prefix
+
+Transfer the checked text reference and held file into the recovery log as soon as the replacement is visible. An ID can be reused after deletion, so keep the handle through commit or recovery. For writes A then B, failure before B’s rename leaves `[A]`. Failure syncing B’s directory leaves `[A, B]`.
+
+On some filesystems, [rename can take effect even if it reports an error](https://man7.org/linux/man-pages/man2/rename.2.html#BUGS). If a forward rename reports an error, check the destination once against the identity recorded while staging. If it matches, log the replacement before propagating the original error. Matching bytes alone do not establish identity. Never retry the rename or continue installing.
+
+Exact accounting assumes the failed rename either changed nothing or left the staged file identifiable at the destination until that check. If the lookup fails or finds another file, the report can miss a replacement that was briefly visible.
+
+Visit the log in reverse order. The full inverse requires the complete result (§5). The original lock follows the old file. Holding the replacement open preserves identity but does not reserve exclusive access. Take an exclusive lock on the installed file at the bound location, never through a redirected operand. Immediately before restoring, verify that location, the installed identity and the exact proposed bytes.
+
+Skip a contested or unverifiable path. Restore the original bytes with the saved permissions where safe, then verify the original bytes at the bound location. A failed restore, including a late sync error, or a failed verification leaves the path unresolved. Continue with independent entries. The restored and unresolved paths must partition the visible writes. [Report the outcome](specs/edit-execution/spec.md#requirement-report-failure-at-the-effect-boundary) with the original cause and any publication evidence.
 
 ### 7. Derive the answer before discarding the buffers
 
@@ -358,6 +397,7 @@ After a successful inverse, the original plan can match again. The sequence `A �
 - [More stale refusals] → A comment-only edit can invalidate a plan. Re-read and deliberately replan from retained requests rather than silently retargeting.
 - [Full-file work for small windows] → Pay for one observation per file per binding. Compact output saves repeated metadata, not source I/O. Measure response sizes separately from execution time.
 - [Concurrent writes] → Locks can be advisory and path checks are not a filesystem compare-and-swap. Preserve guarded replacement, no-clobber plan publication and explicit incomplete recovery. Do not promise restoration of inode identity or metadata.
+- [Contention during recovery] → A preview can hold a shared lock on a newly installed file and prevent reversal. Leave that path unresolved. Locking replacements exclusively before installation would also block previews. Decide that separately after checking Windows rename and lock behavior.
 - [Sensitive local artifacts] → Plans contain paths and replacement text. An inverse can contain secrets the edit removed. Keep artifacts local and private. A digest detects substitution only if the caller retains the expected value independently.
 
 ## Migration Plan

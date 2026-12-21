@@ -13,6 +13,7 @@ fn rejected(output: Output) -> Value {
     assert_eq!(response["status"], "rejected");
     assert!(response.get("plan_digest").is_none());
     assert!(response.get("would_change").is_none());
+    assert!(response.get("changed").is_none());
     assert!(response.get("diff").is_none());
     response["error"].take()
 }
@@ -83,22 +84,72 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert_eq!(checked["locations"]["entries"][0]["origin"]["input"], 0);
     assert_eq!(fs::read(&check).unwrap(), [0xff]);
 
+    let digest = checked["plan_digest"].as_str().unwrap();
+    let apply =
+        |plan: &str| run_identedit_with_stdin(&["guarded", "apply", "-", "--expect", digest], plan);
+    let artifact = std::str::from_utf8(&bytes).unwrap();
     fs::write(&check, [0xfe]).unwrap();
-    let error = rejected(preview());
-    assert_eq!(error["type"], "precondition_failed");
-    assert!(error.get("matches_proposed").is_none());
-    assert_eq!(fs::read(check).unwrap(), [0xfe]);
-    assert_eq!(fs::read(file).unwrap(), b"original");
+    for output in [preview(), apply(artifact)] {
+        let error = rejected(output);
+        assert_eq!(error["type"], "precondition_failed");
+        assert!(error.get("matches_proposed").is_none());
+    }
+    assert_eq!(fs::read(&check).unwrap(), [0xfe]);
+    assert_eq!(fs::read(&file).unwrap(), b"original");
+
+    fs::write(&check, [0xff]).unwrap();
+    let committed = receipt(apply(artifact));
+    assert_eq!(committed["status"], "committed");
+    assert_eq!(committed["changed"], true);
+    assert_eq!(committed["locations"], checked["locations"]);
+    assert_eq!(fs::read(file).unwrap(), b"original private");
 }
 
-fn receipt(result: Output) -> Value {
+pub(super) fn receipt(result: Output) -> Value {
     assert!(result.status.success(), "{result:?}");
     assert!(result.stderr.is_empty(), "{result:?}");
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
 #[test]
-fn preview_rejects_legacy_changesets_and_unbound_requests() {
+fn pinned_digest_is_compared_before_locking_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, saved] = ["file", "plan"].map(|p| dir.path().join(p));
+    fs::write(&file, "old").unwrap();
+    let planned = receipt(plan_to(&file, &saved));
+    let digest = planned["plan_digest"].as_str().unwrap();
+    let apply = || {
+        run_identedit(&[
+            "guarded",
+            "apply",
+            saved.to_str().unwrap(),
+            "--expect",
+            digest,
+        ])
+    };
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    assert_eq!(rejected(apply())["type"], "resource_busy");
+    let bytes = fs::read_to_string(&saved).unwrap();
+    fs::write(&saved, format!("{bytes} ")).unwrap();
+    assert_eq!(rejected(apply())["type"], "invalid_request");
+    drop(lock);
+    assert_eq!(fs::read(&file).unwrap(), b"old");
+    // The extra space is valid JSON. An unpinned apply accepts the supplied plan.
+    receipt(run_identedit(&[
+        "guarded",
+        "apply",
+        saved.to_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(file).unwrap(), b"old!");
+}
+
+#[test]
+fn saved_commands_reject_legacy_changesets_and_unbound_requests() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     fs::write(&file, "original").unwrap();
@@ -107,11 +158,13 @@ fn preview_rejects_legacy_changesets_and_unbound_requests() {
     }]});
     let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":[]}]});
     for input in [legacy, request] {
-        let error = rejected(run_identedit_with_stdin(
-            &["guarded", "preview", "-"],
-            &input.to_string(),
-        ));
-        assert_eq!(error["type"], "invalid_request");
+        for command in ["preview", "apply"] {
+            let error = rejected(run_identedit_with_stdin(
+                &["guarded", command, "-"],
+                &input.to_string(),
+            ));
+            assert_eq!(error["type"], "invalid_request");
+        }
     }
     assert_eq!(fs::read(file).unwrap(), b"original");
 }
@@ -177,7 +230,7 @@ fn stale_text_is_rejected_even_if_the_proposal_is_already_present() {
 }
 
 #[test]
-fn preview_checks_the_original_working_directory_only_for_relative_operands() {
+fn saved_noop_checks_the_original_working_directory_only_for_relative_operands() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = ["a", "b"].map(|p| dir.path().join(p));
     for folder in [&a, &b] {
@@ -219,8 +272,14 @@ fn preview_checks_the_original_working_directory_only_for_relative_operands() {
         let preview = receipt(run(&a, &args));
         assert_eq!(preview["would_change"], false);
         assert_eq!(preview["diff"]["text"], "");
+        let committed = receipt(run(&a, &["apply", path]));
+        assert_eq!(committed["status"], "committed");
+        assert_eq!(committed["changed"], false);
+        assert_eq!(committed["change_count"], 0);
+        assert_eq!(committed["locations"], preview["locations"]);
         let elsewhere = run(&b, &args);
         if operand == "file" {
+            assert_eq!(rejected(run(&b, &["apply", path]))["type"], "path_changed");
             let error = rejected(elsewhere);
             assert_eq!(error["type"], "path_changed");
             assert!(error.get("matches_proposed").is_none());

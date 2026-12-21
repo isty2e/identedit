@@ -40,16 +40,17 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-gnu --bin identedit --
           rename_file_no_replace_ apply_detects_path_swap_with_the_same_size_and_mtime
           apply::tests::atomic_write:: second_file_failure_on_either_side_of_rename
+          apply::preflight::guarded::
           rollback_refuses_to_overwrite_external_change_after_commit
           move_commit_failure_rolls_back_previously_committed_moves
           guarded::plan::publish:: guarded::tests::artifact::publication_
           guarded::source::tests::windows_duplicate_checks_ignore_unavailable_file_ids
           guarded::tests::hard_links_are_request_conflicts_even_when_created_after_binding
 
-      - name: Test private plan publication and saved previews
+      - name: Test private plan publication, preview and commit
         run: >-
           cargo test --locked --target x86_64-pc-windows-gnu
-          --features guarded --test guarded -- plan::
+          --features guarded --test guarded -- plan:: repeated_inputs_bind_original_lines_once_per_path
 
       - name: Check access grants on a published plan
         shell: pwsh

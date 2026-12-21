@@ -95,7 +95,11 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
 
 ### Requirement: Keep inverse storage optional
-`patch` and `apply` SHALL NOT save an inverse by default. On request they SHALL publish it privately at a new non-target path without replacement before any target write. A save error SHALL stop the edit. On commit they SHALL return `inverse: { output, plan_digest }` for the exact published bytes if and only if requested. A failure during or after the save SHALL report both its cause and whether the command published the inverse. Publication alone SHALL NOT count as a successful edit.
+`patch` and `apply` SHALL NOT save an inverse by default. On request they SHALL publish it privately at a new non-target path without overwriting any entry, after preparing all replacements and before writing targets. A save error SHALL stop the edit. On commit they SHALL return `inverse: { output, plan_digest }` for the exact published bytes if and only if requested. Failures during or after the save SHALL report the cause and publication status. Publication alone SHALL NOT imply success.
+
+#### Scenario: Preparation fails before publication
+- **WHEN** the caller requests an inverse but the executor cannot prepare a replacement
+- **THEN** the command rejects the edit without publishing the inverse or replacing any target
 
 #### Scenario: Pin the inverse at publication
 - **WHEN** a caller requests an inverse and receives `committed`, even with `changed: false` or `--no-diff`
@@ -112,9 +116,9 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **THEN** it reports `rejected` with the sync error and `error.publication.published: true`
 - **AND** it leaves the complete inverse in place and writes no targets
 
-#### Scenario: The first target replacement fails before taking effect
-- **WHEN** the command saves the inverse successfully but the first replacement fails before it becomes visible
-- **THEN** it reports `rejected` with the replacement error and `error.publication.published: true`
+#### Scenario: Rejection after inverse publication
+- **WHEN** the command saves the inverse but the batch recheck fails or the first replacement fails before taking effect
+- **THEN** the command writes no targets and reports `rejected` with the cause and `error.publication.published: true`
 - **AND** the inverse remains at the requested path, so a retry requesting an inverse needs a different output path while that entry exists
 
 #### Scenario: Commit fails after saving the inverse

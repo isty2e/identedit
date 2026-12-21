@@ -8,30 +8,34 @@ use serde::{Deserialize, Serialize};
 use super::invalid;
 use crate::error::IdenteditError;
 
-#[cfg(unix)]
-pub(super) type FileIdentity = (u64, u64);
-#[cfg(windows)]
-pub(super) type FileIdentity = WindowsDuplicateKey;
-#[cfg(not(any(unix, windows)))]
-pub(super) type FileIdentity = PathBuf;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LiveIdentity {
+    #[cfg(unix)]
+    Unix(u64, u64),
+    #[cfg(any(windows, test))]
+    Windows(u64, [u8; 16]),
+}
 
 #[cfg(any(windows, test))]
+impl LiveIdentity {
+    pub(crate) fn windows((volume, id): (u64, [u8; 16])) -> Option<Self> {
+        // MS-FSCC §2.1.10: all zeros or all ones mean no unique 128-bit ID.
+        (id != [0; 16] && id != [0xff; 16]).then_some(Self::Windows(volume, id))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(super) enum WindowsDuplicateKey {
-    File(u64, [u8; 16]),
+pub(super) enum DuplicateKey {
+    File(LiveIdentity),
+    #[cfg(any(not(unix), test))]
     Path(PathBuf),
 }
 
 #[cfg(any(windows, test))]
-fn windows_duplicate_key(
-    path: &Path,
-    (volume, id): (u64, [u8; 16]),
-) -> std::io::Result<WindowsDuplicateKey> {
-    // MS-FSCC §2.1.10: all zeros or all ones mean no unique 128-bit ID.
-    if id == [0; 16] || id == [0xff; 16] {
-        fs::canonicalize(path).map(WindowsDuplicateKey::Path)
-    } else {
-        Ok(WindowsDuplicateKey::File(volume, id))
+fn windows_duplicate_key(path: &Path, id: (u64, [u8; 16])) -> std::io::Result<DuplicateKey> {
+    match LiveIdentity::windows(id) {
+        Some(id) => Ok(DuplicateKey::File(id)),
+        None => fs::canonicalize(path).map(DuplicateKey::Path),
     }
 }
 
@@ -190,21 +194,24 @@ impl Binding {
     pub(super) fn duplicate_key(
         &self,
         opened: Option<&fs::File>,
-    ) -> Result<FileIdentity, IdenteditError> {
+    ) -> Result<DuplicateKey, IdenteditError> {
         use std::os::unix::fs::MetadataExt;
         let metadata = match opened {
             Some(file) => file.metadata(),
             None => fs::symlink_metadata(&self.resolved),
         }
         .map_err(|e| IdenteditError::io(&self.file, e))?;
-        Ok((metadata.dev(), metadata.ino()))
+        Ok(DuplicateKey::File(LiveIdentity::Unix(
+            metadata.dev(),
+            metadata.ino(),
+        )))
     }
 
     #[cfg(windows)]
     pub(super) fn duplicate_key(
         &self,
         opened: Option<&fs::File>,
-    ) -> Result<FileIdentity, IdenteditError> {
+    ) -> Result<DuplicateKey, IdenteditError> {
         use crate::windows_file::{open_entry, query_id};
         match opened {
             Some(file) => query_id(file),
@@ -218,8 +225,10 @@ impl Binding {
     pub(super) fn duplicate_key(
         &self,
         _opened: Option<&fs::File>,
-    ) -> Result<FileIdentity, IdenteditError> {
-        fs::canonicalize(&self.resolved).map_err(|e| IdenteditError::io(&self.file, e))
+    ) -> Result<DuplicateKey, IdenteditError> {
+        fs::canonicalize(&self.resolved)
+            .map(DuplicateKey::Path)
+            .map_err(|e| IdenteditError::io(&self.file, e))
     }
 }
 

@@ -19,7 +19,32 @@ Compare `plan_digest` with the planning receipt. To keep a record of the exact p
 
 A stale file rejects the whole batch. For a text edit, `error.matches_proposed` compares the current bytes with the proposal for the file named in the error. Even `true` says nothing about the other files or who wrote this one. The field is absent for check-only files and when preview cannot verify the path or read the whole file. Inspect the files before replanning.
 
-The development CLI cannot yet commit a saved plan. The 0.9.0 commands below take changesets, not guarded plans.
+## Apply a saved plan (development builds only)
+
+Copy `plan_digest` from the JSON preview you reviewed. From the same working directory, replace `DIGEST` below with that value:
+
+```bash
+cargo run --features guarded -- guarded apply change.plan --expect DIGEST
+```
+
+Use `-` for a plan on stdin. `--expect` checks the exact bytes before locking any target. Even a whitespace change to the plan fails this check. Omit `--expect` only if you intend to apply whichever plan you supply.
+
+`guarded apply` and `guarded patch` take fresh locks. If any file will change, the filesystem must supply a stable identity for every input, including check-only files. Preview and no-op commits do not need this identity.
+
+Both commands prepare every replacement beside its target. On Unix, they check that they can open each affected directory for syncing while all the files are open. They then recheck every input, including files that will not change, and check each later target again just before replacing it. Another writer can still ignore a lock and change a file after its last check.
+
+Read `status` before deciding what to do next:
+
+- `committed`: `changed: false` means the edit succeeded without replacing any files.
+- `rejected`: the command replaced no targets. Inspect the error and current inputs before retrying.
+- `rolled_back`: a write became visible, but the command restored and verified the original bytes at every path in `restored`.
+- `rollback_failed`: inspect every path in `unresolved` before retrying. The file may already contain the original bytes if a late sync failed. `restored` lists the other writes that the command reversed.
+
+Recovery works backward through visible replacements. It skips a file if it cannot lock it exclusively or verify that both the file identity and contents still match what it installed. The error describes the original failure.
+
+Some filesystems can report a rename error after replacing a file. The command includes that file in recovery if it can still identify it at the target path. If the lookup fails or finds another file, even a `rejected` response can miss a write. On such filesystems, inspect the affected paths after a rename error before retrying.
+
+The 0.9.0 commands below take changesets, not guarded plans.
 
 ## Multi-File Transactions
 
