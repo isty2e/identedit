@@ -4,7 +4,7 @@ Use this when `patch` is not enough: multiple operations, transactional multi-fi
 
 ## Node references in a development build
 
-In a checkout, use `guarded read --mode node` to inspect a symbol or configuration entry. Guarded structural edits are not available yet. The `read → edit → apply` examples below use the installed 0.9.0 format.
+In a checkout, use `guarded read --mode node` to inspect a symbol or configuration entry. `guarded patch` can edit code nodes. Configuration entries are still read-only in this mode. The `read → edit → apply` examples below use the installed 0.9.0 format.
 
 For example, if `example.py` defines `Processor.process_data`, read the method with three lines of context. Then use `jq` to pass just its reference and the file’s base to a second invocation:
 
@@ -29,6 +29,26 @@ cargo run --quiet --features guarded -- guarded read --mode node \
 In YAML, `--name` matches the decoded text of a scalar key. Use `--name ''` for an empty string. Omitted keys, aliases and collection keys have no name. List them with `--kind member` alone and use their references.
 
 Lists omit source text unless you request `--context N` or `--anchors`. `--offset` and `--limit` select entries before adding context. A TOML table can have declarations on both sides of an unrelated section: its `windows` may show only part of the table, but the reference still includes every contributing declaration. A TOML file with only comments lists its root on the last page. An empty TOML file lists its root on the first page with no lines. `--symbol` checks for a unique match in the whole file before displaying a page.
+
+### Editing a code node
+
+Suppose the method above takes a parameter named `data`. To rename each occurrence of the word `data` in that method, pass the saved reference and base to `guarded patch`. This writes the file immediately:
+
+```bash
+jq -c '.files[0].nodes[0].reference' <<<"$page" |
+  cargo run --quiet --features guarded -- guarded patch example.py \
+    --base "$base" --reference - --scoped-regex '\bdata\b' --scoped-replacement item
+```
+
+The regex includes comments and strings in the method, but none of the surrounding context. Use `$1` or `$name` in a single-quoted replacement to expand captures. An invalid pattern or no matches rejects the batch.
+
+To look up the method afresh, use `--current --symbol Processor.process_data` or `--current --kind function_definition --name 'process_*'`. The lookup must find exactly one node in the entire file. Use `--base TOKEN` instead of `--current` to require the version you read.
+
+If the parser rejects the original file, the whole batch fails. Use a [line edit](line-editing.md#guarded-replacement-text) to repair it first. For files without a matching grammar, the fallback provider estimates node boundaries. Inspect the selected lines with `guarded read --mode node --context 0` before editing.
+
+`--replace`, `--replace-file` and `--delete` affect exactly the selected node. `--insert-before` and `--insert-after` insert nonempty text at its byte boundaries. Supply any indentation and line breaks yourself. A successful commit can leave invalid syntax. This build does not yet report diagnostics for the result.
+
+For multiple edits to one method, see the [guarded code request](protocol.md#guarded-code-requests-development-builds-only). To keep a blank line when removing text, [replace the line instead](protocol.md#choosing-between-line-and-code-edits).
 
 ## Flow
 

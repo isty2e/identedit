@@ -21,6 +21,7 @@ In this checkout, `cargo run --features guarded -- guarded patch --request reque
 Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
 Each request needs at least one file. Every entry must supply its own base, even if another entry names the same file.
 All edits to that file use the same original bytes. No edit sees the result of an earlier one.
+You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) in the same request.
 
 An entry with `"edits":[]` still checks its base. A file with only checks needs read access and a shared lock.
 A text commit requires read and write access and an exclusive lock, even if the edits cancel and nothing is written.
@@ -57,7 +58,8 @@ For [insertions](line-editing.md#guarded-insertions), choose a single original l
 - `{"target":{"boundary":"end"},"op":{"type":"insert","text":"-last"}}` appends the literal text. Use `"start"` to prepend it.
 
 Each `locations.entries` item identifies the file, original request position, role and half-open byte span in the input.
-An insertion has equal start and end offsets. `locations.total` includes any entries omitted from the bounded list.
+Insertions and replacements of a single empty line both have equal start and end offsets. Use the request position to tell them apart.
+`locations.total` includes any entries omitted from the bounded list.
 
 Check `status` before interpreting the result:
 
@@ -69,6 +71,39 @@ Check `status` before interpreting the result:
 Recovery lists `restored` and `unresolved` files by resolved path. Paths are strings when possible.
 If a parent link leads to a non-Unicode path, the entry carries the native units instead: `{"Unix":[...]}` for bytes or `{"Windows":[...]}` for UTF-16 code units.
 A missing receipt does not tell you which writes took effect.
+
+## Guarded code requests (development builds only)
+
+Use the [same request envelope and receipt](#guarded-line-requests-development-builds-only). For example, if `Processor.process_data` takes `data` and calls `data.strip()`, this batch renames `data` to `item` and changes the call to `item.rstrip()`:
+
+```json
+{"version":1,"files":[{"file":"example.py","base":"current","edits":[
+  {"target":{"symbol":"Processor.process_data"},"op":{"type":"scoped_regex","pattern":"\\bdata\\b","replacement":"item"}},
+  {"target":{"symbol":"Processor.process_data"},"op":{"type":"scoped_regex","pattern":"\\.strip\\(","replacement":".rstrip("}}
+]}]}
+```
+
+Each `target` selects one code node. Use a `symbol` as above, `{"selector":{"kind":"function_definition","name":"process_*"}}`, or `{"reference":…}` with the complete [node reference](structural-pipeline.md#node-references-in-a-development-build). References require the file's observed `base`. Queries also accept `"current"` and must match uniquely across the file.
+
+`replace`, `delete`, `insert_before` and `insert_after` use the same `op` fields as line edits. Node text is literal: no indentation or newline adjustments. `scoped_regex` contributes one location per match on the original node, including matches in strings and comments. A zero-width match claims an insertion gap.
+
+Disjoint matches compose in either order. Replacing the whole method conflicts with either substitution, even if the replacement repeats the original text. An insertion conflicts with another insertion at the same gap or with a rewrite touching it. A line rewrite blocks insertions from the start of the first line through the end of the last, including inside or just after its terminator. Any conflict rejects the whole batch before writing.
+
+You can replace an empty line with text while a scoped regex changes the CRLF on each side to LF in two separate matches. A single match spanning both line breaks conflicts with the line replacement, even if the replacement leaves the line empty. A deletion that consumes a line break also conflicts with a match on that break.
+
+### Choosing between line and code edits
+
+To leave a blank line, replace the line with `""`. To remove just the selected text, delete the node or use `scoped_regex` with an empty replacement. Only line edits determine whether deleting the last line also removes the preceding line break.
+
+For example, suppose `example.py` contains `"def f(): pass\nf()"` with no final newline. Each of the following edits alone leaves `"\nf()"`. If you also delete line 2 in the same batch, the results differ:
+
+| Edit on the original file | Result with line 2 deleted |
+| --- | --- |
+| Replace line 1 with `""` | `"\n"` (one blank line) |
+| Delete the function `f` | `""` (empty file) |
+| Replace `.+` with `""` inside `f` | `""` (empty file) |
+
+In the first case, the blank line needs its newline. In the other two, deleting line 2 removes the preceding newline and the code edit removes the function text. Reversing the edits in the request gives the same result.
 
 ## Exit and output behavior
 

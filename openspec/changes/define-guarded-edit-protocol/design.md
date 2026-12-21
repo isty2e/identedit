@@ -113,7 +113,18 @@ In `{"plugins":["a"]}`, `plugins` is one member with a sequence value. Replacing
 
 #### Combine claims on the original
 
-When composing requests, compare half-open write spans and insertion gaps in original byte coordinates, including consumed separators. Two nonempty spans conflict on intersection; a gap conflicts with the same gap or any span touching it, including either endpoint. A line range also claims both logical boundaries, even if its replacement leaves the terminator intact. A fragment move deletes the original code node and inserts its bytes at a code node, single-line or file boundary without inferred spacing. Check both legs against other claims and each other. Keep one origin with distinct source and destination roles.
+Compare claims on the original. Two nonempty byte spans conflict if they intersect. An insertion conflicts with another at the same gap and with any span it touches, including either endpoint. Count separators consumed by a deletion as part of its span.
+
+Keep the original line claim until conflict checks finish. Replacements and deletions conflict if they share a line, even an empty one. Inserting before or after a line claims only the gap. For a line replacement, let `s` be the first line's start, `c` the end of the last line's content and `t` the end of its terminator (`t = c` if absent). The replacement covers `[s, c)`, including any internal line breaks. Compare independent byte edits as follows:
+
+- An insertion at `p` conflicts if `s ≤ p ≤ t`. The retained terminator extends this guard without becoming part of the content rewrite.
+- A nonempty write `[a, b)` conflicts if `a < c` and `s < b`. For a single empty line (`s = c`), this requires the write to cross that position.
+
+Order accepted forward contributions by `(start, end)` in the original. A write ending at the empty line comes first, then the line replacement, then a write starting there. Keep the middle contribution even when it emits nothing. Once frozen, the sequence itself determines the order (§4).
+
+An empty byte span alone cannot identify an insertion. In `"\ny"`, replacing line 1 with `"x\n"` and inserting `"x"` before line 1 both emit `"x\n"` at offset 0. Only the replacement blocks an insertion at offset 1, just after the original LF.
+
+A fragment move deletes the original code node and inserts its bytes at a code node, single-line or file boundary without inferred spacing. Check both legs against other claims and each other. Keep one origin with distinct source and destination roles.
 
 Resolve all logical line ranges on the original before choosing separators. A replacement supplies one or more lines: split on CRLF, CR or LF, retaining empty pieces including the last. Deletion supplies none. Inserting before `i+1` and after `i` names one gap; use the preceding terminator there, the first line's style at the start, or the nearest preceding style at unterminated EOF, defaulting to LF. Reject empty insertion.
 
@@ -121,9 +132,11 @@ Use the first selected line's terminator between replacement lines. If it has no
 
 Preserve the file's final newline convention unless the last surviving line is empty: it needs a terminator to remain visible. At unterminated EOF, a payload ending in a break repeats its internal separator to terminate the final blank. An empty payload instead takes the preceding surviving line's ending or LF if none survives. For example, replacing lines 2–3 of `"a\nb\rc"` with `"x\n"` gives `"a\nx\r\r"`, while `""` gives `"a\n\n"`.
 
-In an unterminated file, remove the separator before a deleted suffix only if the last survivor is nonempty. Charge the separator to the first deletion in that suffix. No lines means zero bytes.
+When deleting a suffix of an unterminated file, determine the last surviving line from the original and the logical line edits alone. If it is nonempty, include its separator in the first deletion of the suffix. If it is empty, keep its separator. Deleting every line leaves zero bytes.
 
 Check where the combined line edits join. A bare CR followed by an empty line ending in LF would read back as one CRLF. Insert a CR immediately before that LF, in the replacement supplying the LF or the rightmost splice touching it from the left. This keeps both bytes and changes the empty line's ending to CRLF. A replacement that fills the blank instead needs no adjustment. Freeze these contributions before merging independent raw writes. Do not normalize the merged file or rerun line rules on an inverse.
+
+A line replacement supplies logical lines. A code edit specifies only which text to change. The two can produce identical bytes on their own yet [compose differently with a deletion](specs/edit-composition/spec.md#requirement-keep-code-edits-literal-in-mixed-batches). Check code edits against the fixed line claims, including any separators the deletion consumes.
 
 Expand regex captures against the original selected text, including strings and comments. Retain each match span, not a replacement of the enclosing function. Reject invalid patterns and zero matches. Treat zero-width matches as gaps subject to the same conflict rules. A whole-node replacement still conflicts with interior substitutions.
 

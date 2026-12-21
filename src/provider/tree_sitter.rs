@@ -142,6 +142,11 @@ impl StructureProvider for HeaderTreeSitterProvider {
         C_CPP_HEADER_PROVIDER_NAME
     }
 
+    #[cfg(any(test, feature = "guarded"))]
+    fn grammar_policy(&self) -> super::GrammarPolicy {
+        super::GrammarPolicy::COrCpp
+    }
+
     fn supported_extensions(&self) -> &'static [&'static str] {
         C_CPP_HEADER_EXTENSIONS
     }
@@ -204,6 +209,14 @@ impl StructureProvider for TreeSitterProvider {
 
     fn name(&self) -> &'static str {
         self.spec.name
+    }
+
+    #[cfg(any(test, feature = "guarded"))]
+    fn grammar_policy(&self) -> super::GrammarPolicy {
+        match &self.spec.source {
+            LanguageSource::Bundled(_) => super::GrammarPolicy::Bundled,
+            _ => super::GrammarPolicy::Installed,
+        }
     }
 
     fn supported_extensions(&self) -> &'static [&'static str] {

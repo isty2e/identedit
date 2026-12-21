@@ -48,6 +48,8 @@ model {
 
         Resolve queries and [[source.node]] to the same occurrence in the bound document. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup. Only explicit creation of a missing suffix can yield a CreationSite.
 
+        In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each structural source once. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
+
         The provider derives the value to replace, entry parts to delete or sequence tail to extend from the occurrence and operation. A root has no parent entry. Reject edits the source cannot express while preserving other entries. Never retry a configuration edit as Syntax.
       """
     }
@@ -72,6 +74,8 @@ model {
 
         Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
 
+        Keep the `LineRange` even when the selected line has no content. Its replacement is not a `Gap`. A nonempty span can end or start at that position, but cannot cross it. The range blocks insertions from its start through the end of its final terminator, inclusive.
+
         Reserve an opaque root rewrite in full, including a gap for an empty root. Sharing rendering context alone creates no claim.
       """
     }
@@ -86,7 +90,11 @@ model {
 
         Check format writes alone. Require one value per replacement, append or created leaf. Preserve surviving entries, their parents, order and multiplicity. On child deletion in TOML, keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
-        For line edits, [[composition.planner]] preserves the combined logical rows, including a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+        In `src/guarded/lines.rs`, `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+
+        In `src/guarded/compose.rs`, `expand` emits a write per regex match. `combine` checks code writes against one another and against the resolved line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
+
+        When two nonempty matches meet at an empty line, place the line replacement between them, even if it emits no bytes.
 
         Reproduce the checked rendering within the claims. Combine with raw writes on the same original. Emit a single file-ordered [[plans.text]] sequence, even when one operation contributes on both sides of another. Only the complete proposal feeds diagnostics.
       """

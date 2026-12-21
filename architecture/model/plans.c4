@@ -99,6 +99,8 @@ model {
         Choose once per file, including configuration edits and both fragment legs even at EOF. The policy selects syntax rules for the complete result and the provider's named-node comparison for both buffers. A fallback may lack either capability. Plain alone requests neither.
 
         Keep the observation policy across save and inversion. Store no executable or verdict. Report unavailable capabilities independently. Never substitute the planner's format checks for a result observation.
+
+        The guarded build records `ReportScope` on in-memory text actions in `src/guarded/plan.rs`. Inversion copies it without selecting nodes again. The guarded receipt does not yet include the observations.
       """
     }
 

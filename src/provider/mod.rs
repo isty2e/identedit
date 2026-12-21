@@ -29,6 +29,15 @@ pub(crate) fn normalize_extension(value: &str) -> Option<String> {
     Some(without_dot.to_lowercase())
 }
 
+#[cfg(any(test, feature = "guarded"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrammarPolicy {
+    Bundled,
+    Installed,
+    COrCpp,
+    NoParser,
+}
+
 pub trait StructureProvider {
     fn parse_source<'source>(
         &self,
@@ -52,6 +61,10 @@ pub trait StructureProvider {
 
     /// Whether `parse` rejects provider-detected syntax errors, not compiler errors.
     fn supports_syntax_validation(&self) -> bool;
+    #[cfg(any(test, feature = "guarded"))]
+    fn grammar_policy(&self) -> GrammarPolicy {
+        GrammarPolicy::Bundled
+    }
     fn can_handle(&self, path: &Path) -> bool;
     fn name(&self) -> &'static str;
     fn supported_extensions(&self) -> &'static [&'static str];

@@ -2,15 +2,14 @@ use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::hashline::{compute_line_hash, source_line_spans};
 
+use super::compose::{ResolvedWrite, conflict};
 use super::invalid;
-use super::plan::{Origin, Role, Splice};
-use super::request::{Edge, LineRange, TextEdit};
+use super::request::{Edge, EditPosition, LineEdit, LineRange};
 
 struct Claim {
     // Half-open ranges between original line boundaries. An insertion occupies one gap.
     rows: std::ops::Range<usize>,
-    index: usize,
-    origin: Origin,
+    position: EditPosition,
     write: Write,
 }
 
@@ -68,15 +67,15 @@ impl<'a> Lines<'a> {
         Ok(first - 1..last)
     }
 
-    fn claim(&self, edit: TextEdit, index: usize, origin: Origin) -> Result<Claim, IdenteditError> {
+    fn claim(&self, edit: LineEdit, position: EditPosition) -> Result<Claim, IdenteditError> {
         let resolve = |lines: &LineRange| {
             self.resolve(lines)
-                .map_err(|e| e.with_origins([origin.clone()]))
+                .map_err(|e| e.with_origins([position.origin()]))
         };
         let (rows, write) = match edit {
-            TextEdit::Replace(lines, text) => (resolve(&lines)?, Write::Replace(text)),
-            TextEdit::Delete(lines) => (resolve(&lines)?, Write::Delete),
-            TextEdit::InsertLines(lines, edge, text) => {
+            LineEdit::Replace(lines, text) => (resolve(&lines)?, Write::Replace(text)),
+            LineEdit::Delete(lines) => (resolve(&lines)?, Write::Delete),
+            LineEdit::InsertLines(lines, edge, text) => {
                 let line = resolve(&lines)?;
                 let gap = match edge {
                     Edge::Start => line.start,
@@ -84,7 +83,7 @@ impl<'a> Lines<'a> {
                 };
                 (gap..gap, Write::InsertLines(text))
             }
-            TextEdit::InsertLiteral(edge, text) => {
+            LineEdit::InsertLiteral(edge, text) => {
                 let gap = match edge {
                     Edge::Start => 0,
                     Edge::End => self.spans.len(),
@@ -94,8 +93,7 @@ impl<'a> Lines<'a> {
         };
         Ok(Claim {
             rows,
-            index,
-            origin,
+            position,
             write,
         })
     }
@@ -110,20 +108,16 @@ impl<'a> Lines<'a> {
 
     pub(super) fn compose(
         &self,
-        edits: Vec<(Origin, TextEdit)>,
-    ) -> Result<Vec<Splice>, IdenteditError> {
+        edits: Vec<(EditPosition, LineEdit)>,
+    ) -> Result<Vec<ResolvedWrite>, IdenteditError> {
         let mut claims = edits
             .into_iter()
-            .enumerate()
-            .map(|(index, (origin, edit))| self.claim(edit, index, origin))
+            .map(|(position, edit)| self.claim(edit, position))
             .collect::<Result<Vec<_>, _>>()?;
-        claims.sort_unstable_by_key(|claim| (claim.rows.start, claim.index));
+        claims.sort_unstable_by_key(|claim| (claim.rows.start, claim.position));
         for pair in claims.windows(2) {
             if pair[0].conflicts(&pair[1]) {
-                let mut conflict = [&pair[0], &pair[1]];
-                conflict.sort_unstable_by_key(|claim| claim.index);
-                return Err(invalid("Edits overlap or share an insertion boundary")
-                    .with_origins(conflict.map(|claim| claim.origin.clone())));
+                return Err(conflict(pair[0].position, pair[1].position));
             }
         }
 
@@ -135,17 +129,13 @@ impl<'a> Lines<'a> {
         let mut tail = None;
         for Claim {
             rows,
-            origin,
+            position,
             write,
-            ..
         } in claims
         {
             let first = rows.start;
             let offset = self.spans.get(first).map_or(self.text.len(), |s| s.start);
-            let mut span = Span {
-                start: offset,
-                end: offset,
-            };
+            let mut span = offset..offset;
             if next < first {
                 previous = Some(Survivor {
                     ending: self.ending(first - 1),
@@ -153,10 +143,12 @@ impl<'a> Lines<'a> {
                 });
             }
             next = rows.end;
+            let mut logical_end = None;
             let replacement = match write {
                 Write::Replace(text) => {
                     let last = rows.end - 1;
                     span.end = self.content_end(last);
+                    logical_end = Some(self.spans[last].end);
                     let fallback = previous.as_ref().map_or("\n", |line| line.ending);
                     let separator = match self.ending(first) {
                         "" => fallback,
@@ -190,11 +182,11 @@ impl<'a> Lines<'a> {
                 }
                 Write::InsertLines(text) => self.insert_lines(first, text),
                 Write::InsertLiteral(replacement) => {
-                    let splice = Splice {
+                    let splice = ResolvedWrite {
                         span,
                         replacement,
-                        origin,
-                        role: Role::Edit,
+                        position,
+                        logical_end,
                     };
                     if first == 0 {
                         prefix = Some(splice);
@@ -204,11 +196,11 @@ impl<'a> Lines<'a> {
                     continue;
                 }
             };
-            splices.push(Splice {
+            splices.push(ResolvedWrite {
                 span,
                 replacement,
-                origin,
-                role: Role::Edit,
+                position,
+                logical_end,
             });
         }
         self.separate_breaks(&mut splices);
@@ -251,7 +243,7 @@ impl<'a> Lines<'a> {
     }
 
     // CRLF is one break inside a fragment. Across fragments it would swallow a row.
-    fn separate_breaks(&self, splices: &mut [Splice]) {
+    fn separate_breaks(&self, splices: &mut [ResolvedWrite]) {
         let mut edits = splices.iter_mut().peekable();
         let mut cursor = 0;
         let mut ends_cr = false;

@@ -4,13 +4,14 @@ use std::path::Path;
 use clap::Parser;
 use serde_json::{Value, json};
 
-use super::plan::FixedPlan;
+use super::plan::{FixedPlan, ReportScope};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::apply::guarded::{Mode, execute};
 use crate::cli::{Cli, run_cli};
 use crate::error::IdenteditError;
 use crate::handle::Span;
+use crate::provider::GrammarPolicy;
 
 fn plan(file: &Path, edits: Vec<Value>) -> Result<FixedPlan, IdenteditError> {
     let cli = Cli::try_parse_from([
@@ -199,7 +200,7 @@ fn hard_links_are_request_conflicts_even_when_created_after_binding() {
     assert_eq!(fs::read(b).unwrap(), b"same");
 }
 
-fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) {
+fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) -> FixedPlan {
     let output = plan
         .source(&original.binding.resolved)
         .materialize(original)
@@ -208,6 +209,10 @@ fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) {
     assert_eq!(output, expected);
     let result = SourceSnapshot::from_bytes(original.binding.clone(), output.into_bytes());
     let inverse = plan.inverse(std::slice::from_ref(original)).unwrap();
+    assert_eq!(
+        inverse.source(&result.binding.resolved).reporting(),
+        plan.source(&original.binding.resolved).reporting()
+    );
     assert_eq!(
         inverse
             .source(&result.binding.resolved)
@@ -218,6 +223,340 @@ fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) {
         original.bytes
     );
     assert_eq!(inverse.inverse(&[result]).unwrap(), *plan);
+    inverse
+}
+
+fn scoped(pattern: &str, replacement: &str) -> Value {
+    json!({"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":pattern,"replacement":replacement}})
+}
+
+fn plan_requests(original: &SourceSnapshot, edits: &[Value]) -> Result<FixedPlan, IdenteditError> {
+    let inputs = edits
+        .iter()
+        .enumerate()
+        .map(|(i, edit)| {
+            let request = json!({"version":1,"files":[{
+                "file":original.binding.file, "base":original.base.to_string(), "edits":[edit]
+            }]});
+            Input::decode(i, request.to_string().as_bytes()).unwrap()
+        })
+        .collect();
+    FixedPlan::bind(inputs)
+}
+
+fn conflict_inputs(original: &SourceSnapshot, edits: &[Value]) -> Vec<usize> {
+    let error = plan_requests(original, edits).unwrap_err();
+    let IdenteditError::GuardedInput { origins, .. } = error else {
+        panic!("{error}")
+    };
+    origins.into_iter().map(|o| o.input).collect()
+}
+
+fn both_orders(a: Value, b: Value) -> [[Value; 2]; 2] {
+    [[a.clone(), b.clone()], [b, a]]
+}
+
+fn contributions(plan: &FixedPlan) -> Vec<(std::ops::Range<usize>, usize)> {
+    plan.sources()
+        .next()
+        .unwrap()
+        .splices()
+        .iter()
+        .map(|s| (s.span.start..s.span.end, s.origin.input))
+        .collect()
+}
+
+#[test]
+fn interleaved_matches_restore_in_byte_order_not_request_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.go");
+    fs::write(&file, "package p\n\nfunc f() string { return \"abcde\" }\n").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let expected = "package p\n\nfunc f() string { return \"ae\" }\n";
+    let whole = json!({"target":{"symbol":"f"},"op":{"type":"replace","text":"func f() string { return \"ae\" }"}});
+    round_trip(&plan(&file, vec![whole]).unwrap(), &original, expected);
+
+    let orders = both_orders(scoped("[bd]", ""), scoped(r"\Bc\B", ""));
+    let b = expected.find("ae").unwrap() + 1;
+    for (first, edits) in orders.iter().enumerate() {
+        let plan = plan_requests(&original, edits).unwrap();
+        let inverse = round_trip(&plan, &original, expected);
+        let preview = execute(&plan, Mode::Preview).unwrap();
+        assert_eq!(preview.text[0].after, expected);
+        assert_eq!(
+            contributions(&plan),
+            [
+                (b..b + 1, first),
+                (b + 1..b + 2, 1 - first),
+                (b + 2..b + 3, first)
+            ]
+        );
+        assert_eq!(
+            contributions(&inverse),
+            [(b..b, first), (b..b, 1 - first), (b..b, first)]
+        );
+    }
+}
+
+#[test]
+fn node_edges_and_empty_matches_are_literal_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    fs::write(&file, "# old\r\ndef f(): return 1\r\n").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let before = json!({"target":{"symbol":"f"},"op":{"type":"insert_before","text":"# note\n"}});
+    let after = json!({"target":{"symbol":"f"},"op":{"type":"insert_after","text":"!"}});
+    for edits in [
+        vec![before, after],
+        vec![scoped("^", "# note\n"), scoped("$", "!")],
+    ] {
+        round_trip(
+            &plan(&file, edits).unwrap(),
+            &original,
+            "# old\r\n# note\ndef f(): return 1!\r\n",
+        );
+    }
+    let edits = vec![
+        replace(1, "# new\n# another"),
+        scoped("def", "DEF"),
+        scoped(" f", " g"),
+    ];
+    round_trip(
+        &plan(&file, edits).unwrap(),
+        &original,
+        "# new\r\n# another\r\nDEF g(): return 1\r\n",
+    );
+}
+
+#[test]
+fn mixed_claims_reject_touching_gaps_and_overlaps_before_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let source = "# old\r\ndef f(): return 1\r\n";
+    fs::write(&file, source).unwrap();
+    let whole = json!({"target":{"symbol":"f"},"op":{"type":"replace","text":"def f(): return 1"}});
+    let after = json!({"target":{"symbol":"f"},"op":{"type":"insert_after","text":"!"}});
+    let before = json!({"target":{"lines":[2,2]},"op":{"type":"insert_before","text":"# note"}});
+    for (a, b) in [
+        (before, scoped("def", "DEF")),
+        (whole.clone(), scoped("1", "2")),
+        (whole.clone(), scoped("^", "x")),
+        (whole, after.clone()),
+        (after, scoped("$", "x")),
+        (scoped("return", "return"), scoped("turn", "")),
+        (replace(1, "# new"), scoped("^", "x")),
+        (replace(2, "new"), scoped("1", "2")),
+        (delete(2), scoped("$", "x")),
+    ] {
+        for edits in both_orders(a, b) {
+            let error = plan(&file, edits.into()).unwrap_err();
+            let IdenteditError::GuardedInput { origins, .. } = error else {
+                panic!("{error}")
+            };
+            assert_eq!(
+                origins.into_iter().map(|o| o.pointer).collect::<Vec<_>>(),
+                ["/files/0/edits/0", "/files/0/edits/1"]
+            );
+        }
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+}
+
+#[test]
+fn empty_line_replacement_stays_between_adjacent_matches_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    fs::write(&file, "def f():\r\n\r\n    return 1").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    for (text, expected) in [
+        ("    pass", "def f():\n    pass\n    return 1"),
+        ("", "def f():\n\n    return 1"),
+    ] {
+        let orders = both_orders(scoped(r"\r\n", "\n"), replace(2, text));
+        for (regex, edits) in orders.iter().enumerate() {
+            let plan = plan_requests(&original, edits).unwrap();
+            let inverse = round_trip(&plan, &original, expected);
+            assert_eq!(
+                contributions(&plan),
+                [(8..10, regex), (10..10, 1 - regex), (10..12, regex)]
+            );
+            let end = 9 + text.len();
+            assert_eq!(
+                contributions(&inverse),
+                [(8..9, regex), (9..end, 1 - regex), (end..end + 1, regex)]
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_line_claim_rejects_crossing_matches_and_insertions_even_on_a_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    fs::write(&file, "def f():\r\n\r\n    return 1").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    for edit in [
+        scoped(r"\r\n\r\n", "\n\n"),
+        scoped("(?mR:$)", "!"), // Before the CR.
+        scoped("(?m:$)", "!"),  // Between the CR and LF.
+        replace(2, "another"),
+    ] {
+        for edits in both_orders(replace(2, ""), edit) {
+            assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn only_line_edits_determine_the_separator_for_a_suffix_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let function = "def f(): pass\nf()";
+    let blank = "def f():\r\n\r\n    return 1";
+    let delete_function = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+
+    for (source, edit, last, expected) in [
+        (function, replace(1, ""), 2, "\n"),
+        (function, delete_function, 2, ""),
+        (function, scoped(".+", ""), 2, ""),
+        (blank, replace(2, "    pass"), 3, "def f():\r\n    pass"),
+        (
+            blank,
+            scoped("(?mR:^$)", "    pass"),
+            3,
+            "def f():\r\n    pass\r\n",
+        ),
+    ] {
+        fs::write(&file, source).unwrap();
+        let original = SourceSnapshot::read(&file).unwrap();
+        for edits in both_orders(edit, delete(last)) {
+            let plan = plan_requests(&original, &edits).unwrap();
+            round_trip(&plan, &original, expected);
+        }
+    }
+}
+
+#[test]
+fn a_crlf_match_conflicts_with_the_deletion_that_consumes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    for (source, edit) in [
+        ("def f():\r\n\r\n    return 1", replace(2, "    pass")),
+        ("def f():\r\n    x\r\n    return 1", scoped(" +x", "")),
+    ] {
+        fs::write(&file, source).unwrap();
+        let original = SourceSnapshot::read(&file).unwrap();
+        let mut consumed = [edit, delete(3), scoped(r"\r\n", "\n")];
+        let mut retained = [replace(2, ""), delete(3), scoped(r"\r\n", "\n")];
+        for conflict in [[1, 2], [0, 1]] {
+            assert_eq!(conflict_inputs(&original, &consumed), conflict);
+            let plan = plan_requests(&original, &retained).unwrap();
+            round_trip(&plan, &original, "def f():\n\n");
+            consumed.reverse();
+            retained.reverse();
+        }
+    }
+}
+
+#[test]
+fn identical_bytes_from_insertion_and_replacement_have_different_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    fs::write(&file, "\ndef f(): pass").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let insert = json!({"target":{"lines":[1,1]},"op":{"type":"insert_before","text":"# x"}});
+    let rewrite = replace(1, "# x\n");
+    for edit in [&insert, &rewrite] {
+        let plan = plan_requests(&original, std::slice::from_ref(edit)).unwrap();
+        round_trip(&plan, &original, "# x\n\ndef f(): pass");
+    }
+    let gap = scoped("^", "# y\n");
+    for edits in both_orders(rewrite, gap.clone()) {
+        assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
+    }
+    for edits in both_orders(insert, gap) {
+        round_trip(
+            &plan_requests(&original, &edits).unwrap(),
+            &original,
+            "# x\n\n# y\ndef f(): pass",
+        );
+    }
+}
+
+#[test]
+fn only_the_final_crlf_of_an_empty_line_range_is_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.go");
+    fs::write(&file, "package p\nfunc f() {\n\r\n\r\nreturn\n}\n").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let range = json!({"target":{"lines":[3,4]},"op":{"type":"replace","text":"// x"}});
+    // Only the second CRLF is followed by a word boundary.
+    for conflict in [scoped(r"\r\n\B", "\n"), scoped(r"\b", "!")] {
+        for edits in both_orders(range.clone(), conflict) {
+            assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
+        }
+    }
+    for edits in both_orders(range, scoped(r"\r\n\b", "\n")) {
+        round_trip(
+            &plan_requests(&original, &edits).unwrap(),
+            &original,
+            "package p\nfunc f() {\n// x\nreturn\n}\n",
+        );
+    }
+}
+
+#[test]
+fn retained_and_consumed_crlf_have_different_byte_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    fs::write(&file, "def f():\r\n    return 1").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let rename = replace(1, "def g():");
+    let newline = scoped(r"\r\n", "\n");
+    round_trip(
+        &plan(&file, vec![rename.clone(), newline.clone()]).unwrap(),
+        &original,
+        "def g():\n    return 1",
+    );
+    // Multiline '$' matches between CR and LF, inside the replaced logical row.
+    for edits in [
+        vec![rename, scoped("(?m:$)", "!")],
+        vec![delete(2), newline],
+    ] {
+        let IdenteditError::GuardedInput { origins, .. } = plan(&file, edits).unwrap_err() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(origins.len(), 2);
+    }
+}
+
+#[test]
+fn structural_noops_retain_the_provider_and_undo_does_not_reparse() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let source = "class A:\n    def f(self): pass\n";
+    fs::write(&file, source).unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let structural = ReportScope::Structural {
+        provider: "tree-sitter-python",
+        grammar: GrammarPolicy::Bundled,
+    };
+    let plain = plan(&file, vec![replace(2, "    def f(self): pass")]).unwrap();
+    let noop = plan(&file, vec![scoped("pass", "pass")]).unwrap();
+    round_trip(&plain, &original, source);
+    round_trip(&noop, &original, source);
+    assert_eq!(
+        plain.sources().next().unwrap().reporting(),
+        ReportScope::Plain
+    );
+    assert_eq!(noop.sources().next().unwrap().reporting(), structural);
+    let deletion = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+    let broken = plan(&file, vec![deletion]).unwrap();
+    let undo = round_trip(&broken, &original, "class A:\n    \n");
+    execute(&broken, Mode::Commit).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "class A:\n    \n");
+    execute(&undo, Mode::Commit).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
 }
 
 #[test]
@@ -257,8 +596,7 @@ fn adjacent_deletes_keep_distinct_inverse_insertions_at_one_gap() {
         fs::write(&file, source).unwrap();
         let original = SourceSnapshot::read(&file).unwrap();
         let plan = plan(&file, vec![delete(3), delete(2)]).unwrap();
-        round_trip(&plan, &original, expected);
-        let inverse = plan.inverse(&[original]).unwrap();
+        let inverse = round_trip(&plan, &original, expected);
         let splices = inverse.sources().next().unwrap().splices();
         assert_eq!(splices.len(), 2);
         for (i, splice) in splices.iter().enumerate() {

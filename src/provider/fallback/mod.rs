@@ -77,6 +77,11 @@ impl StructureProvider for FallbackProvider {
         "fallback"
     }
 
+    #[cfg(any(test, feature = "guarded"))]
+    fn grammar_policy(&self) -> super::GrammarPolicy {
+        super::GrammarPolicy::NoParser
+    }
+
     fn supported_extensions(&self) -> &'static [&'static str] {
         &[]
     }
