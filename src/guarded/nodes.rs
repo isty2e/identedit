@@ -32,6 +32,11 @@ fn span_objects<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Span>, D::
 }
 
 impl NodeRef {
+    pub(crate) fn has_code_bytes(&self) -> bool {
+        matches!(self.subject, Subject::Syntax { .. })
+            && matches!(self.spans.as_slice(), [span] if span.start < span.end)
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdenteditError> {
         decode_object(bytes).map_err(|e| invalid(format!("Invalid node reference: {e}")))
     }

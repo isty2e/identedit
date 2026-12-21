@@ -45,6 +45,25 @@ As with replacement, a trailing break in the payload adds a blank line. A litera
 `after 1` and `before 2` name the same gap. The file boundaries also coincide with the first and last line gaps.
 An [edit batch](protocol.md#guarded-line-requests-development-builds-only) cannot insert twice at one gap or insert inside or at either edge of a replacement or deletion.
 
+### Moving whole lines
+
+Suppose `f` occupies lines 2–3 of `example.py` and you want it after line 5. Check that you want everything on those lines, including any trailing comments. This Bash example uses `jq` to copy the range and base from one read, then writes the file:
+
+```bash
+page=$(cargo run --quiet --features guarded -- guarded read --mode node --symbol f --json example.py)
+base=$(jq -r '.files[0].base' <<<"$page")
+read -r first last < <(jq -r '.files[0].nodes[0].covering_lines | @tsv' <<<"$page")
+cargo run --quiet --features guarded -- guarded patch example.py \
+  --base "$base" --lines "$first" "$last" --move-after 5
+```
+
+`--move-before` and `--move-after` take one original line number or `LINE:HASH`. No renumbering is needed after the cut.
+With `--current`, use anchors for both the source (`--anchors START END`) and the destination.
+
+The block keeps its indentation and blank lines. It takes its line endings from the destination, following the insertion rules above.
+Moving the blank line in `"a\n\nz"` after line 3 gives `"a\nz\n\n"`. In an empty file, the same line becomes `"\n"`.
+Use a [move request](protocol.md#moving-text-between-files) for another file or a file boundary.
+
 ## Read Anchors
 
 ```bash

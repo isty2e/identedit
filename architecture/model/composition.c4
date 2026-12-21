@@ -94,9 +94,9 @@ model {
 
         Check format writes alone. Require one value per replacement, append or created leaf. Preserve surviving entries, their parents, order and multiplicity. On child deletion in TOML, keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
-        In `src/guarded/lines.rs`, `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+        In `src/guarded/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 
-        In `src/guarded/compose.rs`, `BoundEdits::resolve` locates both ends of code moves on the originals. `expand` borrows the selected bytes for a cut and emits one write per scoped match. `combine` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
+        In `src/guarded/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `check_conflicts` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
 
         When two nonempty matches meet at an empty line, place the line replacement between them, even if it emits no bytes.
 

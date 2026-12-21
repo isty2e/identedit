@@ -79,10 +79,10 @@ struct Inline {
     /// Insert literal text at --boundary.
     #[arg(long, group = "operation", requires = "boundary", value_name = "TEXT")]
     insert: Option<String>,
-    /// Move the exact code node before one original line. Numbers require --base.
+    /// Move whole lines or an exact code node before one original line. Numbers require --base.
     #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
     move_before: Option<String>,
-    /// Move the exact code node past an original line’s terminator or to EOF. Numbers require --base.
+    /// Move whole lines or an exact code node after one original line. Numbers require --base.
     #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
     move_after: Option<String>,
     /// Match a regular expression within one code node. Requires --scoped-replacement.
@@ -106,8 +106,8 @@ fn move_to_line(value: &str, side: fn(Target) -> Gap) -> Result<Operation, Ident
     Ok(Operation::Move {
         destination: 0,
         gap: side(line),
-        prefix: String::new(),
-        suffix: String::new(),
+        prefix: None,
+        suffix: None,
     })
 }
 

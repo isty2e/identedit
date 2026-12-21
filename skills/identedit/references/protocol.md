@@ -72,6 +72,25 @@ Recovery lists `restored` and `unresolved` files by resolved path. Paths are str
 If a parent link leads to a non-Unicode path, the entry carries the native units instead: `{"Unix":[...]}` for bytes or `{"Windows":[...]}` for UTF-16 code units.
 A missing receipt does not tell you which writes took effect.
 
+### Moving text between files
+
+This request moves lines 2–3 of `a.py` to the end of an existing `b.py`. Replace `<read token>` with the base from reading `a.py`.
+
+```json
+{"version":1,"files":[
+  {"file":"a.py","base":"<read token>","edits":[
+    {"target":{"lines":[2,3]},"op":{"type":"move","destination":1,"gap":{"boundary":"end"}}}
+  ]},
+  {"file":"b.py","base":"current","edits":[]}
+]}
+```
+
+`destination` indexes this request’s `files` from zero. Specify it even for a move within the same entry. Each entry supplies its own base.
+For [whole lines](line-editing.md#moving-whole-lines), use a file edge (`start` or `end`) or a gap `before` or `after` one line, such as `{"after":{"lines":[5,5]}}`. Numbers require the destination’s read token. For an anchor, repeat it in `anchors` instead.
+Only [code fragments](structural-pipeline.md#moving-a-code-fragment) accept a node gap or `prefix` and `suffix`. Omit both fields for lines, even when empty.
+
+A move contributes two locations with one origin and roles `source` and `destination`, even when the final bytes stay the same. If the insertion touches its own cut, the error reports that origin once and gives the gap’s byte offset.
+
 ## Guarded code requests (development builds only)
 
 Use the [same request envelope and receipt](#guarded-line-requests-development-builds-only). For example, if `Processor.process_data` takes `data` and calls `data.strip()`, this batch renames `data` to `item` and changes the call to `item.rstrip()`:
@@ -86,8 +105,6 @@ Use the [same request envelope and receipt](#guarded-line-requests-development-b
 Each `target` selects one code node. Use a `symbol` as above, `{"selector":{"kind":"function_definition","name":"process_*"}}`, or `{"reference":…}` with the complete [node reference](structural-pipeline.md#node-references-in-a-development-build). References require the file's observed `base`. Queries also accept `"current"` and must match uniquely across the file.
 
 `replace`, `delete`, `insert_before` and `insert_after` use the same `op` fields as line edits. Node text is literal: no indentation or newline adjustments. `scoped_regex` contributes one location per match on the original node, including matches in strings and comments. A zero-width match claims an insertion gap.
-
-A [code move](structural-pipeline.md#moving-a-code-fragment) contributes two locations with one origin and roles `source` and `destination`, even when the final bytes stay the same. If the insertion touches its own cut, the error reports that origin once and gives the gap’s byte offset.
 
 Disjoint matches compose in either order. Replacing the whole method conflicts with either substitution, even if the replacement repeats the original text. An insertion conflicts with another insertion at the same gap or with a rewrite touching it. A line rewrite blocks insertions from the start of the first line through the end of the last, including inside or just after its terminator. Any conflict rejects the whole batch before writing.
 

@@ -3,7 +3,7 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 
-use super::{read, run_identedit, run_identedit_with_stdin};
+use super::{patch_json, read, run_identedit, run_identedit_with_stdin};
 
 fn inspect(path: &str, options: &[&str]) -> Value {
     read(&[&["--mode", "node"], options, &[path]].concat())["files"][0].take()
@@ -42,6 +42,7 @@ fn reopened(file: &Value, hit: &Value) -> Value {
     };
     assert_eq!(selected["reference"], hit["reference"]);
     assert_eq!(selected["name"], hit["name"]);
+    assert_eq!(selected.get("covering_lines"), hit.get("covering_lines"));
     selected.take()
 }
 
@@ -142,6 +143,67 @@ fn symbol_lookup_precedes_paging_and_context_uses_original_line_numbers() {
         json!(["class B:", "    def f(self): pass"])
     );
     assert_eq!(window["anchors"][3], second["anchors"][0]);
+
+    let range = &page["nodes"][0]["covering_lines"];
+    assert_eq!(range, &json!([2, 3]));
+    assert_eq!(hit["covering_lines"], *range);
+    patch_json(
+        &json!({"version":1,"files":[{"file":path,"base":page["base"],"edits":[
+            {"target":{"lines":range},"op":{"type":"move","destination":0,"gap":{"after":{"lines":[5,5]}}}}
+        ]}]}),
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "class A:\r\nclass B:\r\n    def f(self): pass\r\n    def f(self):\r\n        return '안녕'\r\n"
+    );
+}
+
+#[test]
+fn compact_hits_on_one_line_offer_both_the_shared_range_and_distinct_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("both.js");
+    let path = file.to_str().unwrap();
+    let source = "// header\nfunction f() {} function g() {}\n";
+    fs::write(path, source).unwrap();
+    let query = ["--kind", "function_declaration"];
+    let file = inspect(path, &query);
+    let hits = file["nodes"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let output =
+        run_identedit(&[&["guarded", "read", "--mode", "node"][..], &query, &[path]].concat());
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let headers: Vec<Value> = text
+        .lines()
+        .filter_map(|s| s.strip_prefix("# node "))
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    for hit in hits {
+        assert_eq!(hit["windows"], json!([]));
+        assert_eq!(hit["covering_lines"], json!([2, 2]));
+        let header = headers
+            .iter()
+            .find(|h| h["reference"] == hit["reference"])
+            .unwrap();
+        assert_eq!(header["covering_lines"], hit["covering_lines"]);
+    }
+
+    let f = hits.iter().find(|h| h["name"] == "f").unwrap();
+    for (target, expected) in [
+        (
+            json!({"reference":f["reference"]}),
+            "// header\n function g() {}\n",
+        ),
+        (json!({"lines":f["covering_lines"]}), "// header\n"),
+    ] {
+        fs::write(path, source).unwrap();
+        patch_json(
+            &json!({"version":1,"files":[{"file":path,"base":file["base"],"edits":[
+                {"target":target,"op":{"type":"delete"}}
+            ]}]}),
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -154,6 +216,7 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
     let file = inspect(path, &[]);
     let nodes = file["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 5);
+    assert!(nodes.iter().all(|n| n.get("covering_lines").is_none()));
     for (role, shape, name, text) in [
         ("root", "mapping", None, source),
         ("member", "sequence", Some("plugins"), r#""plugins":["a"]"#),
@@ -221,6 +284,7 @@ fn zero_width_spans_belong_to_one_page_without_inventing_lines() {
             panic!("expected one {kind} on page {owner} of {file}");
         };
         assert_eq!(visible["reference"], hit["reference"]);
+        assert!(visible.get("covering_lines").is_none());
         assert_eq!(page(owner + 1)["nodes"], json!([]));
         if owner > 1 {
             assert_eq!(page(owner - 1)["nodes"], json!([]));

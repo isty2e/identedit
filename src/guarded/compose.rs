@@ -6,7 +6,7 @@ use super::invalid;
 use super::lines::Lines;
 use super::nodes::Catalog;
 use super::plan::{ReportScope, Role, Splice};
-use super::request::{Content, EditPosition, LineEdit, NodeOp, TextEdit};
+use super::request::{Content, EditPosition, LineGap, NodeOp, TextEdit};
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
 use crate::handle::Span;
@@ -21,7 +21,7 @@ pub(super) struct ResolvedWrite<T = Content> {
     pub logical_end: Option<usize>,
 }
 
-impl ResolvedWrite {
+impl<T> ResolvedWrite<T> {
     fn is_gap(&self) -> bool {
         // An empty line still has a replacement claim at its content position.
         self.span.is_empty() && self.logical_end.is_none()
@@ -31,7 +31,7 @@ impl ResolvedWrite {
         self.logical_end.unwrap_or(self.span.end)
     }
 
-    fn precedes(&self, next: &Self) -> bool {
+    fn precedes<U>(&self, next: &ResolvedWrite<U>) -> bool {
         if self.is_gap() || next.is_gap() {
             self.insertion_guard_end() < next.span.start
         } else {
@@ -39,15 +39,8 @@ impl ResolvedWrite {
         }
     }
 
-    fn freeze(self, fragments: &Fragments<'_>) -> Splice {
-        let (role, replacement) = match self.replacement {
-            Content::Edit(text) => (Role::Edit, text),
-            Content::Cut => (Role::Source, String::new()),
-            Content::Paste { prefix, suffix } => (
-                Role::Destination,
-                compose_move_text(fragments[&self.position], &prefix, &suffix),
-            ),
-        };
+    fn freeze(self, render: impl FnOnce(T, EditPosition) -> (Role, String)) -> Splice {
+        let (role, replacement) = render(self.replacement, self.position);
         Splice {
             span: Span {
                 start: self.span.start,
@@ -59,7 +52,7 @@ impl ResolvedWrite {
         }
     }
 
-    fn literal(position: EditPosition, span: Range<usize>, replacement: Content) -> Self {
+    fn literal(position: EditPosition, span: Range<usize>, replacement: T) -> Self {
         Self {
             position,
             span,
@@ -69,7 +62,11 @@ impl ResolvedWrite {
     }
 }
 
-pub(super) fn conflict(a: EditPosition, b: EditPosition) -> IdenteditError {
+pub(super) fn conflict(a: EditPosition, b: EditPosition, gap: usize) -> IdenteditError {
+    if a == b {
+        return invalid(format!("Move destination at byte {gap} touches its source"))
+            .with_origins([a.origin()]);
+    }
     let mut positions = [a, b];
     positions.sort_unstable();
     invalid("Edits overlap or share an insertion boundary")
@@ -81,8 +78,7 @@ pub(super) type Fragments<'a> = BTreeMap<EditPosition, &'a str>;
 pub(super) struct BoundEdits<'a> {
     pub text: &'a str,
     pub reporting: ReportScope,
-    lines: OnceCell<Lines<'a>>,
-    logical: Vec<(EditPosition, LineEdit)>,
+    lines: Option<Lines<'a>>,
     literal: Vec<ResolvedWrite>,
 }
 
@@ -99,35 +95,37 @@ impl<'a> BoundEdits<'a> {
         let text = source
             .text()
             .map_err(|e| e.with_origins([first.origin()]))?;
-        let lines = OnceCell::new();
-        let mut logical = Vec::new();
+        let mut lines = None;
         let mut nodes = Vec::new();
         let mut literal = Vec::new();
         let mut structural = None;
         for (position, edit) in edits {
-            let (gap, content) = match edit {
+            let locate = |e: IdenteditError| e.with_origins([position.origin()]);
+            match edit {
                 TextEdit::Line(edit) => {
-                    logical.push((position, edit));
-                    continue;
+                    lines
+                        .get_or_insert_with(|| Lines::new(text))
+                        .claim(edit, position, fragments)
+                        .map_err(locate)?;
                 }
                 TextEdit::Node(address, op) => {
                     structural.get_or_insert(position);
                     nodes.push((position, address, op));
-                    continue;
                 }
-                TextEdit::Boundary(edge, content) => (edge.offset(0, text.len()), content),
-                TextEdit::LineGap(target, edge, content) => {
-                    let gap = lines
-                        .get_or_init(|| Lines::new(text))
-                        .gap(&target, edge)
-                        .map_err(|e| e.with_origins([position.origin()]))?;
-                    (gap, content)
+                TextEdit::Literal(gap, content) => {
+                    if matches!(content, Content::Paste { .. }) {
+                        structural.get_or_insert(position);
+                    }
+                    let offset = match gap {
+                        LineGap::Boundary(edge) => edge.offset(0, text.len()),
+                        LineGap::At(..) => lines
+                            .get_or_insert_with(|| Lines::new(text))
+                            .byte_gap(gap)
+                            .map_err(locate)?,
+                    };
+                    literal.push(ResolvedWrite::literal(position, offset..offset, content));
                 }
-            };
-            if matches!(content, Content::Paste { .. }) {
-                structural.get_or_insert(position);
             }
-            literal.push(ResolvedWrite::literal(position, gap..gap, content));
         }
 
         let reporting = if let Some(first) = structural {
@@ -157,22 +155,38 @@ impl<'a> BoundEdits<'a> {
             text,
             reporting,
             lines,
-            logical,
             literal,
         }))
     }
 
     pub(super) fn compose(self, fragments: &Fragments<'_>) -> Result<Vec<Splice>, IdenteditError> {
-        let mut writes = self.literal;
-        let raw_count = writes.len();
-        if !self.logical.is_empty() {
-            let lines = self.lines.get_or_init(|| Lines::new(self.text));
-            writes.extend(lines.compose(self.logical)?);
+        let mut raw = self.literal;
+        let lines = match self.lines {
+            Some(index) => index.compose(fragments)?,
+            None => Vec::new(),
+        };
+        check_conflicts(&mut raw, &lines)?;
+        let mixed = !raw.is_empty() && !lines.is_empty();
+        let mut splices = Vec::with_capacity(raw.len() + lines.len());
+        for write in raw {
+            splices.push(write.freeze(|content, position| match content {
+                Content::Edit(text) => (Role::Edit, text),
+                Content::Cut => (Role::Source, String::new()),
+                Content::Paste { prefix, suffix } => (
+                    Role::Destination,
+                    compose_move_text(fragments[&position], &prefix, &suffix),
+                ),
+            }));
         }
-        if raw_count > 0 {
-            combine(&mut writes, raw_count)?;
+        splices.extend(
+            lines
+                .into_iter()
+                .map(|write| write.freeze(|payload, _| payload)),
+        );
+        if mixed {
+            splices.sort_by_key(|w| (w.span.start, w.span.end));
         }
-        Ok(writes.into_iter().map(|w| w.freeze(fragments)).collect())
+        Ok(splices)
     }
 }
 
@@ -221,35 +235,38 @@ fn expand<'a>(
     Ok(())
 }
 
-fn combine(writes: &mut [ResolvedWrite], raw_count: usize) -> Result<(), IdenteditError> {
-    let (raw, lines) = writes.split_at_mut(raw_count);
+fn check_conflicts(
+    raw: &mut [ResolvedWrite],
+    lines: &[ResolvedWrite<(Role, String)>],
+) -> Result<(), IdenteditError> {
+    if raw.is_empty() {
+        return Ok(());
+    }
     raw.sort_unstable_by_key(|w| (w.span.start, w.position));
     for pair in raw.windows(2) {
         if !pair[0].precedes(&pair[1]) {
-            if pair[0].position == pair[1].position {
-                return Err(invalid(format!(
-                    "Move destination at byte {} touches its source",
-                    pair[1].span.start
-                ))
-                .with_origins([pair[0].position.origin()]));
-            }
-            return Err(conflict(pair[0].position, pair[1].position));
+            return Err(conflict(
+                pair[0].position,
+                pair[1].position,
+                pair[1].span.start,
+            ));
         }
     }
 
     // Line contributions already compose in row order. Only compare them
     // with independent writes, not with one another a second time.
-    for line in lines.iter() {
+    for line in lines {
         let next = raw.partition_point(|w| w.precedes(line));
         let end = line.insertion_guard_end();
         for w in raw[next..].iter().take_while(|w| w.span.start <= end) {
             if !line.precedes(w) {
-                return Err(conflict(line.position, w.position));
+                return Err(conflict(
+                    line.position,
+                    w.position,
+                    line.span.start.max(w.span.start),
+                ));
             }
         }
-    }
-    if !lines.is_empty() {
-        writes.sort_by_key(|w| (w.span.start, w.span.end));
     }
     Ok(())
 }

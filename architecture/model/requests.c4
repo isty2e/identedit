@@ -73,7 +73,7 @@ model {
 
         Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
 
-        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::compose` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
+        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::gap` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
       """
     }
 

@@ -19,6 +19,8 @@ jq -c '.files[0].nodes[0].reference' <<<"$page" |
 
 The second read shows the same method without the extra context. It fails if the resolved path or any file byte has changed. Keep the entire `reference` object, including the ordered byte ranges in `spans`. A name or a displayed window alone cannot identify the occurrence.
 
+For a nonempty code node, the text header and JSON hit include `covering_lines`: the first and last original lines touched by the full span, numbered from 1. The range stays the same when a page shows only part of the node or a list omits source. Gaps and configuration entries have no such range. Two functions on one line share the range but have distinct references. Use the reference for one function or the range and base to [move the whole line](line-editing.md#moving-whole-lines).
+
 To list configuration entries, filter by role (`root`, `member`, `element`) and optionally by a key name glob. For example, to see members named `plugins` that intersect the first 20 lines:
 
 ```bash
@@ -70,13 +72,7 @@ JSON
 
 Only the selected bytes move. The original newline stays in `a.py`, leaving one blank line. Indentation, decorators and comments outside the span stay behind too. Inspect the span first if they matter.
 
-`destination` indexes this request’s `files` from zero, even when combining requests. Specify it even when moving within the same entry. Each entry supplies its own base. The destination must already exist and contain UTF-8 text.
-
-Choose one `gap`:
-
-- `before` or `after` a [code target](protocol.md#guarded-code-requests-development-builds-only). The end of a function can come **before** its line break. A zero-width node can locate a gap but cannot supply a fragment.
-- `before` or `after` one line, e.g. `{"after":{"lines":[3,3]}}` with the destination’s read token. For an anchor, repeat it in `anchors` instead.
-- `{"boundary":"start"}` or `{"boundary":"end"}` for a file edge.
+The destination must already exist and contain UTF-8 text. In addition to the [line gaps and file edges](protocol.md#moving-text-between-files), you can use `before` or `after` a [code target](protocol.md#guarded-code-requests-development-builds-only). The end of a function can come **before** its line break. A zero-width node can locate a gap but cannot supply a fragment.
 
 Optional `prefix` and `suffix` are literal text. Both default to `""`. The move reserves the cut span and the insertion gap. You can edit inside `g` in the same request, but replacing all of `g` would touch the gap and reject the batch.
 

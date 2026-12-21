@@ -164,10 +164,18 @@ pub(crate) enum Operation {
     Move {
         destination: usize,
         gap: Gap,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        prefix: String,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        suffix: String,
+        #[serde(
+            default,
+            deserialize_with = "affix",
+            skip_serializing_if = "Option::is_none"
+        )]
+        prefix: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "affix",
+            skip_serializing_if = "Option::is_none"
+        )]
+        suffix: Option<String>,
     },
     ScopedRegex {
         pattern: String,
@@ -181,6 +189,11 @@ pub(crate) enum Gap {
     Before(Target),
     After(Target),
     Boundary(String),
+}
+
+// A line move must omit both fields. Explicit null is never a string.
+fn affix<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -222,8 +235,13 @@ impl LineRange {
 pub(super) enum TextEdit {
     Line(LineEdit),
     Node(Address, NodeOp),
-    Boundary(Edge, Content),
-    LineGap(LineRange, Edge, Content),
+    Literal(LineGap, Content),
+}
+
+#[derive(Debug)]
+pub(super) enum LineGap {
+    At(LineRange, Edge),
+    Boundary(Edge),
 }
 
 #[derive(Debug)]
@@ -244,7 +262,15 @@ pub(super) enum NodeOp {
 pub(super) enum LineEdit {
     Replace(LineRange, String),
     Delete(LineRange),
-    InsertLines(LineRange, Edge, String),
+    Cut(LineRange),
+    Insert(LineGap, String),
+    Paste(LineGap),
+}
+
+enum Insertion {
+    Direct(String),
+    Lines,
+    Code { prefix: String, suffix: String },
 }
 
 enum Site {
@@ -306,24 +332,42 @@ impl Site {
     fn insert(
         self,
         side: Option<Edge>,
-        content: Content,
+        insertion: Insertion,
         position: EditPosition,
         path: &str,
     ) -> Result<TextEdit, IdenteditError> {
-        match (self, side) {
-            (Self::Boundary(edge), None) => Ok(TextEdit::Boundary(edge, content)),
+        let gap = match (self, side) {
+            (Self::Boundary(edge), None) => LineGap::Boundary(edge),
+            (Self::Line(lines), Some(edge)) if lines.is_single() => LineGap::At(lines, edge),
             (Self::Node(address), Some(edge)) => {
-                Ok(TextEdit::Node(address, NodeOp::Insert(edge, content)))
+                let content = match insertion {
+                    Insertion::Lines => {
+                        return Err(
+                            position.problem(path, "Lines require a line gap or file boundary")
+                        );
+                    }
+                    Insertion::Direct(text) => Content::Edit(text),
+                    Insertion::Code { prefix, suffix } => Content::Paste { prefix, suffix },
+                };
+                return Ok(TextEdit::Node(address, NodeOp::Insert(edge, content)));
             }
-            (Self::Line(lines), Some(edge)) if lines.is_single() => Ok(match content {
-                Content::Edit(text) => TextEdit::Line(LineEdit::InsertLines(lines, edge, text)),
-                moved => TextEdit::LineGap(lines, edge, moved),
-            }),
-            _ => Err(position.problem(
-                path,
-                "Choose a file boundary or one side of a single line or code node",
-            )),
-        }
+            _ => {
+                return Err(position.problem(
+                    path,
+                    "Choose a file boundary or one side of a single line or code node",
+                ));
+            }
+        };
+        Ok(match insertion {
+            Insertion::Lines => TextEdit::Line(LineEdit::Paste(gap)),
+            Insertion::Direct(text) if matches!(gap, LineGap::At(..)) => {
+                TextEdit::Line(LineEdit::Insert(gap, text))
+            }
+            Insertion::Direct(text) => TextEdit::Literal(gap, Content::Edit(text)),
+            Insertion::Code { prefix, suffix } => {
+                TextEdit::Literal(gap, Content::Paste { prefix, suffix })
+            }
+        })
     }
 }
 
@@ -332,7 +376,7 @@ impl Gap {
         self,
         base: Base,
         position: EditPosition,
-        content: Content,
+        insertion: Insertion,
     ) -> Result<TextEdit, IdenteditError> {
         let (target, side, path) = match self {
             Self::Boundary(name) => (Target::Boundary(name), None, "/op/gap/boundary"),
@@ -341,7 +385,7 @@ impl Gap {
         };
         target
             .normalize(base, position, path)?
-            .insert(side, content, position, path)
+            .insert(side, insertion, position, path)
     }
 }
 
@@ -358,12 +402,12 @@ impl Edit {
             if text.is_empty() {
                 return Err(position.problem("/op/text", "Insertion requires nonempty text"));
             }
-            site.insert(side, Content::Edit(text), position, "/target")
+            site.insert(side, Insertion::Direct(text), position, "/target")
         };
         let problem = |reason: &str| position.problem("/op", reason);
         Ok(match (target, self.op) {
             (
-                Site::Node(address),
+                site,
                 Operation::Move {
                     destination,
                     gap,
@@ -377,12 +421,26 @@ impl Edit {
                         "Missing destination entry in this request",
                     )
                 })?;
-                let paste =
-                    gap.paste(receiver.base, position, Content::Paste { prefix, suffix })?;
+                let (cut, insertion) = match site {
+                    Site::Line(lines) => {
+                        if prefix.is_some() || suffix.is_some() {
+                            return Err(problem("Line moves do not accept prefix or suffix"));
+                        }
+                        (TextEdit::Line(LineEdit::Cut(lines)), Insertion::Lines)
+                    }
+                    Site::Node(address) => (
+                        TextEdit::Node(address, NodeOp::Replace(Content::Cut)),
+                        Insertion::Code {
+                            prefix: prefix.unwrap_or_default(),
+                            suffix: suffix.unwrap_or_default(),
+                        },
+                    ),
+                    Site::Boundary(_) => return Err(problem("Move requires lines or a code node")),
+                };
+                let paste = gap.paste(receiver.base, position, insertion)?;
                 receiver.edits.push((position, paste));
-                TextEdit::Node(address, NodeOp::Replace(Content::Cut))
+                cut
             }
-            (_, Operation::Move { .. }) => return Err(problem("Move requires a code node")),
             (site, Operation::Insert { text }) => insert(site, None, text)?,
             (site, Operation::InsertBefore { text }) => insert(site, Some(Edge::Start), text)?,
             (site, Operation::InsertAfter { text }) => insert(site, Some(Edge::End), text)?,

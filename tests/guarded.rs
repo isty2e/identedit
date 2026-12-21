@@ -95,6 +95,17 @@ fn patch_json(request: &Value) -> Value {
     receipt
 }
 
+fn rejected(request: Value) -> Value {
+    let output = run_identedit_with_stdin(
+        &["guarded", "patch", "--request", "-"],
+        &request.to_string(),
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let mut failure: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failure["status"], "rejected", "{failure}");
+    failure["error"].take()
+}
+
 #[test]
 fn repeated_inputs_bind_original_lines_once_per_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -244,13 +255,7 @@ fn patch_uses_the_read_version_and_the_original_request_positions() {
     );
     assert!(result["diff"]["text"].as_str().unwrap().contains("+z\n"));
     assert_eq!(fs::read(&file).unwrap(), b"a\nz\nc\n");
-    let stale = run_identedit_with_stdin(
-        &["guarded", "patch", "--request", "-"],
-        &request.to_string(),
-    );
-    assert!(!stale.status.success());
-    let failure: Value = serde_json::from_slice(&stale.stdout).unwrap();
-    assert_eq!(failure["error"]["type"], "precondition_failed");
+    assert_eq!(rejected(request)["type"], "precondition_failed");
     assert_eq!(fs::read(&file).unwrap(), b"a\nz\nc\n");
 }
 
@@ -264,14 +269,8 @@ fn reject_positional_operations_without_committing_valid_siblings() {
         {"target":{"lines":[1,1]},"op":{"type":"replace","text":"new"}},
         {"target":{"lines":[2,2]},"op":["delete"]}
     ]}]});
-    let output = run_identedit_with_stdin(
-        &["guarded", "patch", "--request", "-"],
-        &request.to_string(),
-    );
-    assert!(!output.status.success());
-    let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        failure["error"]["request_pointers"],
+        rejected(request)["request_pointers"],
         json!(["/files/0/edits/1"])
     );
     assert_eq!(fs::read(&file).unwrap(), b"one\ntwo\n");
@@ -309,6 +308,42 @@ fn replacing_an_unterminated_range_preserves_the_last_payload_line() {
         let page = read(&["--mode", "line", name]);
         assert_eq!(page["files"][0]["lines"], lines);
     }
+}
+
+#[test]
+fn current_moves_the_new_interior_only_if_all_three_anchors_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test");
+    let path = file.to_str().unwrap();
+    fs::write(path, "one\nold\nthree\nfour\nfive").unwrap();
+    let page = read(&["--mode", "line", "--anchors", path]);
+    let anchors = &page["files"][0]["anchors"];
+    let request = |base: &Value| {
+        json!({"version":1,"files":[{"file":path,"base":base,"edits":[
+            {"target":{"anchors":[anchors[0],anchors[2]]},"op":{"type":"move","destination":0,
+                "gap":{"after":{"anchors":[anchors[4],anchors[4]]}}}}
+        ]}]})
+    };
+    let current = request(&json!("current"));
+    for changed in [
+        "x\nnew\nthree\nfour\nfive",
+        "one\nnew\nx\nfour\nfive",
+        "one\nnew\nthree\nfour\nx",
+    ] {
+        fs::write(path, changed).unwrap();
+        assert_eq!(rejected(current.clone())["type"], "invalid_request");
+        assert_eq!(fs::read_to_string(path).unwrap(), changed);
+    }
+    fs::write(path, "one\nnew\nthree\nfour\nfive").unwrap();
+    assert_eq!(
+        rejected(request(&page["files"][0]["base"]))["type"],
+        "precondition_failed"
+    );
+    patch_json(&current);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "four\nfive\none\nnew\nthree"
+    );
 }
 
 #[test]

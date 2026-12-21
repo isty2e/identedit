@@ -326,6 +326,71 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
 }
 
 #[test]
+fn a_line_move_keeps_blank_rows_without_copying_either_outer_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to] = ["a", "b"].map(|name| dir.path().join(name));
+    for (source, rows, edge, dest, remaining, received) in [
+        ("a\n\nz", [2, 2], "start", "", "a\nz", "\n"),
+        ("a\n\nz", [2, 2], "end", "x", "a\nz", "x\n\n"),
+        (
+            "a\n  b\nc",
+            [2, 3],
+            "end",
+            "x\r\n",
+            "a",
+            "x\r\n  b\r\nc\r\n",
+        ),
+        ("a\r\n\rb\n", [1, 3], "end", "", "", "a\n\nb"),
+        ("a\n\n", [1, 2], "start", "z\r", "", "a\r\rz\r"),
+    ] {
+        fs::write(&from, source).unwrap();
+        fs::write(&to, dest).unwrap();
+        let edit = json!({"target":{"lines":rows},"op":{"type":"move","destination":1,"gap":{"boundary":edge}}});
+        let plan = batch(vec![entry(&from, vec![edit]), entry(&to, vec![])]).unwrap();
+        for (path, expected) in [(&from, remaining), (&to, received)] {
+            let original = SourceSnapshot::read(path).unwrap();
+            let file = plan.source(&original.binding.resolved);
+            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to] = ["z.py", "a.py"].map(|name| dir.path().join(name));
+    fs::write(&from, "A\rM\n\nZ").unwrap();
+    fs::write(&to, "X\r\n").unwrap();
+    let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
+    let edit = json!({"target":{"lines":[2,2]}, "op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
+    let plan = batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap();
+    let inverse = plan.inverse(&originals).unwrap();
+    for (original, expected, role, span, text) in [
+        (&originals[0], "A\r\r\nZ", Role::Destination, 2..3, "M\n"),
+        (&originals[1], "X\r\nM\r\n", Role::Source, 3..6, ""),
+    ] {
+        let path = &original.binding.resolved;
+        let file = plan.source(path);
+        assert_eq!(file.reporting(), ReportScope::Plain);
+        assert_eq!(file.materialize(original).unwrap().unwrap(), expected);
+        let undo = inverse.source(path);
+        let [splice] = undo.splices() else {
+            panic!("expected a single undo splice")
+        };
+        assert_eq!(splice.role, role);
+        assert_eq!(splice.origin, Origin::new(0, "/files/1/edits/0"));
+        assert_eq!(splice.span.start..splice.span.end, span);
+        assert_eq!(splice.replacement, text);
+        let result =
+            SourceSnapshot::from_bytes(original.binding.clone(), expected.as_bytes().to_vec());
+        assert_eq!(
+            undo.materialize(&result).unwrap().unwrap().as_bytes(),
+            original.bytes
+        );
+    }
+}
+
+#[test]
 fn opposite_moves_use_request_local_files_and_original_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = ["a.py", "b.py"].map(|name| dir.path().join(name));
@@ -640,6 +705,13 @@ fn only_line_edits_determine_the_separator_for_a_suffix_deletion() {
 fn a_crlf_match_conflicts_with_the_deletion_that_consumes_it() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
+    fs::write(&file, "def f():\r\n    return 1").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let cut = json!({"target":{"lines":[2,2]},"op":{"type":"move","destination":0,"gap":{"boundary":"start"}}});
+    for edits in both_orders(cut, scoped(r"\r\n", "\n")) {
+        assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
+    }
+
     for (source, edit) in [
         ("def f():\r\n\r\n    return 1", replace(2, "    pass")),
         ("def f():\r\n    x\r\n    return 1", scoped(" +x", "")),
