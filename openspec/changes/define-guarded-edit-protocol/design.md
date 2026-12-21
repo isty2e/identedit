@@ -290,10 +290,12 @@ Hash the exact serialized plan bytes for `plan_digest`. Read the artifact once f
 
 ### 5. Reverse the effect, not the request
 
-For a fixed plan `P` that takes verified state `A` to `B`, the planner can derive another fixed plan `inverse(P, A)` that takes `B` back to `A`. Compare exact bytes at the same bound paths. Reversing twice reproduces the forward effect, with the original attribution, though plan digests can differ. Admit a new edit kind only when its effects support this round trip. A hash can check the original but cannot supply deleted text.
+For a fixed plan `P` that takes verified inputs `A` to `B`, the planner can derive a fixed plan `Q = inverse(P, A)`. Applying `Q` to `B` restores the exact bytes of `A` at each bound path. Inverting `Q` on `B` recovers the individual edits of `P`, including their attribution, though the serialized plan digests can differ. Admit a new edit kind only when it supports both properties.
 
-- **Text:** Use the ordinary renderer in stored file order. The result must match undoing the forward splices last to first. Compute the entire restored buffer before writing.
-- **Checks and unchanged files:** Retain their conditions without scheduling writes. Keep an unchanged text edit distinct from a check so its observations remain in scope. An all-check batch is its own inverse.
+Keep no undo history by default. Only build `Q` when the caller requests inverse output from `patch` or `apply`. During locked preflight, collect the inverse splices as the ordinary renderer builds the proposed buffer. Reuse its input slices and output offsets. This requires no extra file read, rendering pass or diff. A hash can check the original but cannot supply deleted text.
+
+- **Text:** Derive the inverse base token from the bound path and complete proposed bytes. Compute the inverse result digest from the original bytes. Even when edits cancel, keep each inverse splice and the reporting scope. Neither direction writes unchanged text.
+- **Checks:** After verifying the bytes, carry over the original condition and all operand bindings. Keep the lock, but release the byte buffer. An all-check batch is its own inverse.
 
 Derive one inverse splice per forward splice. After copying the preceding untouched bytes, let `a` be the current output byte offset. Emitting a replacement of byte length `n` gives the span `[a, a+n)` in the result. The inverse replaces that span with the verified original bytes of the forward splice. Keep its origin, including the input ordinal and pointer. For a text move, swap `Source` and `Destination`. The reverse source includes any inserted affixes. A [line break adjustment](specs/reviewed-plans/spec.md#scenario-undo-a-line-move-across-mixed-endings) can make the reverse destination a replacement rather than a gap. Other roles stay unchanged.
 
@@ -301,11 +303,15 @@ Keep inverse splices in file order. Between any two replacements the inverse see
 
 Consider two scoped substitutions with empty replacements on `abcde`: X matches `b` and `d`, Y matches `c`. The result is `ae`. All three inverse spans are `[1,1)`. A streaming renderer emits `b` (X), `c` (Y), `d` (X). An in-place renderer visits them backwards: `ae → ade → acde → abcde`. Only the final buffer is installed. Grouping by request would produce `abdce` or `acbde`. Even when the three bytes are identical, grouping loses the original attribution.
 
-Use normal preview and apply for the inverse, with fresh preflight against the entire expected result. Bind the restoration digest to the original bytes. Keep the text reporting scope and assess the new before/after pair, not the old findings. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
+Assemble `Q` only after every source passes preflight. Include every checked path and operand spelling, even those absent from the write list. If any source fails, discard the collected contributions without publishing or writing targets.
 
-Keep no undo history by default. On request, derive the inverse from the locked inputs and publish it privately at the specified new path before the first target write. A save error stops the edit. Keep the publisher's `{output, plan_digest}` until the transaction finishes. On success return it under `inverse`, even on a no-op. Use this digest with `apply undo.plan --expect DIGEST` to bind undo to the exact bytes published. Reading the path later could identify a different plan.
+The transaction uses the [plan publisher](#4-freeze-only-what-execution-needs) to save the requested inverse privately at a new path before the first target write. A save error stops the edit. Keep the publisher’s `{output, plan_digest}` through commit or recovery. On success return it under `inverse`, even on a no-op or with `--no-diff`. Reading the path later could identify a different plan.
 
-If commit fails, report publication separately from the write error and recovery state. An inverse on disk does not establish a commit. Managed history under XDG state would require separate opt-in and a retention policy.
+Report publication separately from target failure. If the inverse was published but the first replacement failed before becoming visible, return `status: "rejected"` with `error.publication.published: true`. Preserve that evidence alongside the cause and any recovery outcome. For example, if two files should change from `(a, b)` to `(x, y)` but only the first replacement succeeded, `Q` expects `(x, y)`, not `(x, b)`. [Recover only the visible writes](#6-admit-the-batch-once-and-record-effects-at-commit).
+
+Use normal preview and apply for `Q`, with fresh preflight against all of `B`. Use `apply undo.plan --expect DIGEST` with the returned digest to pin the published bytes. Render the complete restoration before writing. The result must match undoing the forward splices last to first. Assess the new before/after pair under the recorded policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
+
+Managed history under XDG state would require separate opt-in and a retention policy.
 
 ### 6. Admit the batch once and record effects at commit
 

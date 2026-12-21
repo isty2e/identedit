@@ -24,6 +24,26 @@ fn check(source: &SourceSnapshot, edits: &[Value], expected: &str) {
 }
 
 #[test]
+fn saved_inverse_restores_only_the_selected_identical_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.json", r#"{"a":1,"a":1}"#);
+    let members = crate::guarded::nodes::Selection::Inventory {
+        kind: Some("member".into()),
+        name: None,
+    }
+    .read(&input, &crate::provider::ProviderRegistry::default(), None)
+    .unwrap();
+    let second = members
+        .nodes
+        .iter()
+        .max_by_key(|n| n.reference.spans[0].start)
+        .unwrap();
+    let edit = json!({"target":{"reference":second.reference},"op":{"type":"replace","text":"20"}});
+    let plan = plan_requests(&input, &[edit]).unwrap();
+    preview_reversed_edits(&plan, &input, r#"{"a":1,"a":20}"#, &[(11..13, "1", 0)]);
+}
+
+#[test]
 fn deletion_runs_own_their_commas_and_never_renumber_other_edits() {
     let dir = tempfile::tempdir().unwrap();
     let array = original(&dir, "a.json", "[1,2,3]");

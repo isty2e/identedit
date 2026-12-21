@@ -62,7 +62,7 @@ Each text effect SHALL retain a nonempty sequence of literal edits with their or
 - **AND** preview and apply both reconstruct `abc` even though these would conflict as independent requests
 
 ### Requirement: Derive a guarded inverse for every plan
-Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL pair each text edit with one inverse edit in file order, retaining its origin. Execution SHALL match undoing the edits last to first. It SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the original bytes at each bound path. Checks and unchanged text SHALL require no reverse writes.
+Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL preserve request ordinals and digests and pair each text edit with one inverse edit in file order, keeping its origin. Execution SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the exact bytes at each bound path as if undoing edits last to first. Checks and unchanged text SHALL require no target writes.
 
 #### Scenario: Invert a structural no-op
 - **WHEN** a structural edit replaces a value with identical bytes
@@ -95,7 +95,7 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
 
 ### Requirement: Keep inverse storage optional
-`patch` and `apply` SHALL NOT save an inverse by default. When requested, they SHALL publish it privately without replacement at a new non-target path before changing any target. On commit they SHALL return `inverse: { output, plan_digest }` for exactly those published bytes if and only if requested. Publication alone SHALL NOT count as a successful edit.
+`patch` and `apply` SHALL NOT save an inverse by default. On request they SHALL publish it privately at a new non-target path without replacement before any target write. A save error SHALL stop the edit. On commit they SHALL return `inverse: { output, plan_digest }` for the exact published bytes if and only if requested. A failure during or after the save SHALL report both its cause and whether the command published the inverse. Publication alone SHALL NOT count as a successful edit.
 
 #### Scenario: Pin the inverse at publication
 - **WHEN** a caller requests an inverse and receives `committed`, even with `changed: false` or `--no-diff`
@@ -104,7 +104,18 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 
 #### Scenario: Cannot save the requested inverse
 - **WHEN** the requested inverse path names a target or an existing entry, including a dangling symlink
-- **THEN** the command refuses the edit without overwriting the output or changing any target
+- **THEN** the command reports `rejected` with `error.publication.published: false`
+- **AND** it neither overwrites the output nor changes any target
+
+#### Scenario: Directory sync fails after inverse publication
+- **WHEN** the command installs the inverse but cannot sync its parent directory
+- **THEN** it reports `rejected` with the sync error and `error.publication.published: true`
+- **AND** it leaves the complete inverse in place and writes no targets
+
+#### Scenario: The first target replacement fails before taking effect
+- **WHEN** the command saves the inverse successfully but the first replacement fails before it becomes visible
+- **THEN** it reports `rejected` with the replacement error and `error.publication.published: true`
+- **AND** the inverse remains at the requested path, so a retry requesting an inverse needs a different output path while that entry exists
 
 #### Scenario: Commit fails after saving the inverse
 - **WHEN** the command publishes the inverse, writes one file and fails on the next

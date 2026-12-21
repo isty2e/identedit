@@ -26,8 +26,9 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     fs::write(&check, [0xff]).unwrap();
     let edit = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":" private"}});
     let first = json!({"version":1,"files":[{"file":file,"base":"current","edits":[edit]}]});
-    fs::write(&request, first.to_string()).unwrap();
-    let plan = |second: Value| {
+    let first = format!("{first}\n");
+    fs::write(&request, &first).unwrap();
+    let plan = |second: &str| {
         run_identedit_with_stdin(
             &[
                 "guarded",
@@ -39,16 +40,17 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
                 "-o",
                 output.to_str().unwrap(),
             ],
-            &second.to_string(),
+            second,
         )
     };
 
-    let error = rejected(plan(json!({"version":1,"files":[]})));
+    let error = rejected(plan(r#"{"version":1,"files":[]}"#));
     assert_eq!(error["origins"], json!([{"input":1,"pointer":"/files"}]));
     assert!(!output.try_exists().unwrap());
 
-    let result = plan(json!({"version":1,"files":[{"file":check,"base":"current","edits":[]}]}));
-    let planned = receipt(result);
+    let second =
+        json!({"version":1,"files":[{"file":check,"base":"current","edits":[]}]}).to_string();
+    let planned = receipt(plan(&second));
     let bytes = fs::read(&output).unwrap();
     assert_eq!(
         planned,
@@ -56,7 +58,11 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     );
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(saved["sources"].as_array().unwrap().len(), 2);
-    assert_eq!(saved["inputs"].as_array().unwrap().len(), 2);
+    let inputs = saved["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 2);
+    for (input, request) in inputs.iter().zip([&first, &second]) {
+        assert_eq!(input["digest"], json!(blake3::hash(request.as_bytes())));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -53,45 +53,119 @@ fn entry(file: &Path, edits: Vec<Value>) -> Value {
     json!({"file":file, "base":base, "edits":edits})
 }
 
+fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -> Value {
+    let preview = execute(inverse, Mode::Preview).unwrap();
+    assert_eq!(preview.text.len(), files.len());
+    for (original, expected) in files {
+        let file = &original.binding.file;
+        let text = preview.text.iter().find(|t| t.file == *file).unwrap();
+        assert_eq!(text.before, *expected);
+        assert_eq!(text.after.as_bytes(), original.bytes);
+        assert_eq!(fs::read(file).unwrap(), expected.as_bytes());
+    }
+    serde_json::to_value(preview).unwrap()
+}
+
+fn reject_stale_input(plan: &FixedPlan, stale: &Path) {
+    let original = fs::read(stale).unwrap();
+    fs::write(stale, "intervening").unwrap();
+    let inputs = plan
+        .sources()
+        .map(|s| {
+            let file = &s.binding().file;
+            (file, fs::read(file).unwrap())
+        })
+        .collect::<Vec<_>>();
+    let error = execute(plan, Mode::Commit).unwrap_err();
+    match error {
+        IdenteditError::StaleText { path, .. } => assert_eq!(path, stale),
+        IdenteditError::FilePreconditionFailed { path, .. } => assert_eq!(Path::new(&path), stale),
+        _ => panic!("{error}"),
+    }
+    for (file, bytes) in inputs {
+        assert_eq!(fs::read(file).unwrap(), bytes);
+    }
+    fs::write(stale, original).unwrap();
+}
+
+fn python_reporting() -> ReportScope {
+    ReportScope::Structural {
+        provider: "tree-sitter-python".to_owned(),
+        grammar: GrammarPolicy::Bundled,
+    }
+}
+
 #[test]
 fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
     let dir = tempfile::tempdir().unwrap();
-    let files = ["a", "b", "c", "d"].map(|name| dir.path().join(name));
+    let files = ["a", "b", "c.py", "d"].map(|name| dir.path().join(name));
     let [a, b, c, d] = &files;
-    for path in [a, b, c] {
+    let unchanged = "def f(): return 1\n";
+    for path in [a, b] {
         fs::write(path, "a\nb\n").unwrap();
     }
+    fs::write(c, unchanged).unwrap();
     fs::write(d, [0xff]).unwrap();
-    let plan = batch(vec![
-        entry(c, vec![replace(1, "a")]),
-        entry(d, vec![]),
-        entry(a, vec![delete(2)]),
-        entry(b, vec![replace(2, "β")]),
+    let plan = requests([
+        json!([entry(c, vec![scoped("1", "1")]), entry(d, vec![])]),
+        json!([entry(a, vec![delete(2)]), entry(b, vec![replace(2, "β")])]),
     ])
     .unwrap();
-    let originals = files
-        .iter()
-        .rev()
-        .map(|file| SourceSnapshot::read(file).unwrap())
-        .collect::<Vec<_>>();
+    let forward_bytes = plan.encode().unwrap();
+    let plan = LoadedPlan::decode(&forward_bytes, None).unwrap().plan;
+
+    let originals = [d, c, b, a].map(|file| SourceSnapshot::read(file).unwrap());
+    let [check, same, rewritten, shortened] = &originals;
     assert!(plan.inverse(&originals[1..]).is_err());
     let inverse = plan.inverse(&originals).unwrap();
+    let output = dir.path().join("undo.plan");
+    inverse.publish(&output).unwrap();
+    let bytes = fs::read(output).unwrap();
+    let forward: Value = serde_json::from_slice(&forward_bytes).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["inputs"], forward["inputs"]);
+    let inverse = LoadedPlan::decode(&bytes, None).unwrap().plan;
+
     let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
     assert_eq!(receipt["checked_files"], 4);
     assert_eq!(receipt["change_count"], 2);
     assert_eq!(receipt["locations"]["total"], 3);
     assert_eq!(fs::read(a).unwrap(), b"a\n");
     assert_eq!(fs::read_to_string(b).unwrap(), "a\nβ\n");
+
+    let report = preview_restoration(
+        &inverse,
+        &[(shortened, "a\n"), (rewritten, "a\nβ\n"), (same, unchanged)],
+    );
+    assert_eq!(report["checked_files"], 4);
+    assert_eq!(report["change_count"], 2);
+    let locations = report["locations"]["entries"].as_array().unwrap();
+    assert_eq!(locations.len(), 3);
+    for (file, input, index) in [(a, 1, 0), (b, 1, 1), (c, 0, 0)] {
+        let location = locations.iter().find(|l| l["file"] == json!(file)).unwrap();
+        assert_eq!(
+            location["origin"],
+            json!({"input":input, "pointer":format!("/files/{index}/edits/0")})
+        );
+        assert_eq!(location["role"], "edit");
+    }
+    let noop = inverse.source(&same.binding.resolved);
+    assert_eq!(noop.reporting(), python_reporting());
+    let binary = inverse.source(&check.binding.resolved);
+    assert!(binary.is_check_only());
+    assert_eq!(binary.reporting(), ReportScope::Plain);
+    assert_eq!(fs::read(d).unwrap(), [0xff]);
     for stale in [c, d] {
-        let original = fs::read(stale).unwrap();
-        fs::write(stale, "intervening").unwrap();
-        assert!(execute(&inverse, Mode::Commit).is_err());
-        assert_eq!(fs::read(a).unwrap(), b"a\n");
-        assert_eq!(fs::read_to_string(b).unwrap(), "a\nβ\n");
-        assert_eq!(fs::read(stale).unwrap(), b"intervening");
-        fs::write(stale, original).unwrap();
+        reject_stale_input(&inverse, stale);
     }
     execute(&inverse, Mode::Commit).unwrap();
+    assert!(matches!(
+        execute(&inverse, Mode::Preview),
+        Err(IdenteditError::StaleText {
+            matches_proposed: true,
+            ..
+        })
+    ));
     for original in originals {
         assert_eq!(fs::read(original.binding.file).unwrap(), original.bytes);
     }
@@ -131,32 +205,43 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let [a, b, link] = ["a", "b", "link"].map(|name| dir.path().join(name));
-    for folder in [&a, &b] {
-        fs::create_dir(folder).unwrap();
-        fs::write(folder.join("file"), "old\n").unwrap();
-    }
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
     symlink(&a, &link).unwrap();
     let first = a.join("file");
     let alias = link.join("file");
+    fs::write(&first, "old\n").unwrap();
     let plan = batch(vec![entry(&first, vec![]), entry(&alias, vec![delete(1)])]).unwrap();
-    let preview = execute(&plan, Mode::Preview).unwrap();
-    assert_eq!(preview.text.len(), 1);
-    assert_eq!(preview.text[0].file, first);
-    let receipt = serde_json::to_value(preview).unwrap();
-    assert_eq!(receipt["locations"]["entries"][0]["file"], json!(first));
-    fs::remove_file(&link).unwrap();
-    symlink(&b, &link).unwrap();
-    let plan = reload(plan);
-    for mode in [Mode::Preview, Mode::Commit] {
-        let error = execute(&plan, mode).unwrap_err();
-        let IdenteditError::GuardedInput { source, origins } = error else {
-            panic!("{error}")
-        };
-        assert_eq!(origins[0].pointer, "/files/1");
-        assert!(matches!(*source,IdenteditError::PathChanged {path} if Path::new(&path) == alias));
+    let original = SourceSnapshot::read(&first).unwrap();
+    let inverse = reload(round_trip(&plan, &original, ""));
+    for (step, bytes) in [(plan, "old\n"), (inverse, "")] {
+        fs::write(&first, bytes).unwrap();
+        fs::write(b.join("file"), bytes).unwrap();
+        let preview = execute(&step, Mode::Preview).unwrap();
+        assert_eq!(preview.text.len(), 1);
+        assert_eq!(preview.text[0].file, first);
+        let receipt = serde_json::to_value(preview).unwrap();
+        let location = &receipt["locations"]["entries"][0];
+        assert_eq!(location["file"], json!(first));
+        assert_eq!(location["origin"]["pointer"], "/files/1/edits/0");
+        fs::remove_file(&link).unwrap();
+        symlink(&b, &link).unwrap();
+        let step = reload(step);
+        for mode in [Mode::Preview, Mode::Commit] {
+            let error = execute(&step, mode).unwrap_err();
+            let IdenteditError::GuardedInput { source, origins } = error else {
+                panic!("{error}")
+            };
+            assert_eq!(origins[0].pointer, "/files/1");
+            assert!(
+                matches!(*source,IdenteditError::PathChanged {path} if Path::new(&path) == alias)
+            );
+        }
+        assert_eq!(fs::read(&first).unwrap(), bytes.as_bytes());
+        assert_eq!(fs::read(&alias).unwrap(), bytes.as_bytes());
+        fs::remove_file(&link).unwrap();
+        symlink(&a, &link).unwrap();
     }
-    assert_eq!(fs::read(first).unwrap(), b"old\n");
-    assert_eq!(fs::read(alias).unwrap(), b"old\n");
 }
 
 #[cfg(any(unix, windows))]
@@ -199,7 +284,7 @@ fn hard_links_are_request_conflicts_even_when_created_after_binding() {
     assert_eq!(fs::read(b).unwrap(), b"same");
 }
 
-fn round_trip(
+fn invert_checked_text(
     plan: &FixedPlan,
     original: &SourceSnapshot,
     expected: &str,
@@ -212,26 +297,32 @@ fn round_trip(
     assert_eq!(output, expected);
     let result = SourceSnapshot::from_bytes(original.binding.clone(), output.into_bytes());
     let inverse = plan.inverse(std::slice::from_ref(original)).unwrap();
-    assert_eq!(
-        inverse.source(&result.binding.resolved).reporting(),
-        plan.source(&original.binding.resolved).reporting()
-    );
-    assert_eq!(
-        inverse
-            .source(&result.binding.resolved)
-            .materialize(&result)
-            .unwrap()
-            .unwrap()
-            .as_bytes(),
-        original.bytes
-    );
     (inverse, result)
 }
 
-fn check_double_inversion(plan: &FixedPlan, inverse: &FixedPlan, result: SourceSnapshot) {
-    let file = &result.binding.resolved;
-    let replay = inverse.inverse(std::slice::from_ref(&result)).unwrap();
-    assert_eq!(replay.source(file).splices(), plan.source(file).splices());
+fn round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) -> FixedPlan {
+    let (inverse, result) = invert_checked_text(plan, original, expected);
+    let path = &original.binding.resolved;
+    let undo = inverse.source(path);
+    assert_eq!(undo.reporting(), plan.source(path).reporting());
+    assert_eq!(
+        undo.materialize(&result).unwrap().unwrap().as_bytes(),
+        original.bytes
+    );
+    inverse
+}
+
+fn saved_round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str) -> FixedPlan {
+    let (inverse, result) = invert_checked_text(plan, original, expected);
+    let inverse = reload(inverse);
+    let path = &original.binding.resolved;
+    assert_eq!(
+        inverse.source(path).reporting(),
+        plan.source(path).reporting()
+    );
+    let replay = round_trip(&inverse, &result, original.text().unwrap());
+    assert_eq!(replay.source(path).splices(), plan.source(path).splices());
+    inverse
 }
 
 fn scoped(pattern: &str, replacement: &str) -> Value {
@@ -285,8 +376,14 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
     let edit = json!({"target":{"symbol":"f"}, "op":{"type":"move", "destination":0,
         "gap":{"after":{"lines":[1,1]}}, "prefix":"α", "suffix":"\r\n"}});
     let plan = reload(batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap());
-    let inverse = reload(plan.inverse(&originals).unwrap());
+    reject_stale_input(&plan, &to);
+    execute(&plan, Mode::Commit).unwrap();
     let moved = "αdef f(): pass\r\n";
+    let inserted = format!("x{moved}");
+    assert_eq!(fs::read(&from).unwrap(), b"\n");
+    assert_eq!(fs::read_to_string(&to).unwrap(), inserted);
+
+    let inverse = reload(plan.inverse(&originals).unwrap());
     let [source, destination] = originals.each_ref().map(|file| &file.binding.resolved);
     for (path, expected, provider, grammar) in [
         (
@@ -319,21 +416,25 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
         assert_eq!(reverse.position, write.position);
         assert_eq!((write.role, reverse.role), expected);
     }
+    let cut = &inverse.source(source).splices()[0];
+    assert_eq!(cut.span, Span { start: 0, end: 0 });
+    assert_eq!(cut.replacement, "def f(): pass");
+    let pasted = &inverse.source(destination).splices()[0];
     assert_eq!(
-        inverse.source(destination).splices()[0].span,
+        pasted.span,
         Span {
             start: 1,
             end: 1 + moved.len()
         }
     );
-    fs::write(&to, "stale").unwrap();
-    assert!(execute(&plan, Mode::Commit).is_err());
-    assert_eq!(fs::read(&from).unwrap(), originals[0].bytes);
-    assert_eq!(fs::read(&to).unwrap(), b"stale");
-    fs::write(&to, "x").unwrap();
-    execute(&plan, Mode::Commit).unwrap();
-    assert_eq!(fs::read(&from).unwrap(), b"\n");
-    assert_eq!(fs::read_to_string(&to).unwrap(), format!("x{moved}"));
+    assert!(pasted.replacement.is_empty());
+    preview_restoration(
+        &inverse,
+        &[(&originals[0], "\n"), (&originals[1], &inserted)],
+    );
+    for stale in [&from, &to] {
+        reject_stale_input(&inverse, stale);
+    }
     execute(&inverse, Mode::Commit).unwrap();
     for original in originals {
         assert_eq!(fs::read(original.binding.file).unwrap(), original.bytes);
@@ -379,16 +480,20 @@ fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
     let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
     let edit = json!({"target":{"lines":[2,2]}, "op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
     let plan = reload(batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap());
-    let inverse = reload(plan.inverse(&originals).unwrap());
-    for (original, expected, role, span, text) in [
-        (&originals[0], "A\r\r\nZ", Role::Destination, 2..3, "M\n"),
-        (&originals[1], "X\r\nM\r\n", Role::Source, 3..6, ""),
-    ] {
-        let path = &original.binding.resolved;
-        let file = plan.source(path);
+    let results = [(&originals[0], "A\r\r\nZ"), (&originals[1], "X\r\nM\r\n")];
+    for (original, expected) in results {
+        let file = plan.source(&original.binding.resolved);
         assert_eq!(file.reporting(), ReportScope::Plain);
         assert_eq!(file.materialize(original).unwrap().unwrap(), expected);
-        let undo = inverse.source(path);
+        fs::write(&original.binding.file, expected).unwrap();
+    }
+    let inverse = reload(plan.inverse(&originals).unwrap());
+    for (original, role, span, text) in [
+        (&originals[0], Role::Destination, 2..3, "M\n"),
+        (&originals[1], Role::Source, 3..6, ""),
+    ] {
+        let undo = inverse.source(&original.binding.resolved);
+        assert_eq!(undo.reporting(), ReportScope::Plain);
         let [splice] = undo.splices() else {
             panic!("expected a single undo splice")
         };
@@ -396,13 +501,8 @@ fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
         assert_eq!(splice.origin(), Origin::new(0, "/files/1/edits/0"));
         assert_eq!(splice.span.start..splice.span.end, span);
         assert_eq!(splice.replacement, text);
-        let result =
-            SourceSnapshot::from_bytes(original.binding.clone(), expected.as_bytes().to_vec());
-        assert_eq!(
-            undo.materialize(&result).unwrap().unwrap().as_bytes(),
-            original.bytes
-        );
     }
+    preview_restoration(&inverse, &results);
 }
 
 #[test]
@@ -532,8 +632,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
         .reference;
     let edit = json!({"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
     let plan = reload(plan(&file, vec![edit.clone()]).unwrap());
-    let (undo, result) = round_trip(&plan, &original, "f()()");
-    check_double_inversion(&plan, &undo, result);
+    let undo = saved_round_trip(&plan, &original, "f()()");
     let source = plan.source(&original.binding.resolved);
     assert!(matches!(source.reporting(), ReportScope::Structural { .. }));
     assert_eq!(contributions(&plan), [(1..3, 0), (5..5, 0)]);
@@ -549,35 +648,106 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
     }
 }
 
+fn preview_reversed_edits(
+    plan: &FixedPlan,
+    original: &SourceSnapshot,
+    result: &str,
+    edits: &[(std::ops::Range<usize>, &str, usize)],
+) {
+    let inverse = saved_round_trip(plan, original, result);
+    let source = inverse.source(&original.binding.resolved);
+    assert_eq!(source.splices().len(), edits.len());
+    for (splice, (span, text, input)) in source.splices().iter().zip(edits) {
+        assert_eq!(splice.span.start..splice.span.end, *span);
+        assert_eq!(splice.replacement, *text);
+        assert_eq!(splice.origin(), Origin::new(*input, "/files/0/edits/0"));
+        assert_eq!(splice.role, Role::Edit);
+    }
+
+    fs::write(&original.binding.file, result).unwrap();
+    let receipt = preview_restoration(&inverse, &[(original, result)]);
+    let locations = receipt["locations"]["entries"].as_array().unwrap();
+    assert_eq!(locations.len(), edits.len());
+    for (location, (span, _, input)) in locations.iter().zip(edits) {
+        assert_eq!(location["origin"]["input"], *input);
+        assert_eq!(
+            location["span"],
+            json!({"start":span.start, "end":span.end})
+        );
+    }
+}
+
 #[test]
 fn interleaved_matches_restore_in_byte_order_not_request_order() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.go");
-    fs::write(&file, "package p\n\nfunc f() string { return \"abcde\" }\n").unwrap();
+    let example = |s: &str| format!("package p\n\nfunc f() string {{ return \"{s}\" }}\n");
+    fs::write(&file, example("abcde")).unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let expected = "package p\n\nfunc f() string { return \"ae\" }\n";
     let whole = json!({"target":{"symbol":"f"},"op":{"type":"replace","text":"func f() string { return \"ae\" }"}});
-    round_trip(&plan(&file, vec![whole]).unwrap(), &original, expected);
+    round_trip(
+        &plan(&file, vec![whole]).unwrap(),
+        &original,
+        &example("ae"),
+    );
 
-    let orders = both_orders(scoped("[bd]", ""), scoped(r"\Bc\B", ""));
-    let b = expected.find("ae").unwrap() + 1;
-    for (first, edits) in orders.iter().enumerate() {
-        let plan = plan_requests(&original, edits).unwrap();
-        let (inverse, result) = round_trip(&plan, &original, expected);
-        let inverse = reload(inverse);
-        check_double_inversion(&plan, &inverse, result);
-        assert_eq!(
-            contributions(&plan),
-            [
-                (b..b + 1, first),
-                (b + 1..b + 2, 1 - first),
-                (b + 2..b + 3, first)
-            ]
-        );
-        assert_eq!(
-            contributions(&inverse),
-            [(b..b, first), (b..b, 1 - first), (b..b, first)]
-        );
+    for (before, after, outer, inner, removed) in [
+        ("abcde", "ae", "[bd]", r"\Bc\B", ["b", "c", "d"]),
+        ("bbb", "", r"\bb|b\b", r"\Bb\B", ["b", "b", "b"]),
+    ] {
+        let before = example(before);
+        let after = example(after);
+        let gap = before.find(removed[0]).unwrap();
+        let orders = both_orders(scoped(outer, ""), scoped(inner, ""));
+        for (x, edits) in orders.iter().enumerate() {
+            fs::write(&file, &before).unwrap();
+            let original = SourceSnapshot::read(&file).unwrap();
+            let plan = plan_requests(&original, edits).unwrap();
+            assert_eq!(
+                contributions(&plan),
+                [
+                    (gap..gap + 1, x),
+                    (gap + 1..gap + 2, 1 - x),
+                    (gap + 2..gap + 3, x)
+                ]
+            );
+            preview_reversed_edits(
+                &plan,
+                &original,
+                &after,
+                &[
+                    (gap..gap, removed[0], x),
+                    (gap..gap, removed[1], 1 - x),
+                    (gap..gap, removed[2], x),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn inverse_gap_can_touch_a_rewrite_even_when_the_rewrite_keeps_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let before = "def f(): return \"abc\"\n";
+    let gap = before.find('b').unwrap();
+    for replacement in ["XY", "c"] {
+        let after = format!("def f(): return \"a{replacement}\"\n");
+        let orders = both_orders(scoped("b", ""), scoped("c", replacement));
+        for (cut, edits) in orders.iter().enumerate() {
+            fs::write(&file, before).unwrap();
+            let original = SourceSnapshot::read(&file).unwrap();
+            let plan = plan_requests(&original, edits).unwrap();
+            preview_reversed_edits(
+                &plan,
+                &original,
+                &after,
+                &[
+                    (gap..gap, "b", cut),
+                    (gap..gap + replacement.len(), "c", 1 - cut),
+                ],
+            );
+        }
     }
 }
 
@@ -655,8 +825,7 @@ fn empty_line_replacement_stays_between_adjacent_matches_in_both_directions() {
         let orders = both_orders(scoped(r"\r\n", "\n"), replace(2, text));
         for (regex, edits) in orders.iter().enumerate() {
             let plan = plan_requests(&original, edits).unwrap();
-            let (inverse, result) = round_trip(&plan, &original, expected);
-            check_double_inversion(&plan, &inverse, result);
+            let inverse = saved_round_trip(&plan, &original, expected);
             assert_eq!(
                 contributions(&plan),
                 [(8..10, regex), (10..10, 1 - regex), (10..12, regex)]
@@ -819,16 +988,12 @@ fn retained_and_consumed_crlf_have_different_byte_claims() {
 }
 
 #[test]
-fn structural_noops_retain_the_provider_and_undo_does_not_reparse() {
+fn structural_noops_retain_the_provider() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
     let source = "class A:\n    def f(self): pass\n";
     fs::write(&file, source).unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let structural = ReportScope::Structural {
-        provider: "tree-sitter-python".to_owned(),
-        grammar: GrammarPolicy::Bundled,
-    };
     let plain = plan(&file, vec![replace(2, "    def f(self): pass")]).unwrap();
     let noop = plan(&file, vec![scoped("pass", "pass")]).unwrap();
     round_trip(&plain, &original, source);
@@ -837,14 +1002,45 @@ fn structural_noops_retain_the_provider_and_undo_does_not_reparse() {
         plain.sources().next().unwrap().reporting(),
         ReportScope::Plain
     );
-    assert_eq!(noop.sources().next().unwrap().reporting(), structural);
+    assert_eq!(
+        noop.sources().next().unwrap().reporting(),
+        python_reporting()
+    );
+}
+
+#[test]
+fn saved_plans_can_repair_and_restore_invalid_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
     let deletion = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
-    let broken = plan(&file, vec![deletion]).unwrap();
-    let (undo, _) = round_trip(&broken, &original, "class A:\n    \n");
-    execute(&broken, Mode::Commit).unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), "class A:\n    \n");
-    execute(&undo, Mode::Commit).unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    for (valid, edit, invalid) in [
+        (
+            "class A:\n    def f(self): pass\n",
+            deletion,
+            "class A:\n    \n",
+        ),
+        (
+            "def f(): return 1\n",
+            scoped(r"\)", ""),
+            "def f(: return 1\n",
+        ),
+    ] {
+        fs::write(&file, valid).unwrap();
+        let original = SourceSnapshot::read(&file).unwrap();
+        let damage = plan(&file, vec![edit]).unwrap();
+        let repair = reload(round_trip(&damage, &original, invalid));
+        execute(&damage, Mode::Commit).unwrap();
+        let broken = SourceSnapshot::read(&file).unwrap();
+        assert_eq!(broken.bytes, invalid.as_bytes());
+
+        let undo = reload(repair.inverse(std::slice::from_ref(&broken)).unwrap());
+        let path = &original.binding.resolved;
+        assert_eq!(undo.source(path).reporting(), python_reporting());
+        assert_eq!(undo.source(path).splices(), damage.source(path).splices());
+        execute(&repair, Mode::Commit).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+        preview_restoration(&undo, &[(&broken, valid)]);
+    }
 }
 
 #[test]
@@ -886,7 +1082,7 @@ fn adjacent_deletes_keep_distinct_inverse_insertions_at_one_gap() {
         fs::write(&file, source).unwrap();
         let original = SourceSnapshot::read(&file).unwrap();
         let plan = plan(&file, vec![delete(3), delete(2)]).unwrap();
-        let (inverse, _) = round_trip(&plan, &original, expected);
+        let inverse = round_trip(&plan, &original, expected);
         let splices = inverse.sources().next().unwrap().splices();
         assert_eq!(splices.len(), 2);
         for (i, splice) in splices.iter().enumerate() {

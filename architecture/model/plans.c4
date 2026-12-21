@@ -40,9 +40,9 @@ model {
     inverse = operation "Derive inverse" {
       summary "Fixed plan + verified originals → fixed plan on the result"
       description """
-        - `inverse(plan: FixedPlan, originals: Map<ResolvedPath, SourceSnapshot>) → FixedPlan`
+        During [[execution.preflight]], pair each forward splice with its output span and the original bytes it replaced. Use the proposed bytes at that path for the inverse base token and the original bytes for the result digest. Even when the file is unchanged, keep the reporting scope and compute each inverse location in the output. A check keeps its verified condition without retaining its bytes.
 
-        Use the exact inputs checked for this plan. Guard the inverse with the resulting bytes at the same bound paths. Keep no-op text effects distinct from checks, with no scheduled write. Inverting again recovers the forward effect.
+        Assemble one [[plans.fixed]] only after every source passes. Preserve the input table and all operand bindings. Inverting again on the complete result recovers each forward splice, including its origin and role.
 
         The result has no locks or permission to write. Save only on request. A failed commit uses [[execution.undo]] instead.
       """

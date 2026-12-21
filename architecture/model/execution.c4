@@ -1,6 +1,6 @@
 model {
   execution = boundary "05 · Preflight and commit" {
-    summary "Only the transaction can write. Decoding a plan or previewing it grants no later write."
+    summary "Only the transaction can replace targets. Decoding a plan or previewing it grants no later write."
     description """
       Open [[view:execution-models]] to see which evidence expires. See [[view:guarded-apply]] and [[view:failed-commit]] for the two paths after preflight.
     """
@@ -11,6 +11,8 @@ model {
         Both paths enter with a [[plans.fixed]]. Recheck every spelling and check for duplicates on the opened files before locking each one. Use device and inode on Unix. On Windows, use the volume and 128-bit file ID. If Windows returns a reserved ID, fall back to canonical paths for duplicate detection. Do not persist these identities in the plan.
 
         Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch before writing. Observations use these buffers but do not decide admission.
+
+        For a commit requesting inverse output, use [[plans.inverse]] to collect text edits during rendering and carry over each verified check. Discard all contributions if any source fails. Preflight never publishes a plan.
       """
     }
 
@@ -20,8 +22,9 @@ model {
         - `plan: &FixedPlan`
         - `sources: NonEmptyMap<ResolvedPath, CheckedSource>`
         - `effects: EffectFacts`
+        - `inverse: NotRequested | Save(output, FixedPlan)`
 
-        Exists only under the current locks. Preview projects its evidence and releases it. For requested inverse output, pass the plan and these original snapshots to [[plans.inverse]] before commit. Commit consumes the batch once. Only changed text needs a replacement.
+        Exists only under the current locks. Preview projects its evidence and releases it. Commit consumes the batch once. A requested inverse covers every checked source, even if none needs a replacement.
       """
     }
 
@@ -29,12 +32,11 @@ model {
       summary "held lock · original state · checked action"
       description """
         - `lock: Shared(FileLock) | Exclusive(FileLock)`
-        - `original: SourceSnapshot`
         - `binding: &PlannedSource`
         - `originalIdentity: LiveIdentity`
-        - `action: CheckOnly | Text(proposedBytes, originalPermissions)`
+        - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions)`
 
-        Preview and check-only sources need only shared read access. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still request observations.
+        Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still request observations.
 
         Borrow all operand spellings from the admitted plan. Recheck resolution and expected state before each write. Report the failing spelling and use path-bound source tokens for version mismatches.
       """
@@ -43,6 +45,8 @@ model {
     writer = operation "Commit or recover" {
       summary "Replace changed files. Stop on failure and undo visible writes where safe."
       description """
+        If the batch requests a save, publish the complete inverse through [[plans.codec]] before any replacement, even for a no-op. A save error stops the edit. Keep the publication result separate from the target outcome through recovery.
+
         Record each staged replacement as soon as it becomes visible, before directory sync. If no installed guard can be established, mark the path unresolved instead of attempting a blind reversal. Respect observed competing writes. Advisory locks do not provide a global filesystem snapshot.
       """
     }
@@ -66,7 +70,7 @@ model {
         - `RolledBack(cause, restored)`
         - `RollbackFailed(cause, restored, unresolved)`
 
-        These outcomes describe target mutation. The CLI retains any publication receipt separately and passes both to [[reports.render]]. Reject before the first target effect. After failure verify the original bytes at each affected path; mark uncertain or contested paths unresolved. A lost receipt is not a fifth outcome.
+        These outcomes describe target mutation. Pass publication evidence separately to [[reports.render]]. A failure before the first target effect is a rejection even if the inverse was published. After failure verify the original bytes at each affected path; mark uncertain or contested paths unresolved. A lost receipt is not a fifth outcome.
       """
     }
 
