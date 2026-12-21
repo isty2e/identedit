@@ -1,16 +1,13 @@
-use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 
 use tempfile::tempdir;
 
-use crate::changeset::{EditOperation, OpKind, TransformTarget};
+use super::super::io::acquire_apply_lock;
+use super::{
+    apply_changeset, create_python_target, named_handle, node_change, prepare, scale_process,
+};
+use crate::changeset::OpKind;
 use crate::error::IdenteditError;
-use crate::hash::hash_text;
-use crate::transform::build::{build_changeset, build_delete_changeset, build_replace_changeset};
-use crate::transform::parse::parse_handles_for_file;
-
-use super::super::{acquire_apply_lock, apply_changeset, apply_changeset_with_hook};
 
 #[test]
 fn apply_lock_rejects_second_concurrent_holder_on_same_file() {
@@ -89,17 +86,7 @@ fn apply_on_hardlinked_target_splits_alias_after_atomic_rename() {
     .expect("fixture write should succeed");
     std::fs::hard_link(&canonical, &alias).expect("hard link should be created");
 
-    let handles = parse_handles_for_file(&canonical).expect("handles should parse");
-    let process_handle = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .expect("process_data handle should exist");
-    let changeset = build_replace_changeset(
-        &canonical,
-        &process_handle.identity,
-        "def process_data(value):\n    return value * 10".to_string(),
-    )
-    .expect("changeset should be created");
+    let changeset = scale_process(&canonical, 10);
 
     apply_changeset(&changeset).expect("apply should succeed on canonical path");
 
@@ -175,168 +162,33 @@ fn apply_lock_rejects_symlinked_ancestor_alias_for_same_file() {
 }
 
 #[test]
-fn concurrent_apply_with_delete_and_insert_has_single_winner_and_resource_busy_loser() {
-    let directory = tempdir().expect("tempdir should be created");
-    let file_path = directory.path().join("target.py");
-    std::fs::write(
-        &file_path,
-        "def process_data(value):\n    return value + 1\n\n\ndef helper():\n    return \"helper\"\n",
-    )
-    .expect("fixture write should succeed");
-
-    let handles = parse_handles_for_file(&file_path).expect("handles should parse");
-    let process_handle = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .expect("process_data handle should exist");
-
-    let delete_changeset = build_delete_changeset(&file_path, &process_handle.identity)
-        .expect("delete changeset should be built");
-    let insert_changeset = build_changeset(
-        &file_path,
-        vec![
-            EditOperation::try_new(
-                TransformTarget::node(
-                    process_handle.identity.clone(),
-                    process_handle.kind.clone(),
-                    Some(process_handle.span),
-                    hash_text(&process_handle.text),
-                ),
-                OpKind::InsertBefore {
-                    new_text: "# inserted-by-loser\n".to_string(),
-                },
-            )
-            .expect("insert operation should be valid"),
-        ],
-    )
-    .expect("insert changeset should be built");
-
-    let (hook_entered_tx, hook_entered_rx) = mpsc::channel::<()>();
-    let (release_hook_tx, release_hook_rx) = mpsc::channel::<()>();
-    let delete_worker = thread::spawn(move || {
-        apply_changeset_with_hook(&delete_changeset, || {
-            hook_entered_tx
-                .send(())
-                .expect("hook entry signal should be sent");
-            release_hook_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("hook release signal should be received");
-            Ok(())
-        })
-    });
-
-    hook_entered_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("delete worker should enter hook while lock is held");
-
-    let loser_error =
-        apply_changeset(&insert_changeset).expect_err("concurrent apply should lose lock race");
-    match loser_error {
-        IdenteditError::ResourceBusy { path } => {
-            assert_eq!(path, file_path.display().to_string());
-        }
-        other => panic!("unexpected concurrent apply loser error: {other}"),
-    }
-
-    release_hook_tx
-        .send(())
-        .expect("release signal should be sent");
-    let winner_result = delete_worker
-        .join()
-        .expect("delete worker should not panic");
-    winner_result.expect("delete worker should complete successfully");
-
-    let updated = std::fs::read_to_string(&file_path).expect("file should be readable");
-    assert!(
-        !updated.contains("def process_data"),
-        "winner delete apply should remove process_data function"
+fn concurrent_insert_is_busy_then_loses_its_target_after_delete_commits() {
+    let directory = tempdir().unwrap();
+    let file = create_python_target(directory.path());
+    let handle = named_handle(&file, "process_data");
+    let delete = node_change(&file, &handle, OpKind::Delete);
+    let insert = node_change(
+        &file,
+        &handle,
+        OpKind::InsertBefore {
+            new_text: "# inserted-by-loser\n".to_string(),
+        },
     );
+
+    let winner = prepare(&[delete]).unwrap();
+    let loser = thread::scope(|scope| scope.spawn(|| apply_changeset(&insert)).join().unwrap());
     assert!(
-        !updated.contains("# inserted-by-loser"),
-        "loser insert apply must not modify file"
+        matches!(loser, Err(IdenteditError::ResourceBusy { path }) if path == file.display().to_string())
     );
-}
+    winner.commit(|| Ok(())).unwrap();
 
-#[test]
-fn concurrent_apply_loser_retry_returns_target_missing_after_winner_commits() {
-    let directory = tempdir().expect("tempdir should be created");
-    let file_path = directory.path().join("target.py");
-    std::fs::write(
-        &file_path,
-        "def process_data(value):\n    return value + 1\n\n\ndef helper():\n    return \"helper\"\n",
-    )
-    .expect("fixture write should succeed");
-
-    let handles = parse_handles_for_file(&file_path).expect("handles should parse");
-    let process_handle = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .expect("process_data handle should exist");
-    let expected_identity = process_handle.identity.clone();
-
-    let delete_changeset = build_delete_changeset(&file_path, &process_handle.identity)
-        .expect("delete changeset should be built");
-    let insert_changeset = build_changeset(
-        &file_path,
-        vec![
-            EditOperation::try_new(
-                TransformTarget::node(
-                    process_handle.identity.clone(),
-                    process_handle.kind.clone(),
-                    Some(process_handle.span),
-                    hash_text(&process_handle.text),
-                ),
-                OpKind::InsertBefore {
-                    new_text: "# inserted-by-loser\n".to_string(),
-                },
-            )
-            .expect("insert operation should be valid"),
-        ],
-    )
-    .expect("insert changeset should be built");
-
-    let (hook_entered_tx, hook_entered_rx) = mpsc::channel::<()>();
-    let (release_hook_tx, release_hook_rx) = mpsc::channel::<()>();
-    let delete_worker = thread::spawn(move || {
-        apply_changeset_with_hook(&delete_changeset, || {
-            hook_entered_tx
-                .send(())
-                .expect("hook entry signal should be sent");
-            release_hook_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("hook release signal should be received");
-            Ok(())
-        })
-    });
-
-    hook_entered_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("delete worker should enter hook while lock is held");
-
-    let first_error = apply_changeset(&insert_changeset)
-        .expect_err("first loser attempt should fail with resource busy");
-    match first_error {
-        IdenteditError::ResourceBusy { path } => {
-            assert_eq!(path, file_path.display().to_string());
-        }
-        other => panic!("unexpected first loser error: {other}"),
-    }
-
-    release_hook_tx
-        .send(())
-        .expect("release signal should be sent");
-    delete_worker
-        .join()
-        .expect("delete worker should not panic")
-        .expect("delete worker should complete successfully");
-
-    let retry_error =
-        apply_changeset(&insert_changeset).expect_err("retry should fail after anchor deletion");
-    match retry_error {
-        IdenteditError::TargetMissing { identity, file } => {
-            assert_eq!(identity, expected_identity);
-            assert_eq!(file, file_path.display().to_string());
-        }
-        other => panic!("retry should fail with semantic stale-target error, got: {other}"),
-    }
+    let updated = std::fs::read_to_string(&file).unwrap();
+    assert!(!updated.contains("def process_data"));
+    assert!(!updated.contains("# inserted-by-loser"));
+    assert!(matches!(
+        apply_changeset(&insert),
+        Err(IdenteditError::TargetMissing { identity, file: path })
+            if identity == handle.identity && path == file.display().to_string()
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), updated);
 }

@@ -18,32 +18,13 @@ pub(crate) use receipt::EditLocations;
 pub(crate) use structure_report::StructureChanges;
 
 use move_ops::{
-    commit_move_plans, preflight_move_plans, rollback_committed_moves,
-    validate_move_operation_constraints,
+    MovePreflightPlan, commit_move_plans, preflight_move_plans, rename_file_no_replace,
+    rollback_committed_moves, validate_move_operation_constraints,
 };
 use preflight::{
-    CommittedEditBatch, commit_preflight_batch, preflight_changesets_in_order,
-    preflight_resolved_text_update, prepare_commit_batch, rollback_committed_files,
-    validate_unique_changeset_files,
+    PreflightFilePlan, commit_preflight_batch, preflight_changesets_in_order,
+    preflight_resolved_text_update, rollback_committed_files,
 };
-
-#[cfg(test)]
-use io::{
-    ApplyGuardState, AtomicWritePhase, acquire_apply_lock, capture_apply_guard_state,
-    capture_path_fingerprint, verify_apply_guard_state, write_text_atomically_with_hook,
-    write_text_atomically_with_hook_and_rename,
-};
-#[cfg(test)]
-use move_ops::{
-    commit_move_plan_with_before_rename_hook, commit_move_plan_with_rename,
-    commit_move_plans_with_after_rename_hook,
-};
-#[cfg(test)]
-use preflight::{
-    CommittedFileRollback, FileRollbackSnapshot, commit_preflight_batch_with_write_hook,
-};
-#[cfg(test)]
-use replacements::{ResolvedReplacement, apply_replacements_to_text, ensure_non_overlapping};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApplyResponse {
@@ -151,29 +132,7 @@ pub(crate) struct ApplyFailureInjection {
     pub(crate) after_writes: usize,
 }
 
-fn summarize_apply_results(applied: &[ApplyFileResult]) -> ApplySummary {
-    let files_modified = applied
-        .iter()
-        .filter(|result| result.operations_applied > 0)
-        .count();
-    let operations_applied = applied.iter().map(|result| result.operations_applied).sum();
-    let operations_failed = applied
-        .iter()
-        .map(|result| {
-            result
-                .operations_total
-                .saturating_sub(result.operations_applied)
-        })
-        .sum();
-
-    ApplySummary {
-        files_modified,
-        operations_applied,
-        operations_failed,
-    }
-}
-
-fn summarize_dry_run(applied: &[ApplyFileResult]) -> ApplyDryRunSummary {
+fn summarize_dry_run(applied: &[ApplyFileResult], summary: &ApplySummary) -> ApplyDryRunSummary {
     let files = applied
         .iter()
         .map(|result| ApplyDryRunFileSummary {
@@ -185,27 +144,13 @@ fn summarize_dry_run(applied: &[ApplyFileResult]) -> ApplyDryRunSummary {
     ApplyDryRunSummary {
         status: ApplyDryRunStatus::Ready,
         files_checked: applied.len(),
-        would_modify_files: applied
-            .iter()
-            .filter(|result| result.operations_total > 0)
-            .count(),
-        would_apply_operations: applied.iter().map(|result| result.operations_total).sum(),
+        would_modify_files: summary.files_modified,
+        would_apply_operations: summary.operations_applied,
         preconditions: ApplyDryRunPreconditions::Passed,
         ambiguous_targets: 0,
         stale_targets: 0,
         files,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn apply_changeset(changeset: &FileChange) -> Result<ApplyResponse, IdenteditError> {
-    apply_changeset_with_hooks(changeset, || Ok(()), || Ok(()))
-}
-
-pub fn apply_multi_file_changeset(
-    changeset: &MultiFileChangeset,
-) -> Result<ApplyResponse, IdenteditError> {
-    apply_multi_file_changeset_with_injection(changeset, None)
 }
 
 pub(crate) fn apply_resolved_text_update(
@@ -221,8 +166,7 @@ pub(crate) fn apply_resolved_text_update(
         return Ok(());
     }
 
-    let batch = prepare_commit_batch(vec![plan]);
-    commit_preflight_batch(batch, || Ok(()), || Ok(())).map(|_| ())
+    commit_preflight_batch(&[plan], || Ok(()), |_| Ok(())).map(|_| ())
 }
 
 pub fn dry_run_multi_file_changeset(
@@ -241,257 +185,153 @@ pub(crate) fn preview_multi_file_changeset_with_context(
     changeset: &MultiFileChangeset,
     context: &ExecutionContext,
 ) -> Result<DryRunPreview, IdenteditError> {
-    if changeset.files.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "changeset.files must contain at least one file".to_string(),
-        });
-    }
-
-    let move_execution_order = validate_move_operation_constraints(&changeset.files)?;
-    validate_unique_changeset_files(&changeset.files)?;
-    let edit_changesets = changeset
-        .files
-        .iter()
-        .filter(|changeset| !changeset.has_file_move())
-        .cloned()
-        .collect::<Vec<_>>();
-
-    let preflight_plans = preflight_changesets_in_order(&edit_changesets, context)?;
-    let move_plans = preflight_move_plans(&move_execution_order)?;
-
-    let locations = EditLocations::from_plans(&preflight_plans, &move_plans);
-    let structure_changes = StructureChanges::from_plans(&preflight_plans, &move_plans);
-
-    let mut applied = Vec::with_capacity(preflight_plans.len() + move_plans.len());
-    let mut files = Vec::with_capacity(preflight_plans.len());
-    for plan in preflight_plans {
-        applied.push(ApplyFileResult {
-            file: plan.file().display().to_string(),
-            operations_applied: plan.operations_total(),
-            operations_total: plan.operations_total(),
-            status: ApplyFileStatus::Applied,
-        });
-        if let Some(preview) = plan.into_text_preview() {
-            files.push(preview);
-        }
-    }
-    for plan in move_plans {
-        applied.push(ApplyFileResult {
-            file: plan.source.display().to_string(),
-            operations_applied: plan.operations_total,
-            operations_total: plan.operations_total,
-            status: ApplyFileStatus::Applied,
-        });
-    }
-
-    let summary = summarize_apply_results(&applied);
-    let transaction = ApplyTransaction {
-        mode: TransactionMode::AllOrNothing,
-        status: TransactionStatus::DryRun,
-    };
-    let dry_run = summarize_dry_run(&applied);
-
+    let batch = CheckedBatch::prepare(&changeset.files, context)?;
     Ok(DryRunPreview {
-        response: ApplyResponse {
-            applied,
-            summary,
-            transaction,
-            dry_run: Some(dry_run),
-            committed_changes: None,
-            locations,
-            structure_changes,
-        },
-        files,
+        response: batch.response(TransactionStatus::DryRun),
+        files: batch.into_text_previews(),
     })
 }
 
-pub(crate) fn apply_multi_file_changeset_with_injection(
+pub(crate) fn apply_multi_file_changeset(
     changeset: &MultiFileChangeset,
     failure_injection: Option<ApplyFailureInjection>,
 ) -> Result<ApplyResponse, IdenteditError> {
-    if changeset.files.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "changeset.files must contain at least one file".to_string(),
-        });
-    }
-
+    let batch = CheckedBatch::prepare(&changeset.files, &ExecutionContext::new())?;
     let mut committed_writes = 0usize;
-    apply_changesets_with_hooks(
-        &changeset.files,
-        || Ok(()),
-        || {
-            if let Some(injection) = failure_injection {
-                if committed_writes == injection.after_writes {
-                    return Err(IdenteditError::InvalidRequest {
-                        message: format!(
-                            "Injected apply failure for rollback rehearsal after {} committed writes (blocked write #{})",
-                            injection.after_writes,
-                            injection.after_writes + 1
-                        ),
-                    });
-                }
-                committed_writes += 1;
+    batch.commit(|| {
+        if let Some(injection) = failure_injection {
+            if committed_writes == injection.after_writes {
+                return Err(IdenteditError::InvalidRequest {
+                    message: format!(
+                        "Injected apply failure for rollback rehearsal after {} committed writes (blocked write #{})",
+                        injection.after_writes,
+                        injection.after_writes + 1
+                    ),
+                });
             }
-            Ok(())
-        },
-    )
-}
-
-#[cfg(test)]
-fn apply_changeset_with_hook<F>(
-    changeset: &FileChange,
-    mut before_write_hook: F,
-) -> Result<ApplyResponse, IdenteditError>
-where
-    F: FnMut() -> Result<(), IdenteditError>,
-{
-    apply_changeset_with_hooks(changeset, &mut before_write_hook, || Ok(()))
-}
-
-#[cfg(test)]
-fn apply_changeset_with_hooks<Before, After>(
-    changeset: &FileChange,
-    before_write_hook: Before,
-    after_verify_hook: After,
-) -> Result<ApplyResponse, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
-{
-    apply_changesets_with_hooks(
-        std::slice::from_ref(changeset),
-        before_write_hook,
-        after_verify_hook,
-    )
-}
-
-fn apply_changesets_with_hooks<Before, After>(
-    changesets: &[FileChange],
-    before_write_hook: Before,
-    after_verify_hook: After,
-) -> Result<ApplyResponse, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
-{
-    apply_changesets_with_context(
-        changesets,
-        &ExecutionContext::new(),
-        before_write_hook,
-        after_verify_hook,
-    )
+            committed_writes += 1;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn apply_multi_file_changeset_with_context(
     changeset: &MultiFileChangeset,
     context: &ExecutionContext,
 ) -> Result<ApplyResponse, IdenteditError> {
-    if changeset.files.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "changeset.files must contain at least one file".to_string(),
-        });
-    }
-    apply_changesets_with_context(&changeset.files, context, || Ok(()), || Ok(()))
+    CheckedBatch::prepare(&changeset.files, context)?.commit(|| Ok(()))
 }
 
-fn apply_changesets_with_context<Before, After>(
-    changesets: &[FileChange],
-    context: &ExecutionContext,
-    mut before_write_hook: Before,
-    mut after_verify_hook: After,
-) -> Result<ApplyResponse, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
-{
-    let move_execution_order = validate_move_operation_constraints(changesets)?;
-    validate_unique_changeset_files(changesets)?;
-    let edit_changesets = changesets
-        .iter()
-        .filter(|changeset| !changeset.has_file_move())
-        .cloned()
-        .collect::<Vec<_>>();
+#[derive(Debug)]
+struct CheckedBatch {
+    edits: Vec<PreflightFilePlan>,
+    moves: Vec<MovePreflightPlan>,
+}
 
-    let preflight_plans = preflight_changesets_in_order(&edit_changesets, context)?;
-    let move_plans = preflight_move_plans(&move_execution_order)?;
-    let locations = EditLocations::from_plans(&preflight_plans, &move_plans);
-    let structure_changes = StructureChanges::from_plans(&preflight_plans, &move_plans);
-    let commit_batch = prepare_commit_batch(preflight_plans);
-
-    let committed_edits = if commit_batch.preflight_plans.is_empty() {
-        if !move_plans.is_empty() {
-            before_write_hook()?;
+impl CheckedBatch {
+    fn prepare(
+        changesets: &[FileChange],
+        context: &ExecutionContext,
+    ) -> Result<Self, IdenteditError> {
+        if changesets.is_empty() {
+            return Err(IdenteditError::InvalidRequest {
+                message: "changeset.files must contain at least one file".to_string(),
+            });
         }
-        CommittedEditBatch {
-            applied: Vec::new(),
-            rollback_snapshots: Vec::new(),
-            committed_files: Vec::new(),
-            guard_plans: Vec::new(),
-            files: Vec::new(),
-        }
-    } else {
-        commit_preflight_batch(commit_batch, &mut before_write_hook, &mut after_verify_hook)?
-    };
-    let CommittedEditBatch {
-        mut applied,
-        rollback_snapshots: edit_rollback_snapshots,
-        committed_files: committed_edit_files,
-        files,
-        // Retain guard-only locks through moves without making them rollback targets.
-        guard_plans: _guard_plans,
-    } = committed_edits;
-
-    if !move_plans.is_empty() {
-        match commit_move_plans(&move_plans, &mut after_verify_hook) {
-            Ok(mut move_applied) => applied.append(&mut move_applied),
-            Err((commit_error, committed_move_indices)) => {
-                let move_rollback_error =
-                    rollback_committed_moves(&move_plans, &committed_move_indices).err();
-                let edit_rollback_error =
-                    rollback_committed_files(&edit_rollback_snapshots, &committed_edit_files).err();
-
-                if move_rollback_error.is_none() && edit_rollback_error.is_none() {
-                    return Err(commit_error);
-                }
-
-                let mut rollback_details = vec![format!("Commit failed ({commit_error})")];
-                if let Some(move_error) = move_rollback_error {
-                    rollback_details.push(format!("move rollback failed ({move_error})"));
-                }
-                if let Some(edit_error) = edit_rollback_error {
-                    rollback_details.push(format!("content rollback failed ({edit_error})"));
-                }
-                return Err(IdenteditError::RollbackFailed {
-                    message: rollback_details.join("; "),
-                });
-            }
-        }
+        let move_order = validate_move_operation_constraints(changesets)?;
+        let edits = preflight_changesets_in_order(changesets, context)?;
+        let moves = preflight_move_plans(move_order)?;
+        Ok(Self { edits, moves })
     }
 
-    let summary = summarize_apply_results(&applied);
-    let transaction = ApplyTransaction {
-        mode: TransactionMode::AllOrNothing,
-        status: TransactionStatus::Committed,
-    };
+    fn commit(
+        self,
+        mut after_verify: impl FnMut() -> Result<(), IdenteditError>,
+    ) -> Result<ApplyResponse, IdenteditError> {
+        let installed = commit_preflight_batch(&self.edits, &mut after_verify, |_| Ok(()))?;
+        if let Err((commit_error, moved)) = commit_move_plans(
+            &self.moves,
+            after_verify,
+            rename_file_no_replace,
+            io::sync_parent_directory,
+        ) {
+            let move_rollback_error = rollback_committed_moves(moved).err();
+            let edit_rollback_error = rollback_committed_files(&installed).err();
+            if move_rollback_error.is_none() && edit_rollback_error.is_none() {
+                return Err(commit_error);
+            }
 
-    Ok(ApplyResponse {
-        applied,
-        summary,
-        transaction,
-        dry_run: None,
-        locations,
-        structure_changes,
-        committed_changes: Some(CommittedChanges {
-            files,
-            file_moves: move_plans
+            let mut rollback_details = vec![format!("Commit failed ({commit_error})")];
+            if let Some(move_error) = move_rollback_error {
+                rollback_details.push(format!("move rollback failed ({move_error})"));
+            }
+            if let Some(edit_error) = edit_rollback_error {
+                rollback_details.push(format!("content rollback failed ({edit_error})"));
+            }
+            return Err(IdenteditError::RollbackFailed {
+                message: rollback_details.join("; "),
+            });
+        }
+
+        let mut response = self.response(TransactionStatus::Committed);
+        response.committed_changes = Some(CommittedChanges {
+            file_moves: self
+                .moves
                 .iter()
                 .map(|plan| FileMoveChange {
                     source: plan.source.display().to_string(),
                     destination: plan.destination.display().to_string(),
                 })
                 .collect(),
-        }),
-    })
+            files: self.into_text_previews(),
+        });
+        Ok(response)
+    }
+
+    fn response(&self, status: TransactionStatus) -> ApplyResponse {
+        let edits = self
+            .edits
+            .iter()
+            .map(|plan| (plan.file(), plan.operations_total()));
+        let moves = self.moves.iter().map(|plan| (plan.source.as_path(), 1));
+        let applied: Vec<_> = edits
+            .chain(moves)
+            .map(|(file, count)| ApplyFileResult {
+                file: file.display().to_string(),
+                operations_applied: count,
+                operations_total: count,
+                status: ApplyFileStatus::Applied,
+            })
+            .collect();
+        let summary = ApplySummary {
+            files_modified: applied
+                .iter()
+                .filter(|file| file.operations_applied > 0)
+                .count(),
+            operations_applied: applied.iter().map(|file| file.operations_applied).sum(),
+            operations_failed: 0,
+        };
+        ApplyResponse {
+            dry_run: (status == TransactionStatus::DryRun)
+                .then(|| summarize_dry_run(&applied, &summary)),
+            applied,
+            summary,
+            transaction: ApplyTransaction {
+                mode: TransactionMode::AllOrNothing,
+                status,
+            },
+            locations: EditLocations::from_plans(&self.edits, &self.moves),
+            structure_changes: StructureChanges::from_plans(&self.edits, &self.moves),
+            committed_changes: None,
+        }
+    }
+
+    fn into_text_previews(self) -> Vec<TextPreview> {
+        self.edits
+            .into_iter()
+            .filter_map(PreflightFilePlan::into_text_preview)
+            .collect()
+    }
 }
 
 #[cfg(test)]

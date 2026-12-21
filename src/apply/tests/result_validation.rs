@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use tempfile::tempdir;
 
+use super::{named_handle, node_change, prepare, replace_process};
 use crate::changeset::{EditOperation, OpKind, TransformTarget};
 use crate::error::IdenteditError;
 use crate::execution_context::ExecutionContext;
 use crate::handle::SelectionHandle;
 use crate::provider::{ParsedSource, ProviderRegistry, StructureProvider, TreeSitterProvider};
-use crate::transform::build::{build_changeset, build_changeset_with_context};
+use crate::transform::build::build_changeset_with_context;
 
 use super::super::preflight_changesets_in_order;
 
@@ -122,7 +123,7 @@ fn cached_build_source_cannot_bypass_the_apply_lock() {
     let calls = Rc::new(Cell::new(0));
     let context = context(&calls, true, false);
     let changeset = prepared_target_replacement(&file, source, &context);
-    let lock = super::super::acquire_apply_lock(&file).unwrap();
+    let lock = super::super::io::acquire_apply_lock(&file).unwrap();
 
     let error = preflight_changesets_in_order(&[changeset], &context).unwrap_err();
 
@@ -201,17 +202,14 @@ fn final_validation_does_not_project_selection_handles() {
     let root = tempdir().unwrap();
     let file = super::create_python_target(root.path());
     let before = std::fs::read(&file).unwrap();
-    let handles = TreeSitterProvider::python().parse(&file, &before).unwrap();
-    let target = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .unwrap();
-    let changeset = crate::transform::build::build_replace_changeset(
+    let target = named_handle(&file, "process_data");
+    let changeset = node_change(
         &file,
-        &target.identity,
-        target.text.clone(),
-    )
-    .unwrap();
+        &target,
+        OpKind::Replace {
+            new_text: target.text.clone(),
+        },
+    );
     let calls = Rc::new(Cell::new(0));
     let handle_projections = Rc::new(Cell::new(0));
     let context =
@@ -285,12 +283,8 @@ fn optional_observation_failure_preserves_mutation_and_cannot_mask_result_reject
         let changeset =
             build_changeset_with_context(&file, vec![operation], None, &context).unwrap();
 
-        let result = super::super::apply_changesets_with_context(
-            &[changeset],
-            &context,
-            || Ok(()),
-            || Ok(()),
-        );
+        let result =
+            super::super::apply_multi_file_changeset_with_context(&changeset.into(), &context);
 
         assert_eq!(
             calls.get(),
@@ -347,7 +341,8 @@ fn node_file_is_parsed_once_before_and_once_after_all_edits_independent_of_provi
             .unwrap()
         })
         .collect();
-    let changeset = build_changeset(&file, operations).unwrap();
+    let changeset =
+        build_changeset_with_context(&file, operations, None, &ExecutionContext::new()).unwrap();
     let calls = Rc::new(Cell::new(0));
     let plans = preflight_changesets_in_order(&[changeset], &context(&calls, true, false)).unwrap();
     assert_eq!(calls.get(), 2);
@@ -372,26 +367,7 @@ fn node_file_is_parsed_once_before_and_once_after_all_edits_independent_of_provi
 fn unsupported_result_validation_does_not_perform_a_second_parse() {
     let root = tempdir().unwrap();
     let file = super::create_python_target(root.path());
-    let handles = TreeSitterProvider::python()
-        .parse(&file, &std::fs::read(&file).unwrap())
-        .unwrap();
-    let target = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .unwrap();
-    let operation = EditOperation::try_new(
-        TransformTarget::node(
-            target.identity.clone(),
-            target.kind.clone(),
-            Some(target.span),
-            target.expected_old_hash.clone(),
-        ),
-        OpKind::Replace {
-            new_text: "def invalid(".to_string(),
-        },
-    )
-    .unwrap();
-    let changeset = build_changeset(&file, vec![operation]).unwrap();
+    let changeset = replace_process(&file, "def invalid(");
     let calls = Rc::new(Cell::new(0));
     let plans = preflight_changesets_in_order(&[changeset], &context(&calls, false, true)).unwrap();
     assert_eq!(calls.get(), 1);
@@ -409,24 +385,14 @@ fn result_setup_failure_is_not_reclassified_as_syntax_or_fallback_success() {
     let root = tempdir().unwrap();
     let file = super::create_python_target(root.path());
     let before = std::fs::read(&file).unwrap();
-    let handles = TreeSitterProvider::python().parse(&file, &before).unwrap();
-    let target = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .unwrap();
-    let operation = EditOperation::try_new(
-        TransformTarget::node(
-            target.identity.clone(),
-            target.kind.clone(),
-            Some(target.span),
-            target.expected_old_hash.clone(),
-        ),
+    let target = named_handle(&file, "process_data");
+    let changeset = node_change(
+        &file,
+        &target,
         OpKind::Replace {
             new_text: target.text.clone(),
         },
-    )
-    .unwrap();
-    let changeset = build_changeset(&file, vec![operation]).unwrap();
+    );
     let calls = Rc::new(Cell::new(0));
     let error =
         preflight_changesets_in_order(&[changeset], &context(&calls, true, true)).unwrap_err();
@@ -436,7 +402,7 @@ fn result_setup_failure_is_not_reclassified_as_syntax_or_fallback_success() {
 }
 
 #[test]
-fn rejected_result_prevents_even_the_first_commit_hook_in_a_multi_file_transaction() {
+fn invalid_result_rejects_the_whole_batch_during_preflight() {
     let root = tempdir().unwrap();
     let before = "function target() { return 1; }\n";
     let mut changesets = Vec::new();
@@ -446,40 +412,18 @@ fn rejected_result_prevents_even_the_first_commit_hook_in_a_multi_file_transacti
     ] {
         let file = root.path().join(name);
         std::fs::write(&file, before).unwrap();
-        let handles = crate::transform::parse::parse_handles_for_file(&file).unwrap();
-        let target = handles
-            .iter()
-            .find(|handle| handle.name.as_deref() == Some("target"))
-            .unwrap();
-        changesets.push(
-            crate::transform::build::build_replace_changeset(
-                &file,
-                &target.identity,
-                replacement.to_string(),
-            )
-            .unwrap(),
-        );
+        let target = named_handle(&file, "target");
+        changesets.push(node_change(
+            &file,
+            &target,
+            OpKind::Replace {
+                new_text: replacement.to_string(),
+            },
+        ));
     }
 
-    let commit_hooks = Cell::new(0);
-    let error = super::super::apply_changesets_with_hooks(
-        &changesets,
-        || {
-            commit_hooks.set(commit_hooks.get() + 1);
-            Ok(())
-        },
-        || {
-            commit_hooks.set(commit_hooks.get() + 1);
-            Ok(())
-        },
-    )
-    .unwrap_err();
+    let error = prepare(&changesets).unwrap_err();
     assert!(matches!(error, IdenteditError::ResultParseFailure { .. }));
-    assert_eq!(
-        commit_hooks.get(),
-        0,
-        "validation must precede commit, not rely on rollback"
-    );
     for changeset in changesets {
         assert_eq!(std::fs::read_to_string(changeset.file).unwrap(), before);
     }

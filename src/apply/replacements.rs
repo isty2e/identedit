@@ -342,9 +342,7 @@ fn validate_preview_old_state(
     Ok(())
 }
 
-pub(super) fn ensure_non_overlapping(
-    replacements: &[ResolvedReplacement],
-) -> Result<(), IdenteditError> {
+fn ensure_non_overlapping(replacements: &[ResolvedReplacement]) -> Result<(), IdenteditError> {
     for window in replacements.windows(2) {
         let first = &window[0];
         let second = &window[1];

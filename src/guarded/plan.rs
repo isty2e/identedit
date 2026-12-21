@@ -36,7 +36,7 @@ pub(super) enum ReportScope {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Action {
     Check,
     Text {
@@ -46,19 +46,19 @@ enum Action {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct FixedPlan {
     inputs: Vec<InputId>,
     sources: BTreeMap<PathBuf, PlannedSource>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct Operand {
     binding: Binding,
     position: FilePosition,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct PlannedSource {
     first: Operand,
     aliases: Vec<Operand>,
@@ -255,10 +255,6 @@ impl PlannedSource {
         }
     }
 
-    pub(crate) fn matches_result(&self, bytes: &[u8]) -> bool {
-        matches!(&self.action, Action::Text { result, .. } if blake3::hash(bytes) == *result)
-    }
-
     pub(crate) fn version_mismatch(&self, bytes: &[u8]) -> IdenteditError {
         let actual = BaseToken::for_bytes(&self.binding().resolved, bytes);
         self.binding().version_mismatch(self.base, actual)
@@ -310,11 +306,14 @@ impl PlannedSource {
             });
         }
         snapshot.check(self.base)?;
-        let Action::Text { splices, .. } = &self.action else {
+        let Action::Text {
+            splices, result, ..
+        } = &self.action
+        else {
             return Ok(None);
         };
         let output = render(snapshot.text()?, splices, inverse)?;
-        if !self.matches_result(output.as_bytes()) {
+        if blake3::hash(output.as_bytes()) != *result {
             return Err(invalid("Rendered bytes do not match the planned result"));
         }
         Ok(Some(output))

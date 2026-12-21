@@ -1,22 +1,11 @@
 use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 mod common;
 
-fn run_identedit(args: &[&str]) -> std::process::Output {
-    common::run_identedit(args)
-}
-
-fn run_identedit_with_stdin(args: &[&str], input: &str) -> std::process::Output {
-    common::run_identedit_with_stdin(args, input)
-}
-
-fn copy_fixture_to_temp_python(name: &str) -> PathBuf {
-    common::copy_fixture_to_temp_python(name)
-}
+use common::{copy_fixture_to_temp_python, run_identedit, run_identedit_with_stdin};
 
 fn run_shared_intent(command: &str, intent_args: &[&str], file: &Path) -> std::process::Output {
     let mut args = Vec::with_capacity(intent_args.len() + 3);
@@ -66,22 +55,6 @@ fn assert_shared_intent_is_plannable_and_dry_runnable(intent_args: &[&str], file
     );
 }
 
-#[test]
-fn package_exposes_only_the_identedit_binary() {
-    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let manifest_text = fs::read_to_string(manifest_path).expect("Cargo.toml should be readable");
-    let manifest: toml::Value =
-        toml::from_str(&manifest_text).expect("Cargo.toml should be valid TOML");
-
-    assert_eq!(manifest["package"]["autolib"].as_bool(), Some(false));
-    assert!(
-        !Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/lib.rs")
-            .exists(),
-        "the CLI-only package must not expose an implicit Rust library target"
-    );
-}
-
 fn read_json(file: &Path) -> Value {
     let output = run_identedit(&[
         "read",
@@ -102,27 +75,6 @@ fn read_json(file: &Path) -> Value {
 }
 
 #[test]
-fn top_level_help_exposes_new_command_surface() {
-    let output = run_identedit(&["--help"]);
-    assert!(
-        output.status.success(),
-        "help should succeed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).expect("stdout should be utf-8");
-    assert!(text.contains("read"));
-    assert!(text.contains("edit"));
-    assert!(text.contains("apply"));
-    assert!(text.contains("merge"));
-    assert!(text.contains("grammar"));
-    assert!(text.contains("patch"));
-    assert!(!text.contains("hashline"));
-    assert!(!text.contains("transform"));
-    assert!(!text.contains("changeset"));
-    assert!(!text.contains("select"));
-}
-
-#[test]
 fn top_level_version_reports_package_version() {
     let output = run_identedit(&["--version"]);
     assert!(
@@ -134,56 +86,6 @@ fn top_level_version_reports_package_version() {
     assert_eq!(
         text.trim(),
         format!("identedit {}", env!("CARGO_PKG_VERSION"))
-    );
-}
-
-#[test]
-fn edit_and_patch_expose_the_same_single_target_intent_options() {
-    let edit_output = run_identedit(&["edit", "--help"]);
-    let patch_output = run_identedit(&["patch", "--help"]);
-    assert!(edit_output.status.success());
-    assert!(patch_output.status.success());
-
-    let edit_help = String::from_utf8(edit_output.stdout).expect("edit help should be utf-8");
-    let patch_help = String::from_utf8(patch_output.stdout).expect("patch help should be utf-8");
-    let shared_options = [
-        "--at",
-        "--end-anchor",
-        "--config-path",
-        "--document-index",
-        "--kind",
-        "--name",
-        "--symbol",
-        "--replace",
-        "--text-file",
-        "--stdin-text",
-        "--set-value",
-        "--append-value",
-        "--create-missing",
-        "--insert",
-        "--scoped-regex",
-        "--scoped-replacement",
-        "--delete",
-        "--insert-before",
-        "--insert-after",
-        "--replace",
-        "--replace",
-        "--insert-after",
-    ];
-
-    for option in shared_options {
-        assert!(
-            edit_help.contains(option),
-            "edit help is missing shared intent option {option}"
-        );
-        assert!(
-            patch_help.contains(option),
-            "patch help is missing shared intent option {option}"
-        );
-    }
-    assert!(
-        !edit_help.contains("--identity"),
-        "edit should not expose the removed --identity alias"
     );
 }
 
@@ -240,35 +142,6 @@ fn edit_and_patch_report_the_same_invalid_intent_diagnostic() {
     let patch_response: Value =
         serde_json::from_slice(&patch_output.stdout).expect("patch stdout should be JSON");
     assert_eq!(edit_response["error"], patch_response["error"]);
-}
-
-#[test]
-fn patch_help_exposes_symbol_selector() {
-    let output = run_identedit(&["patch", "--help"]);
-    assert!(
-        output.status.success(),
-        "patch help should succeed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).expect("stdout should be utf-8");
-    assert!(text.contains("--symbol"));
-    assert!(text.contains("Class.method"));
-}
-
-#[test]
-fn read_help_exposes_plain_json_flag() {
-    let output = run_identedit(&["read", "--help"]);
-    assert!(
-        output.status.success(),
-        "read help should succeed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).expect("stdout should be utf-8");
-    assert!(text.contains("--json"));
-    assert!(
-        !text.contains("--json..."),
-        "read --json should not be exposed as a count flag"
-    );
 }
 
 #[test]

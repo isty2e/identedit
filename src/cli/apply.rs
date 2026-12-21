@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::apply::{
     ApplyDryRunSummary, ApplyFailureInjection, ApplyFileResult, ApplyResponse, ApplySummary,
     ApplyTransaction, EditLocations, StructureChanges, apply_multi_file_changeset,
-    apply_multi_file_changeset_with_injection, dry_run_multi_file_changeset,
-    preview_multi_file_changeset,
+    dry_run_multi_file_changeset, preview_multi_file_changeset,
 };
 use crate::changeset::{FileChange, MultiFileChangeset, TransformTarget};
 use crate::error::IdenteditError;
@@ -117,8 +116,11 @@ pub(super) fn run_apply(args: ApplyArgs) -> Result<ApplyCommandOutput, Identedit
         return Ok(ApplyCommandOutput::Text(output));
     }
 
-    let response =
-        apply_changeset_with_optional_injection(&changeset, failure_injection, args.dry_run)?;
+    let response = if args.dry_run {
+        dry_run_multi_file_changeset(&changeset)?
+    } else {
+        apply_multi_file_changeset(&changeset, failure_injection)?
+    };
 
     Ok(ApplyCommandOutput::Json(Box::new(shape_apply_response(
         response,
@@ -165,22 +167,6 @@ fn run_apply_json_mode() -> Result<MultiFileChangeset, IdenteditError> {
     }
 
     Ok(request.changeset)
-}
-
-fn apply_changeset_with_optional_injection(
-    changeset: &MultiFileChangeset,
-    failure_injection: Option<ApplyFailureInjection>,
-    dry_run: bool,
-) -> Result<ApplyResponse, IdenteditError> {
-    if dry_run {
-        return dry_run_multi_file_changeset(changeset);
-    }
-
-    if let Some(injection) = failure_injection {
-        return apply_multi_file_changeset_with_injection(changeset, Some(injection));
-    }
-
-    apply_multi_file_changeset(changeset)
 }
 
 fn repair_line_targets_in_changeset(

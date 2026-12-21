@@ -6,6 +6,7 @@ on:
       - ".github/workflows/windows-apply-safety.yml"
       - "Cargo.lock"
       - "Cargo.toml"
+      - "src/apply.rs"
       - "src/apply/**"
   workflow_dispatch:
 
@@ -24,5 +25,10 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
-      - name: Test Windows no-replace moves
-        run: cargo test --locked --target x86_64-pc-windows-gnu --bin identedit rename_file_no_replace_
+      - name: Test locked paths, moves, replacement and recovery
+        run: >-
+          cargo test --locked --target x86_64-pc-windows-gnu --bin identedit --
+          rename_file_no_replace_ apply_detects_path_swap_with_the_same_size_and_mtime
+          apply::tests::atomic_write:: second_file_failure_on_either_side_of_rename
+          rollback_refuses_to_overwrite_external_change_after_commit
+          move_commit_failure_rolls_back_previously_committed_moves

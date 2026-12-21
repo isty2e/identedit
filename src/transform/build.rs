@@ -7,13 +7,9 @@ use crate::error::IdenteditError;
 use crate::execution_context::ExecutionContext;
 use crate::handle::SelectionHandle;
 use crate::hash::ContentHash;
-#[cfg(test)]
-use crate::hash::hash_text;
 
 use super::MatchedChange;
 use super::conflict::{reject_move_operation, validate_change_conflicts_with_indices};
-#[cfg(test)]
-use super::parse::parse_handles_for_file_with_context;
 use super::parse::parse_handles_for_source_with_context;
 use super::resolve::{HandleIndex, ResolvedOperationView, resolve_operation_view};
 
@@ -39,96 +35,6 @@ impl From<IdenteditError> for BuildChangesetError {
             operation_indices: vec![],
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn build_replace_changeset(
-    file: &Path,
-    identity: &str,
-    replacement: String,
-) -> Result<FileChange, IdenteditError> {
-    build_single_identity_changeset(
-        file,
-        identity,
-        OpKind::Replace {
-            new_text: replacement,
-        },
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn build_delete_changeset(
-    file: &Path,
-    identity: &str,
-) -> Result<FileChange, IdenteditError> {
-    build_single_identity_changeset(file, identity, OpKind::Delete)
-}
-
-#[cfg(test)]
-fn build_single_identity_changeset(
-    file: &Path,
-    identity: &str,
-    op: OpKind,
-) -> Result<FileChange, IdenteditError> {
-    let context = ExecutionContext::new();
-    let handles = parse_handles_for_file_with_context(file, &context)?;
-    let matched_handle = resolve_unique_identity_handle(file, &handles, identity)?;
-
-    let target = TransformTarget::node(
-        matched_handle.identity.clone(),
-        matched_handle.kind.clone(),
-        Some(matched_handle.span),
-        hash_text(&matched_handle.text),
-    );
-
-    let source_text = context.read_file_utf8(file)?;
-    let operation = EditOperation::try_new(target, op)?;
-    build_changeset_with_handles(
-        FileChange {
-            file: file.to_path_buf(),
-            expected_file_hash: None,
-            operations: vec![],
-        },
-        &source_text,
-        &handles,
-        vec![operation],
-    )
-    .map_err(|failure| failure.error)
-}
-
-#[cfg(test)]
-fn resolve_unique_identity_handle<'a>(
-    file: &Path,
-    handles: &'a [SelectionHandle],
-    identity: &str,
-) -> Result<&'a SelectionHandle, IdenteditError> {
-    let matching_handles: Vec<&SelectionHandle> = handles
-        .iter()
-        .filter(|handle| handle.identity == identity)
-        .collect();
-
-    match matching_handles.as_slice() {
-        [] => Err(IdenteditError::TargetMissing {
-            identity: identity.to_string(),
-            file: file.display().to_string(),
-        }),
-        [single] => Ok(*single),
-        candidates => Err(IdenteditError::AmbiguousTarget {
-            identity: identity.to_string(),
-            file: file.display().to_string(),
-            candidates: candidates.len(),
-            candidate_contexts: vec![],
-        }),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn build_changeset(
-    file: &Path,
-    instructions: Vec<EditOperation>,
-) -> Result<FileChange, IdenteditError> {
-    let context = ExecutionContext::new();
-    build_changeset_with_context(file, instructions, None, &context)
 }
 
 pub(crate) fn build_changeset_with_context(

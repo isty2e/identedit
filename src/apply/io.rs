@@ -46,43 +46,23 @@ pub(super) enum AtomicWritePhase {
 }
 
 #[derive(Debug)]
-pub(super) enum AtomicWriteFailure {
-    NotCommitted {
-        error: Box<IdenteditError>,
-    },
-    Committed {
-        error: Box<IdenteditError>,
-        rollback_guard: ApplyGuardState,
-    },
+pub(super) struct AtomicWriteFailure {
+    pub(super) error: Box<IdenteditError>,
+    pub(super) installed: Option<PathFingerprint>,
 }
 
 impl From<IdenteditError> for AtomicWriteFailure {
     fn from(error: IdenteditError) -> Self {
-        Self::NotCommitted {
+        Self {
             error: Box::new(error),
+            installed: None,
         }
-    }
-}
-
-impl AtomicWriteFailure {
-    pub(super) fn into_parts(self) -> (IdenteditError, Option<ApplyGuardState>) {
-        match self {
-            Self::NotCommitted { error } => (*error, None),
-            Self::Committed {
-                error,
-                rollback_guard,
-            } => (*error, Some(rollback_guard)),
-        }
-    }
-
-    fn into_error(self) -> IdenteditError {
-        self.into_parts().0
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ApplyGuardState {
-    pub(super) path_fingerprint: PathFingerprint,
+    path_fingerprint: PathFingerprint,
     pub(super) source_hash: ContentHash,
 }
 
@@ -92,13 +72,17 @@ pub(super) struct PathFingerprint {
     device: u64,
     #[cfg(unix)]
     inode: u64,
+    #[cfg(windows)]
+    identity: (u64, [u8; 16]),
     length: u64,
     // Rollback deliberately fails closed if a filesystem changes metadata across rename.
     modified_nanos: Option<u128>,
 }
 
 pub(super) fn acquire_apply_lock(path: &Path) -> Result<ApplyFileLock, IdenteditError> {
-    ApplyTarget::direct(path).lock(LockMode::Exclusive)
+    let target = ApplyTarget::direct(path);
+    target.fingerprint()?;
+    target.lock(LockMode::Exclusive)
 }
 
 impl<'a> ApplyTarget<'a> {
@@ -145,9 +129,25 @@ impl<'a> ApplyTarget<'a> {
         Ok(ApplyFileLock { file })
     }
 
-    fn fingerprint(self) -> Result<PathFingerprint, IdenteditError> {
-        let metadata =
-            fs::symlink_metadata(self.path).map_err(|e| IdenteditError::io(self.operand, e))?;
+    pub(super) fn fingerprint(self) -> Result<PathFingerprint, IdenteditError> {
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+            // Query the directory entry without reading through a lock or following a link.
+            OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(self.path)
+                .map_err(|e| IdenteditError::io(self.operand, e))?
+        };
+        #[cfg(windows)]
+        let metadata = file.metadata();
+        #[cfg(not(windows))]
+        let metadata = fs::symlink_metadata(self.path);
+        let metadata = metadata.map_err(|e| IdenteditError::io(self.operand, e))?;
         if metadata.file_type().is_symlink() {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
@@ -156,15 +156,25 @@ impl<'a> ApplyTarget<'a> {
                 ),
             });
         }
-        Ok(fingerprint(&metadata))
+        Ok(fingerprint(
+            &metadata,
+            #[cfg(windows)]
+            windows_identity(&file).map_err(|e| IdenteditError::io(self.operand, e))?,
+        ))
     }
+}
+
+pub(super) struct LockedOriginal {
+    pub(super) bytes: Vec<u8>,
+    pub(super) permissions: fs::Permissions,
+    pub(super) fingerprint: PathFingerprint,
 }
 
 impl ApplyFileLock {
     pub(super) fn read_original(
         &self,
         target: ApplyTarget<'_>,
-    ) -> Result<(Vec<u8>, fs::Metadata), IdenteditError> {
+    ) -> Result<LockedOriginal, IdenteditError> {
         use std::io::{Read, Seek};
 
         // A second handle cannot read an exclusively locked region on Windows.
@@ -176,20 +186,47 @@ impl ApplyFileLock {
         file.rewind()
             .and_then(|()| file.read_to_end(&mut bytes))
             .map_err(|e| IdenteditError::io(target.operand, e))?;
-        if fingerprint(&metadata) != target.fingerprint()? {
-            return Err(IdenteditError::PathChanged {
-                path: target.operand.display().to_string(),
-            });
-        }
-        Ok((bytes, metadata))
+        let fingerprint = fingerprint(
+            &metadata,
+            #[cfg(windows)]
+            windows_identity(file).map_err(|e| IdenteditError::io(target.operand, e))?,
+        );
+        fingerprint.verify(target.operand, target.fingerprint()?)?;
+        Ok(LockedOriginal {
+            bytes,
+            permissions: metadata.permissions(),
+            fingerprint,
+        })
     }
 }
 
-pub(super) fn capture_path_fingerprint(path: &Path) -> Result<PathFingerprint, IdenteditError> {
-    ApplyTarget::direct(path).fingerprint()
+#[cfg(windows)]
+fn windows_identity(file: &File) -> std::io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: the borrowed handle stays open and the buffer matches FileIdInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
 }
 
-pub(super) fn fingerprint(metadata: &fs::Metadata) -> PathFingerprint {
+fn fingerprint(
+    metadata: &fs::Metadata,
+    #[cfg(windows)] identity: (u64, [u8; 16]),
+) -> PathFingerprint {
     let modified_nanos = metadata
         .modified()
         .ok()
@@ -201,148 +238,69 @@ pub(super) fn fingerprint(metadata: &fs::Metadata) -> PathFingerprint {
         device: metadata.dev(),
         #[cfg(unix)]
         inode: metadata.ino(),
+        #[cfg(windows)]
+        identity,
         length: metadata.len(),
         modified_nanos,
     }
 }
 
-pub(super) fn capture_apply_guard_state(path: &Path) -> Result<ApplyGuardState, IdenteditError> {
-    let path_fingerprint = capture_path_fingerprint(path)?;
-    let source_bytes = fs::read(path).map_err(|error| IdenteditError::io(path, error))?;
-    Ok(ApplyGuardState {
-        path_fingerprint,
-        source_hash: hash_bytes(&source_bytes),
-    })
+impl PathFingerprint {
+    pub(super) fn verify(&self, path: &Path, current: Self) -> Result<(), IdenteditError> {
+        if current != *self {
+            return Err(IdenteditError::PathChanged {
+                path: path.display().to_string(),
+            });
+        }
+        Ok(())
+    }
 }
 
-pub(super) fn verify_apply_guard_state(
-    path: &Path,
-    expected: &ApplyGuardState,
-) -> Result<(), IdenteditError> {
-    let current_fingerprint = capture_path_fingerprint(path)?;
-    if current_fingerprint != expected.path_fingerprint {
-        return Err(IdenteditError::PathChanged {
-            path: path.display().to_string(),
-        });
+impl ApplyGuardState {
+    pub(super) fn new(bytes: &[u8], path_fingerprint: PathFingerprint) -> Self {
+        Self {
+            path_fingerprint,
+            source_hash: hash_bytes(bytes),
+        }
     }
 
-    let current_bytes = fs::read(path).map_err(|error| IdenteditError::io(path, error))?;
-    let current_hash = hash_bytes(&current_bytes);
-    if current_hash != expected.source_hash {
-        return Err(IdenteditError::FilePreconditionFailed {
-            path: path.display().to_string(),
-            expected_hash: expected.source_hash.to_string(),
-            actual_hash: current_hash.to_string(),
-        });
+    pub(super) fn verify_locked(
+        &self,
+        path: &Path,
+        lock: &ApplyFileLock,
+    ) -> Result<(), IdenteditError> {
+        let original = lock.read_original(ApplyTarget::direct(path))?;
+        self.path_fingerprint.verify(path, original.fingerprint)?;
+        let current = hash_bytes(&original.bytes);
+        if current != self.source_hash {
+            return Err(IdenteditError::FilePreconditionFailed {
+                path: path.display().to_string(),
+                expected_hash: self.source_hash.to_string(),
+                actual_hash: current.to_string(),
+            });
+        }
+        Ok(())
     }
-
-    Ok(())
 }
 
 pub(super) fn write_text_atomically(
-    path: &Path,
-    contents: &str,
-    expected_guard: Option<&ApplyGuardState>,
-) -> Result<(), IdenteditError> {
-    write_text_atomically_tracked(path, contents, expected_guard)
-        .map(|_| ())
-        .map_err(AtomicWriteFailure::into_error)
-}
-
-pub(super) fn write_text_atomically_tracked(
-    path: &Path,
-    contents: &str,
-    expected_guard: Option<&ApplyGuardState>,
-) -> Result<ApplyGuardState, AtomicWriteFailure> {
-    write_text_atomically_with_hook_and_guard(path, contents, expected_guard, |_| Ok(()))
-}
-
-#[cfg(test)]
-pub(super) fn write_text_atomically_with_hook<F>(
-    path: &Path,
-    contents: &str,
-    phase_hook: F,
-) -> Result<(), IdenteditError>
-where
-    F: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-{
-    write_text_atomically_with_hook_and_guard(path, contents, None, phase_hook)
-        .map(|_| ())
-        .map_err(AtomicWriteFailure::into_error)
-}
-
-#[cfg(test)]
-pub(super) fn write_text_atomically_with_hook_and_rename<F, R>(
-    path: &Path,
-    contents: &str,
-    phase_hook: F,
-    mut rename_file: R,
-) -> Result<(), IdenteditError>
-where
-    F: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-    R: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
-    write_text_atomically_with_hook_guard_and_rename(
-        ApplyTarget::direct(path),
-        contents,
-        None,
-        phase_hook,
-        |from, to| rename_file(from, to).map_err(|e| IdenteditError::io(to, e)),
-    )
-    .map(|_| ())
-    .map_err(AtomicWriteFailure::into_error)
-}
-
-#[cfg(test)]
-pub(super) fn write_text_atomically_tracked_with_hook<F>(
-    path: &Path,
-    contents: &str,
-    expected_guard: Option<&ApplyGuardState>,
-    phase_hook: F,
-) -> Result<ApplyGuardState, AtomicWriteFailure>
-where
-    F: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-{
-    write_text_atomically_with_hook_and_guard(path, contents, expected_guard, phase_hook)
-}
-
-fn write_text_atomically_with_hook_and_guard<F>(
-    path: &Path,
-    contents: &str,
-    expected_guard: Option<&ApplyGuardState>,
-    phase_hook: F,
-) -> Result<ApplyGuardState, AtomicWriteFailure>
-where
-    F: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-{
-    write_text_atomically_with_hook_guard_and_rename(
-        ApplyTarget::direct(path),
-        contents,
-        expected_guard,
-        phase_hook,
-        |from, to| fs::rename(from, to).map_err(|e| IdenteditError::io(to, e)),
-    )
-}
-
-pub(super) fn write_text_atomically_with_hook_guard_and_rename<F, R>(
     target: ApplyTarget<'_>,
     contents: &str,
-    expected_guard: Option<&ApplyGuardState>,
-    mut phase_hook: F,
-    mut rename_file: R,
-) -> Result<ApplyGuardState, AtomicWriteFailure>
-where
-    F: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-    R: FnMut(&Path, &Path) -> Result<(), IdenteditError>,
-{
+    restore_permissions: Option<&fs::Permissions>,
+    mut phase_hook: impl FnMut(AtomicWritePhase) -> std::io::Result<()>,
+    verify: impl FnOnce() -> Result<(), IdenteditError>,
+    rename_file: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<PathFingerprint, AtomicWriteFailure> {
     let ApplyTarget { path, operand } = target;
-    let target_permissions = fs::metadata(path)
-        .map_err(|error| IdenteditError::io(operand, error))?
-        .permissions();
+    let permissions = match restore_permissions {
+        Some(original) => original.clone(),
+        None => fs::metadata(path)
+            .map_err(|e| IdenteditError::io(operand, e))?
+            .permissions(),
+    };
     let (temp_path, mut temp_file) = create_temp_file_adjacent(path)?;
-    let mut committed_guard = None;
 
-    let result = (|| -> Result<ApplyGuardState, IdenteditError> {
+    let staged = (|| -> Result<PathFingerprint, IdenteditError> {
         temp_file
             .write_all(contents.as_bytes())
             .map_err(|error| IdenteditError::io(&temp_path, error))?;
@@ -350,45 +308,35 @@ where
             .map_err(|error| IdenteditError::io(operand, error))?;
 
         temp_file
+            .set_permissions(permissions)
+            .map_err(|error| IdenteditError::io(&temp_path, error))?;
+        temp_file
             .sync_all()
             .map_err(|error| IdenteditError::io(&temp_path, error))?;
         phase_hook(AtomicWritePhase::TempSynced)
             .map_err(|error| IdenteditError::io(operand, error))?;
 
-        if let Some(guard_state) = expected_guard {
-            verify_apply_guard_state(path, guard_state)?;
-        }
-
-        fs::set_permissions(&temp_path, target_permissions.clone())
-            .map_err(|error| IdenteditError::io(&temp_path, error))?;
-        let rollback_guard = ApplyGuardState {
-            path_fingerprint: capture_path_fingerprint(&temp_path)?,
-            source_hash: hash_bytes(contents.as_bytes()),
-        };
         drop(temp_file);
+        let rollback_guard = ApplyTarget::direct(&temp_path).fingerprint()?;
 
-        rename_file(&temp_path, path)?;
-        committed_guard = Some(rollback_guard.clone());
-        phase_hook(AtomicWritePhase::Renamed)
-            .map_err(|error| IdenteditError::io(operand, error))?;
-
-        sync_parent_directory(path)?;
+        verify()?;
+        rename_file(&temp_path, path).map_err(|error| IdenteditError::io(operand, error))?;
         Ok(rollback_guard)
     })();
 
-    if result.is_err() {
+    let installed = staged.inspect_err(|_| {
         let _ = fs::remove_file(&temp_path);
+    })?;
+    if let Err(error) = phase_hook(AtomicWritePhase::Renamed)
+        .map_err(|error| IdenteditError::io(operand, error))
+        .and_then(|()| sync_parent_directory(path))
+    {
+        return Err(AtomicWriteFailure {
+            error: Box::new(error),
+            installed: Some(installed),
+        });
     }
-
-    result.map_err(|error| match committed_guard {
-        Some(rollback_guard) => AtomicWriteFailure::Committed {
-            error: Box::new(error),
-            rollback_guard,
-        },
-        None => AtomicWriteFailure::NotCommitted {
-            error: Box::new(error),
-        },
-    })
+    Ok(installed)
 }
 
 fn create_temp_file_adjacent(path: &Path) -> Result<(PathBuf, File), IdenteditError> {

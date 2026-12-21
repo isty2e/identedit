@@ -33,7 +33,7 @@ model {
         - `original: SourceSnapshot`
         - `binding: &PlannedSource`
         - `originalState: Present(contentDigest, liveIdentity)`
-        - `action: CheckOnly | Text(proposedBytes) | Rename(destination)`
+        - `action: CheckOnly | Text(proposedBytes, originalPermissions) | Rename(destination)`
 
         Preview and check-only sources need only shared read access. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Checks and unchanged text produce no steps. Only the latter can request observations.
 
@@ -51,10 +51,12 @@ model {
     undo = live "UndoEntry" {
       summary "inverse action · expected post-write state"
       description """
-        - `Replace { path, originalBytes, installed: Present(contentDigest, liveIdentity) }`
+        - `Replace { source: &CheckedSource, installed: LiveIdentity }`
         - `Rename { from, to, moved: Present(contentDigest, liveIdentity) }`
 
-        Record the installed content digest and live identity at visibility. Unwind in reverse order. Require the installed file to match and recheck vacancy at the original name immediately before a reverse rename. Never rely on a past vacancy flag. A full inverse cannot replace this log.
+        Record the file identity when a replacement becomes visible. Compare the installed file with the proposed bytes before restoring the original bytes and permissions. Both buffers belong to the same checked source.
+
+        Unwind in reverse order. Require the installed file to match and recheck vacancy at the original name immediately before a reverse rename. Never rely on a past vacancy flag. A full inverse cannot replace this log.
       """
     }
 

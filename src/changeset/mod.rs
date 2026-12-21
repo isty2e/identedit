@@ -163,6 +163,15 @@ pub struct MultiFileChangeset {
     pub transaction: TransactionSpec,
 }
 
+impl From<FileChange> for MultiFileChangeset {
+    fn from(change: FileChange) -> Self {
+        Self {
+            files: vec![change],
+            transaction: TransactionSpec::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct TransactionSpec {
     pub mode: TransactionMode,

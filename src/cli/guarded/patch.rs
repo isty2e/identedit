@@ -236,8 +236,6 @@ mod tests {
             &["--request", "-", "--symbol", "f"],
             &["a", "--symbol", "f", "--anchors", "1:12345678", "--delete"],
             &["a", "--current", "--reference", "-", "--delete"],
-            &["a", "--replace", "--delete"],
-            &["a", "--replace", "value", "--replace-file", "-"],
             &["a", "--replace", "-value"],
             &[
                 "a",

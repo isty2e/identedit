@@ -10,7 +10,6 @@ use crate::hashline::{
     HashlineCheckSummary, HashlineEdit, HashlineMismatch, HashlineMismatchStatus,
     apply_hashline_edits_with_mode, check_hashline_edits,
 };
-use crate::patch::engine::run_resolve_verify_apply;
 
 #[derive(Debug, Serialize)]
 pub struct HashlineCheckPayload {
@@ -21,19 +20,12 @@ pub struct HashlineCheckPayload {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HashlineModeResponse {
-    Strict,
-    Repair,
-}
-
-#[derive(Debug, Serialize)]
 pub struct HashlinePatchResponse {
     pub file: PathBuf,
     pub auto_repair: bool,
     pub dry_run: bool,
     pub strict_check: HashlineCheckPayload,
-    pub applied_mode: HashlineModeResponse,
+    pub applied_mode: HashlineApplyMode,
     pub changed: bool,
     pub operations_total: usize,
     pub operations_applied: usize,
@@ -54,114 +46,47 @@ pub(crate) fn execute_hashline_patch_with_preview(
     auto_repair: bool,
     dry_run: bool,
 ) -> Result<HashlinePatchExecution, IdenteditError> {
-    run_resolve_verify_apply(
-        || resolve_hashline_patch_request(file, edits, auto_repair, dry_run),
-        verify_hashline_patch_request,
-        apply_hashline_patch_request,
-    )
-}
-
-#[derive(Debug)]
-struct ResolvedHashlinePatch {
-    file: PathBuf,
-    source: String,
-    edits: Vec<HashlineEdit>,
-    auto_repair: bool,
-    dry_run: bool,
-}
-
-#[derive(Debug)]
-struct VerifiedHashlinePatch {
-    file: PathBuf,
-    source: String,
-    edits: Vec<HashlineEdit>,
-    auto_repair: bool,
-    dry_run: bool,
-    strict_check_result: HashlineCheckResult,
-    applied_mode: HashlineApplyMode,
-}
-
-fn resolve_hashline_patch_request(
-    file: PathBuf,
-    edits: Vec<HashlineEdit>,
-    auto_repair: bool,
-    dry_run: bool,
-) -> Result<ResolvedHashlinePatch, IdenteditError> {
     let source = fs::read_to_string(&file).map_err(|error| IdenteditError::io(&file, error))?;
-    Ok(ResolvedHashlinePatch {
-        file,
-        source,
-        edits,
-        auto_repair,
-        dry_run,
-    })
-}
-
-fn verify_hashline_patch_request(
-    resolved: ResolvedHashlinePatch,
-) -> Result<VerifiedHashlinePatch, IdenteditError> {
-    let strict_check_result = check_hashline_edits(&resolved.source, &resolved.edits)
-        .map_err(map_hashline_check_error)?;
-
+    let strict_check_result =
+        check_hashline_edits(&source, &edits).map_err(map_hashline_check_error)?;
     let applied_mode = if strict_check_result.ok {
         HashlineApplyMode::Strict
-    } else if resolved.auto_repair && can_retry_with_repair(&strict_check_result) {
+    } else if auto_repair && can_retry_with_repair(&strict_check_result) {
         HashlineApplyMode::Repair
     } else {
         return Err(hashline_precondition_failed_error(strict_check_result));
     };
 
-    Ok(VerifiedHashlinePatch {
-        file: resolved.file,
-        source: resolved.source,
-        edits: resolved.edits,
-        auto_repair: resolved.auto_repair,
-        dry_run: resolved.dry_run,
-        strict_check_result,
-        applied_mode,
-    })
-}
-
-fn apply_hashline_patch_request(
-    verified: VerifiedHashlinePatch,
-) -> Result<HashlinePatchExecution, IdenteditError> {
-    let strict_check = build_hashline_check_payload(
-        verified.strict_check_result.clone(),
-        verified.auto_repair || !verified.strict_check_result.ok,
-    );
-    let applied =
-        apply_hashline_edits_with_mode(&verified.source, &verified.edits, verified.applied_mode)
-            .map_err(map_hashline_apply_error)?;
-    let changed = verified.source != applied.content;
+    let strict_check = build_hashline_check_payload(strict_check_result, auto_repair);
+    let applied = apply_hashline_edits_with_mode(&source, &edits, applied_mode)
+        .map_err(map_hashline_apply_error)?;
+    let changed = source != applied.content;
     let locations = EditLocations::for_text(
-        &verified.file,
-        &verified.source,
+        &file,
+        &source,
         applied
             .locations
             .into_iter()
             .map(|location| (location.edit_index, location.span)),
     );
 
-    let structure_changes = StructureChanges::out_of_scope(&verified.file);
+    let structure_changes = StructureChanges::out_of_scope(&file);
     if changed {
         apply_resolved_text_update(
-            &verified.file,
-            &verified.source,
+            &file,
+            &source,
             applied.content.clone(),
             applied.operations_total,
-            verified.dry_run,
+            dry_run,
         )?;
     }
 
     let response = HashlinePatchResponse {
-        file: verified.file,
-        auto_repair: verified.auto_repair,
-        dry_run: verified.dry_run,
+        file,
+        auto_repair,
+        dry_run,
         strict_check,
-        applied_mode: match verified.applied_mode {
-            HashlineApplyMode::Strict => HashlineModeResponse::Strict,
-            HashlineApplyMode::Repair => HashlineModeResponse::Repair,
-        },
+        applied_mode,
         changed,
         operations_total: applied.operations_total,
         operations_applied: applied.operations_applied,
@@ -171,7 +96,7 @@ fn apply_hashline_patch_request(
 
     Ok(HashlinePatchExecution {
         response,
-        source: verified.source,
+        source,
         applied_content: applied.content,
     })
 }
