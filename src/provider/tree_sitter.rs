@@ -37,6 +37,15 @@ pub struct TreeSitterProvider {
 
 pub struct HeaderTreeSitterProvider;
 
+pub(super) const INSTALLED_PREFIX: &str = "tree-sitter-";
+
+#[cfg(any(test, feature = "guarded"))]
+pub(super) fn is_bundled(name: &str) -> bool {
+    bundled_language_specs()
+        .iter()
+        .any(|spec| spec.name == name)
+}
+
 impl TreeSitterProvider {
     pub fn bundled() -> Vec<Self> {
         bundled_language_specs()
@@ -64,7 +73,7 @@ impl TreeSitterProvider {
 
     pub fn from_installed_grammar(grammar: &InstalledGrammar) -> Result<Self, IdenteditError> {
         let loaded = Arc::new(LoadedGrammar::load(&grammar.library_path, &grammar.symbol)?);
-        let name = leak_string(format!("tree-sitter-{}", grammar.lang));
+        let name = leak_string(format!("{INSTALLED_PREFIX}{}", grammar.lang));
         let syntax_error_message =
             leak_string(format!("Syntax errors detected in {} source", grammar.lang));
         let extensions = leak_extensions(&grammar.extensions);

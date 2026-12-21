@@ -59,9 +59,8 @@ model {
         - `Line(LineAddress, LineOp)`
         - `Structural(StructuralAddress, StructuralOp)`
         - `Boundary(Start | End, Insert(text))`
-        - `WholeFile(Move(destination))`
 
-        These are alternatives, not optional fields. File boundaries take literal text. Whole-file moves accept binary input. The provider checks structural operations against [[composition.selection]].
+        These are alternatives, not optional fields. File boundaries take literal text. A check-only source need not be UTF-8. The provider checks structural operations against [[composition.selection]].
       """
     }
 

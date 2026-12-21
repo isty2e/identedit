@@ -10,7 +10,7 @@ autolib = false
 guarded = []
 
 [dependencies]
-blake3 = "1"
+blake3 = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
 glob = "0.3"
@@ -61,7 +61,11 @@ tree-sitter-yaml = "0.7.2"
 similar = { version = "3.2", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
 
 [dev-dependencies]
 proptest = "1"

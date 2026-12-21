@@ -23,6 +23,14 @@ struct CandidateSummary {
     omitted: usize,
 }
 
+#[cfg(any(test, feature = "guarded"))]
+#[derive(Debug, Serialize)]
+struct Publication {
+    #[serde(serialize_with = "crate::guarded::source::report_path")]
+    output: std::path::PathBuf,
+    published: bool,
+}
+
 #[derive(Debug, Serialize)]
 struct ErrorBody {
     r#type: String,
@@ -32,6 +40,9 @@ struct ErrorBody {
     #[cfg(any(test, feature = "guarded"))]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     origins: Vec<crate::guarded::request::Origin>,
+    #[cfg(any(test, feature = "guarded"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication: Option<Publication>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<ParseStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +67,8 @@ impl ErrorBody {
             request_pointers: vec![],
             #[cfg(any(test, feature = "guarded"))]
             origins: vec![],
+            #[cfg(any(test, feature = "guarded"))]
+            publication: None,
             stage: None,
             suggestion,
             candidates: vec![],
@@ -90,6 +103,16 @@ pub fn render_error_response(error: &IdenteditError) -> String {
 
 fn error_response(error: &IdenteditError) -> ErrorResponse {
     match error {
+        #[cfg(any(test, feature = "guarded"))]
+        IdenteditError::PlanPublication { output, published, source } => {
+            let kind = match source.kind() {
+                std::io::ErrorKind::InvalidInput => "invalid_request",
+                _ => "io_error",
+            };
+            let mut body = ErrorBody::new(kind, error.to_string(), None);
+            body.publication = Some(Publication { output: output.clone(), published: *published });
+            ErrorResponse { error: body }
+        },
         #[cfg(any(test, feature = "guarded"))]
         IdenteditError::GuardedFailure { source, .. }
         | IdenteditError::GuardedInput { source, .. } => {

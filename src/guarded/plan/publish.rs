@@ -1,0 +1,132 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use tempfile::{Builder, NamedTempFile};
+
+use super::FixedPlan;
+use crate::error::IdenteditError;
+use crate::guarded::source::{report_path, resolve_entry};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PublishedPlan<'a> {
+    #[serde(serialize_with = "report_path")]
+    output: &'a Path,
+    plan_digest: String,
+}
+
+impl FixedPlan {
+    pub(crate) fn publish<'a>(
+        &self,
+        output: &'a Path,
+    ) -> Result<PublishedPlan<'a>, IdenteditError> {
+        self.publish_with_hook(output, || {})
+    }
+
+    pub(in crate::guarded) fn publish_with_hook<'a>(
+        &self,
+        output: &'a Path,
+        before_install: impl FnOnce(),
+    ) -> Result<PublishedPlan<'a>, IdenteditError> {
+        let failure = |published, source| IdenteditError::PlanPublication {
+            output: output.to_owned(),
+            published,
+            source,
+        };
+        let before = |e| failure(false, e);
+        let resolved = self.publication_path(output).map_err(before)?;
+        let bytes = self.encode()?;
+        let parent = resolved.parent().expect("resolved entry has a parent");
+        let mut staged = private_file(parent, &resolved).map_err(before)?;
+        staged.write_all(&bytes).map_err(before)?;
+        staged.as_file().sync_all().map_err(before)?;
+        before_install();
+        staged
+            .into_temp_path()
+            .persist_noclobber(&resolved)
+            .map_err(|e| before(e.error))?;
+
+        // A failed directory sync cannot undo publication or make a retry safe.
+        #[cfg(unix)]
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| failure(true, e))?;
+
+        Ok(PublishedPlan {
+            output,
+            plan_digest: blake3::hash(&bytes).to_string(),
+        })
+    }
+
+    fn publication_path(&self, output: &Path) -> io::Result<PathBuf> {
+        #[cfg(windows)]
+        windows::check_output(output)?;
+        let resolved = resolve_entry(output)?;
+        if self.sources.contains_key(&resolved) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A plan cannot be saved to a target path",
+            ));
+        }
+
+        // A different spelling can name the same entry. Check absence first:
+        // if a target disappeared before this lookup, its recheck must fail.
+        match fs::symlink_metadata(&resolved) {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        for source in self.sources() {
+            source.recheck().map_err(io::Error::other)?;
+        }
+        Ok(resolved)
+    }
+}
+
+fn private_file(parent: &Path, output: &Path) -> io::Result<NamedTempFile> {
+    // Exclude the requested name from the staging namespace even before the first write.
+    let name = output
+        .file_name()
+        .expect("resolved entry has a name")
+        .as_encoded_bytes();
+    let mut builder = Builder::new();
+    builder.prefix(if name.starts_with(b".") {
+        "_plan-"
+    } else {
+        ".plan-"
+    });
+    #[cfg(windows)]
+    let file = windows::create(&builder, parent)?;
+    #[cfg(target_os = "macos")]
+    let file = builder.make_in(parent, macos::create)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let file = builder.tempfile_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.as_file().metadata()?.permissions().mode() & 0o777 != 0o600 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot create an owner-only plan",
+            ));
+        }
+    }
+    Ok(file)
+}
+
+#[test]
+fn abandoning_a_partial_write_leaves_no_plan_or_staging_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("plan");
+    let mut staged = private_file(dir.path(), &output).unwrap();
+    staged.write_all(b"partial").unwrap();
+    assert!(!output.try_exists().unwrap());
+    drop(staged);
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}

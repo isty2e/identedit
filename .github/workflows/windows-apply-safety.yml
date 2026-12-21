@@ -8,6 +8,11 @@ on:
       - "Cargo.toml"
       - "src/apply.rs"
       - "src/apply/**"
+      - "src/cli/guarded.rs"
+      - "src/cli/guarded/**"
+      - "src/guarded/**"
+      - "tests/guarded.rs"
+      - "tests/guarded/plan.rs"
   workflow_dispatch:
 
 permissions:
@@ -32,3 +37,30 @@ jobs:
           apply::tests::atomic_write:: second_file_failure_on_either_side_of_rename
           rollback_refuses_to_overwrite_external_change_after_commit
           move_commit_failure_rolls_back_previously_committed_moves
+          guarded::plan::publish:: guarded::tests::artifact::publication_
+
+      - name: Test private plan publication without replacement
+        run: >-
+          cargo test --locked --target x86_64-pc-windows-gnu
+          --features guarded --test guarded -- plan::
+
+      - name: Check access grants on a published plan
+        shell: pwsh
+        run: |
+          $plan = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          cargo run --locked --quiet --target x86_64-pc-windows-gnu --features guarded -- guarded plan Cargo.toml --current --boundary end --insert text -o $plan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $acl = Get-Acl -LiteralPath $plan
+          $sid = [System.Security.Principal.SecurityIdentifier]
+          $grants = @($acl.GetAccessRules($true, $true, $sid) | Where-Object AccessControlType -eq 'Allow')
+          if (-not $acl.AreAccessRulesProtected -or $grants.Count -eq 0) {
+            throw 'Expected a protected access list with owner access'
+          }
+          # OWNER RIGHTS (S-1-3-4) refers to the file owner.
+          $owner = $acl.GetOwner($sid).Value
+          foreach ($grant in $grants) {
+            if ($grant.IdentityReference.Value -notin @($owner, 'S-1-3-4')) {
+              throw 'Plan grants access to a non-owner'
+            }
+          }

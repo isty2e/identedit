@@ -1,6 +1,9 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use super::invalid;
 use crate::error::IdenteditError;
@@ -10,7 +13,7 @@ pub(super) type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
 pub(super) type FileIdentity = PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BaseToken(blake3::Hash);
 
 impl fmt::Display for BaseToken {
@@ -42,14 +45,71 @@ impl BaseToken {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Binding {
     pub(crate) file: PathBuf,
-    cwd: Option<PathBuf>,
+    cwd: Option<OsString>,
+    #[serde(with = "native_path")]
     pub(crate) resolved: PathBuf,
 }
 
+// A UTF-8 operand can traverse a working directory or a link with a non-UTF-8 target.
+mod native_path {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+        path.as_os_str().serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        OsString::deserialize(d).map(PathBuf::from)
+    }
+}
+
+pub(crate) fn report_path<S: serde::Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+    match path.to_str() {
+        Some(text) => s.serialize_str(text),
+        None => path.as_os_str().serialize(s),
+    }
+}
+
+// Resolve '..' through the filesystem, including preceding directory links, but
+// keep the final entry itself. Path::file_name alone strips a trailing '/' or '/.'.
+pub(super) fn resolve_entry(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .filter(|name| {
+            path.as_os_str()
+                .as_encoded_bytes()
+                .ends_with(name.as_encoded_bytes())
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Expected a file name")
+        })?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
 impl Binding {
+    pub(super) fn validate(&self) -> Result<(), IdenteditError> {
+        if !self.resolved.is_absolute()
+            || self.file.file_name().is_none()
+            || self.resolved.file_name() != self.file.file_name()
+            || self.file.is_relative() != self.cwd.is_some()
+            || self
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| !Path::new(cwd).is_absolute())
+        {
+            return Err(invalid("Invalid file binding in plan"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn version_mismatch(
         &self,
         expected: BaseToken,
@@ -78,19 +138,10 @@ impl Binding {
                 file.display()
             )));
         }
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid("Missing parent directory"))?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| invalid("Missing file name"))?;
-        // Resolve '..' through the filesystem, including any preceding directory links.
-        let resolved = fs::canonicalize(parent)
-            .map_err(|e| IdenteditError::io(file, e))?
-            .join(name);
+        let resolved = resolve_entry(&path).map_err(|e| IdenteditError::io(file, e))?;
         Ok(Self {
             file: file.to_owned(),
-            cwd,
+            cwd: cwd.map(PathBuf::into_os_string),
             resolved,
         })
     }

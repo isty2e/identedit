@@ -11,7 +11,12 @@ use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::provider::GrammarPolicy;
 
+mod artifact;
 mod config;
+
+fn reload(plan: FixedPlan) -> FixedPlan {
+    FixedPlan::decode(&plan.encode().unwrap()).unwrap()
+}
 
 fn plan(file: &Path, edits: Vec<Value>) -> Result<FixedPlan, IdenteditError> {
     batch(vec![entry(file, edits)])
@@ -139,6 +144,7 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
     assert_eq!(receipt["locations"]["entries"][0]["file"], json!(first));
     fs::remove_file(&link).unwrap();
     symlink(&b, &link).unwrap();
+    let plan = reload(plan);
     let error = execute(&plan, Mode::Commit).unwrap_err();
     let IdenteditError::GuardedInput { source, origins } = error else {
         panic!("{error}")
@@ -261,7 +267,7 @@ fn contributions(plan: &FixedPlan) -> Vec<(std::ops::Range<usize>, usize)> {
         .unwrap()
         .splices()
         .iter()
-        .map(|s| (s.span.start..s.span.end, s.origin.input))
+        .map(|s| (s.span.start..s.span.end, s.position.file.input))
         .collect()
 }
 
@@ -274,8 +280,8 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
     let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
     let edit = json!({"target":{"symbol":"f"}, "op":{"type":"move", "destination":0,
         "gap":{"after":{"lines":[1,1]}}, "prefix":"α", "suffix":"\r\n"}});
-    let plan = batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap();
-    let inverse = plan.inverse(&originals).unwrap();
+    let plan = reload(batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap());
+    let inverse = reload(plan.inverse(&originals).unwrap());
     let moved = "αdef f(): pass\r\n";
     let [source, destination] = originals.each_ref().map(|file| &file.binding.resolved);
     for (path, expected, provider, grammar) in [
@@ -296,14 +302,17 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
         let undo = inverse.source(path);
         assert_eq!(
             forward.reporting(),
-            ReportScope::Structural { provider, grammar }
+            ReportScope::Structural {
+                provider: provider.to_owned(),
+                grammar
+            }
         );
         assert_eq!(undo.reporting(), forward.reporting());
         let ([write], [reverse]) = (forward.splices(), undo.splices()) else {
             panic!("expected one leg per file")
         };
-        assert_eq!(write.origin, Origin::new(0, "/files/1/edits/0"));
-        assert_eq!(reverse.origin, write.origin);
+        assert_eq!(write.origin(), Origin::new(0, "/files/1/edits/0"));
+        assert_eq!(reverse.position, write.position);
         assert_eq!((write.role, reverse.role), expected);
     }
     assert_eq!(
@@ -365,8 +374,8 @@ fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
     fs::write(&to, "X\r\n").unwrap();
     let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
     let edit = json!({"target":{"lines":[2,2]}, "op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
-    let plan = batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap();
-    let inverse = plan.inverse(&originals).unwrap();
+    let plan = reload(batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap());
+    let inverse = reload(plan.inverse(&originals).unwrap());
     for (original, expected, role, span, text) in [
         (&originals[0], "A\r\r\nZ", Role::Destination, 2..3, "M\n"),
         (&originals[1], "X\r\nM\r\n", Role::Source, 3..6, ""),
@@ -380,7 +389,7 @@ fn undo_a_line_move_includes_the_break_adjustment_at_the_cut() {
             panic!("expected a single undo splice")
         };
         assert_eq!(splice.role, role);
-        assert_eq!(splice.origin, Origin::new(0, "/files/1/edits/0"));
+        assert_eq!(splice.origin(), Origin::new(0, "/files/1/edits/0"));
         assert_eq!(splice.span.start..splice.span.end, span);
         assert_eq!(splice.replacement, text);
         let result =
@@ -413,8 +422,8 @@ fn opposite_moves_use_request_local_files_and_original_bytes() {
             let original = SourceSnapshot::read(path).unwrap();
             let file = plan.source(&original.binding.resolved);
             assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
-            assert_eq!(file.splices()[0].origin.input, source);
-            assert_eq!(file.splices()[1].origin.input, 1 - source);
+            assert_eq!(file.splices()[0].position.file.input, source);
+            assert_eq!(file.splices()[1].position.file.input, 1 - source);
         }
     }
     for (i, files) in both_orders(json!([ab[0]]), ba).into_iter().enumerate() {
@@ -518,7 +527,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
         .unwrap()
         .reference;
     let edit = json!({"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
-    let plan = plan(&file, vec![edit.clone()]).unwrap();
+    let plan = reload(plan(&file, vec![edit.clone()]).unwrap());
     let (undo, result) = round_trip(&plan, &original, "f()()");
     check_double_inversion(&plan, &undo, result);
     let source = plan.source(&original.binding.resolved);
@@ -551,6 +560,7 @@ fn interleaved_matches_restore_in_byte_order_not_request_order() {
     for (first, edits) in orders.iter().enumerate() {
         let plan = plan_requests(&original, edits).unwrap();
         let (inverse, result) = round_trip(&plan, &original, expected);
+        let inverse = reload(inverse);
         check_double_inversion(&plan, &inverse, result);
         assert_eq!(
             contributions(&plan),
@@ -812,7 +822,7 @@ fn structural_noops_retain_the_provider_and_undo_does_not_reparse() {
     fs::write(&file, source).unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
     let structural = ReportScope::Structural {
-        provider: "tree-sitter-python",
+        provider: "tree-sitter-python".to_owned(),
         grammar: GrammarPolicy::Bundled,
     };
     let plain = plan(&file, vec![replace(2, "    def f(self): pass")]).unwrap();
@@ -850,8 +860,10 @@ fn both_orders_bind_the_original_and_retain_attribution_through_inversion() {
             assert_eq!(splices.len(), 2);
             for (i, splice) in splices.iter().enumerate() {
                 let index = if swapped { 1 - i } else { i };
-                assert_eq!(splice.origin.input, 0);
-                assert_eq!(splice.origin.pointer, format!("/files/0/edits/{index}"));
+                assert_eq!(
+                    splice.origin(),
+                    Origin::new(0, format!("/files/0/edits/{index}"))
+                );
             }
             assert_eq!(splices[0].span, Span { start: 0, end: 1 });
             assert_eq!(splices[1].span, Span { start: 2, end: 4 });
@@ -882,8 +894,8 @@ fn adjacent_deletes_keep_distinct_inverse_insertions_at_one_gap() {
                 }
             );
             assert_eq!(
-                splice.origin,
-                plan.sources().next().unwrap().splices()[i].origin
+                splice.position,
+                plan.sources().next().unwrap().splices()[i].position
             );
         }
     }

@@ -25,12 +25,12 @@ model {
         - `files: NonEmptyMap<ResolvedPath, FileFacts>`
         - `names: Map<ResolvedPath, Operand>`
         - `FileFacts = { effect: FileEffect, diagnostics: Observation<Finding>, structure: Observation<NamedDelta> }`
-        - `FileEffect = Check | Text(before, after) | Move(destination, stepIndex)`
+        - `FileEffect = Check | Text(before, after)`
         - `locations: LocatedOrigin[]`
         - `LocatedOrigin = { file, origin, role, span }`
         - `Observation<T> = OutOfScope | Unavailable(reason) | Checked(T[])`
 
-        Count effects by resolved path. Use the first binding for display, including destinations. Project the input span, origin and role of each [[plans.text]] splice in file order before bounding the list. Preserve repeated locations. These are contributions, not the subject's ranges. Keep both observations per source, including exclusions for checks and whole-file moves. Preserve checked move order.
+        Count each checked source once and each file with changed bytes once. Use the first binding for display. Project the input span, origin and role of each [[plans.text]] splice in file order before bounding the list. Preserve repeated locations. These are contributions, not the subject's ranges. Keep both observations per source, including exclusions for checks.
       """
     }
 
@@ -55,9 +55,9 @@ model {
         - `locations: Bounded<LocatedOrigin>`
         - `diagnostics: Coverage<Finding>`
         - `structure_changes: Coverage<NamedDelta>`
-        - `diff: { text, file_moves }?`
+        - `diff: { text }?`
 
-        Keep bounded entries with totals and omitted counts separate from complete diff text and ordered moves. Suppressing diff leaves counts unchanged. Text-only preview includes line and code moves but rejects batches containing whole-file moves.
+        Keep bounded entries with totals and omitted counts separate from the complete text diff. Suppressing the diff leaves counts and receipts unchanged. Both diff views show net changes. A move can contribute two locations but no diff hunks.
       """
     }
 
@@ -99,7 +99,7 @@ model {
 
         Identify offending operands by their supplied spelling, not a different alias chosen for display. Report publication separately from the cause. A published inverse does not imply success. Preserve the recovery outcome and write error.
 
-        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check or whole-file move. Equality proves neither completion nor authorship.
+        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """
     }
 

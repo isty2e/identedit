@@ -5,6 +5,7 @@ use super::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
 use crate::guarded::nodes::{ConfigPath, NodeRef};
+use crate::guarded::plan::FixedPlan;
 use crate::guarded::request::{Base, Edit, FileRequest, Gap, Input, Operation, Selector, Target};
 use crate::guarded::source::BaseToken;
 use crate::hashline::LineAnchor;
@@ -140,7 +141,11 @@ fn move_to_line(value: &str, side: fn(Target) -> Gap) -> Result<Operation, Ident
 }
 
 impl Args {
-    pub(super) fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
+    pub(super) fn bind(self) -> Result<FixedPlan, IdenteditError> {
+        FixedPlan::bind(self.inputs()?)
+    }
+
+    fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
         if !self.request.is_empty() {
             if self
                 .request
@@ -286,11 +291,11 @@ mod tests {
         .remove(0);
         let json = br#"{"version":1,"files":[{"file":"a","base":"current","edits":[{"target":{"anchors":["1:12345678","1:12345678"]},"op":{"type":"replace","text":"-value"}}]}]}"#;
         let input = Input::decode(0, json).unwrap();
-        assert_eq!(flags.id, input.id);
-        assert_eq!(input.id.digest, blake3::hash(json));
-        assert_ne!(input.id, Input::decode(1, json).unwrap().id);
+        assert_eq!(flags.summary, input.summary);
+        assert_eq!(input.summary.digest, blake3::hash(json));
+        assert_ne!(input.summary, Input::decode(1, json).unwrap().summary);
         let padded = [&b" "[..], json].concat();
-        assert_ne!(input.id, Input::decode(0, &padded).unwrap().id);
+        assert_ne!(input.summary, Input::decode(0, &padded).unwrap().summary);
     }
 
     #[test]

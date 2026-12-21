@@ -41,17 +41,9 @@ fn recovery_paths<S: serde::Serializer>(
     paths: &[std::path::PathBuf],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    // A Unicode operand may reach a non-Unicode location through a parent link.
     #[derive(Serialize)]
-    #[serde(untagged)]
-    enum Name<'a> {
-        Text(&'a str),
-        Native(&'a std::ffi::OsStr),
-    }
-    serializer.collect_seq(paths.iter().map(|path| match path.to_str() {
-        Some(name) => Name::Text(name),
-        None => Name::Native(path.as_os_str()),
-    }))
+    struct Name<'a>(#[serde(serialize_with = "crate::guarded::source::report_path")] &'a Path);
+    serializer.collect_seq(paths.iter().map(|path| Name(path)))
 }
 
 #[derive(Debug, Error, Diagnostic)]
@@ -175,6 +167,15 @@ pub enum IdenteditError {
 
     #[error("Commit failed and rollback did not fully succeed: {message}")]
     RollbackFailed { message: String },
+
+    #[cfg(any(test, feature = "guarded"))]
+    #[error("Plan output '{}': {source}", output.display())]
+    PlanPublication {
+        output: std::path::PathBuf,
+        published: bool,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[cfg(any(test, feature = "guarded"))]
     #[error("{source}")]

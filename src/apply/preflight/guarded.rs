@@ -43,7 +43,7 @@ enum Outcome {
 #[derive(Debug, Serialize)]
 struct Location<'a> {
     file: &'a Path,
-    origin: &'a Origin,
+    origin: Origin,
     role: Role,
     span: Span,
 }
@@ -190,7 +190,7 @@ fn execute_with_hook(
         .flat_map(|source| {
             source.splices().iter().map(move |splice| Location {
                 file: &source.binding().file,
-                origin: &splice.origin,
+                origin: splice.origin(),
                 role: splice.role,
                 span: splice.span,
             })

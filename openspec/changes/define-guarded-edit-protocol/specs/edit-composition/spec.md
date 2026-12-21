@@ -6,8 +6,15 @@ Let callers submit independent edits together and find out whether they can all 
 
 ## ADDED Requirements
 
+### Requirement: Limit batches to existing files
+A batch SHALL target existing files only. It SHALL check them or edit their contents without changing their paths. An unsupported operation SHALL invalidate the whole batch.
+
+#### Scenario: A file rename alongside a valid text edit
+- **WHEN** a batch asks to rename a file and edit a line in another file
+- **THEN** `plan` rejects it without publishing a plan and `patch` rejects it without changing either file
+
 ### Requirement: Compose requests on shared originals
-`plan` and `patch` SHALL accept the same versioned requests. They SHALL check each entry under its own binding and resolve all targets on one original per resolved file. Grouping inputs SHALL preserve their order, occurrences, local references and original positions. Operations SHALL NOT consume one another's output. A selector identifies a source location, not a required name or role in the result. Reordering independent edits SHALL preserve the proposed bytes and moves.
+`plan` and `patch` SHALL accept the same versioned requests. They SHALL check each entry under its own binding and resolve all targets on one original per resolved file. Grouping inputs SHALL preserve their order, occurrences, local references and original positions. Operations SHALL NOT consume one another's output. A selector identifies a source location, not a required name or role in the result. Reordering independent edits SHALL preserve the proposed bytes at each path.
 
 #### Scenario: Rename a container and edit a member
 - **WHEN** one edit changes just the class name `A` to `B` and another edits the original `A.f` body
@@ -272,14 +279,6 @@ A line replacement or deletion SHALL claim every selected line, even an empty on
 - **WHEN** a batch replaces line 2 of `"def f():\r\n\r\n    return 1"` with `"    pass"`, deletes line 3 and changes each CRLF in `f` to LF in separate matches
 - **THEN** the deletion consumes the second CRLF, so the planner reports the deletion and the substitution as the conflicting pair
 - **AND** replacing line 2 with `""` instead leaves the second CRLF for the substitution and yields `"def f():\n\n"`
-
-### Requirement: Reserve whole-file move paths
-A whole-file move SHALL exclude independent content writes at either endpoint. A destination SHALL be absent or vacated by another move in the same acyclic chain. Duplicate sources, duplicate destinations and cycles SHALL fail.
-
-#### Scenario: Move chain
-- **WHEN** the batch moves `A` to `B` and `B` to an absent `C`
-- **THEN** the original `B` goes to `C` and the original `A` goes to `B`
-- **AND** adding a content edit of `A`, `B` or `C` rejects the batch
 
 ### Requirement: Bind both legs of a text move
 A text move SHALL name an original line range or code node and a gap in an existing UTF-8 file. `destination` SHALL index the same request's `files` from zero. Before grouping, each address SHALL satisfy its own entry's base. The batch SHALL check both writes together, including against each other, and keep one origin with distinct source and destination roles. An incoming insertion SHALL prevent check-only treatment.

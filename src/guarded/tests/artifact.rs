@@ -1,0 +1,276 @@
+use std::process::Command;
+
+use super::*;
+
+#[test]
+fn handoff_without_requests() {
+    const PLAN: &str = "IDENTEDIT_TEST_HANDOFF_PLAN";
+    if let Some(path) = std::env::var_os(PLAN) {
+        let plan = FixedPlan::decode(&fs::read(path).unwrap()).unwrap();
+        let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
+        assert_eq!(receipt["checked_files"], 2);
+        let locations = &receipt["locations"]["entries"];
+        assert_eq!(locations[0]["origin"]["input"], 1);
+        assert_eq!(
+            locations[1]["origin"],
+            json!({"input":0,"pointer":"/files/0/edits/0"})
+        );
+        assert_eq!(locations[1]["span"], json!({"start":3,"end":3}));
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let [file, binary, artifact] = ["text", "binary", "plan"].map(|s| dir.path().join(s));
+    fs::write(&file, "α\n\n").unwrap();
+    fs::write(&binary, [0xff]).unwrap();
+    let first = json!([entry(&file, vec![replace(2, "")]), entry(&binary, vec![])]);
+    let second = json!([entry(&file, vec![replace(1, "changed")])]);
+    let plan = requests([first, second]).unwrap();
+    plan.publish(&artifact).unwrap();
+    assert!(Input::decode(0, &fs::read(&artifact).unwrap()).is_err());
+
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "guarded::tests::artifact::handoff_without_requests",
+        ])
+        .env(PLAN, artifact)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
+    assert_eq!(fs::read_to_string(file).unwrap(), "changed\n\n");
+    assert_eq!(fs::read(binary).unwrap(), [0xff]);
+}
+
+fn assert_unpublished(error: IdenteditError) {
+    assert!(
+        matches!(
+            error,
+            IdenteditError::PlanPublication {
+                published: false,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn publication_cannot_recreate_a_missing_check_only_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let [edit, file, other] = ["a", "check", "CHECK"].map(|name| dir.path().join(name));
+    fs::write(&edit, "old\n").unwrap();
+    fs::write(&file, []).unwrap();
+    let plan = batch(vec![entry(&edit, vec![delete(1)]), entry(&file, vec![])]).unwrap();
+    fs::remove_file(&file).unwrap();
+
+    for output in [&file, &other] {
+        assert_unpublished(plan.publish(output).unwrap_err());
+        assert!(!output.try_exists().unwrap());
+    }
+    assert_eq!(fs::read(edit).unwrap(), b"old\n");
+}
+
+#[test]
+fn publication_uses_filesystem_name_matching() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, output] = ["target", "TARGET"].map(|name| dir.path().join(name));
+    fs::write(&file, "old\n").unwrap();
+    let plan = plan(&file, vec![replace(1, "new")]).unwrap();
+
+    if output.try_exists().unwrap() {
+        let result = plan.publish_with_hook(&output, || fs::remove_file(&file).unwrap());
+        assert_unpublished(result.unwrap_err());
+    } else {
+        plan.publish(&output).unwrap();
+        FixedPlan::decode(&fs::read(&output).unwrap()).unwrap();
+    }
+    assert_eq!(fs::read(file).unwrap(), b"old\n");
+}
+
+#[test]
+fn publication_preserves_an_output_created_during_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, output] = ["file", "plan"].map(|name| dir.path().join(name));
+    fs::write(&file, []).unwrap();
+    let plan = plan(&file, vec![]).unwrap();
+    let result = plan.publish_with_hook(&output, || fs::write(&output, "other").unwrap());
+
+    assert_unpublished(result.unwrap_err());
+    assert_eq!(fs::read(output).unwrap(), b"other");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+fn encoded(plan: FixedPlan) -> Value {
+    serde_json::from_slice(&plan.encode().unwrap()).unwrap()
+}
+
+fn decode(value: &Value) -> Result<FixedPlan, IdenteditError> {
+    FixedPlan::decode(&serde_json::to_vec(value).unwrap())
+}
+
+#[test]
+fn reject_incomplete_or_inconsistent_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|name| {
+        let parent = dir.path().join(name);
+        fs::create_dir(&parent).unwrap();
+        let file = parent.join("target");
+        fs::write(&file, "abc\ndef").unwrap();
+        file
+    });
+    let valid = encoded(
+        batch(vec![
+            entry(&a, vec![replace(1, "x"), delete(2)]),
+            entry(&a, vec![]),
+            entry(&b, vec![]),
+        ])
+        .unwrap(),
+    );
+    decode(&valid).unwrap();
+    assert!(decode(&json!({"files":[{"file":a,"operations":[]}]})).is_err());
+    let mut duplicate = serde_json::to_vec(&valid).unwrap();
+    duplicate.splice(1..1, br#""version":1,"#.iter().copied());
+    assert!(FixedPlan::decode(&duplicate).is_err());
+
+    let first = &valid["sources"][0];
+    let last = &valid["sources"][1];
+    let splices = &first["action"]["text"]["splices"];
+    for (pointer, replacement) in [
+        ("/version", json!(2)),
+        ("/sources", json!([first])),
+        (
+            "/sources/1/first/binding",
+            first["first"]["binding"].clone(),
+        ),
+        (
+            "/sources/0/aliases/0/binding",
+            last["first"]["binding"].clone(),
+        ),
+        ("/sources/0/aliases/0/position/index", json!(0)),
+        ("/sources/0/first/binding/file", json!("target")),
+        ("/sources/0/base", json!([])),
+        (
+            "/sources/1/action",
+            json!({"text": {
+                "splices":[], "reporting":"plain", "result":blake3::hash(b"abc\ndef")
+            }}),
+        ),
+        (
+            "/sources/0/action/text/splices",
+            json!([splices[1], splices[0]]),
+        ),
+        ("/sources/0/action/text/splices/0/span/start", json!(4)),
+        ("/sources/0/action/text/splices/1/span/start", json!(2)),
+        ("/sources/0/action/text/splices/0/position/index", json!(3)),
+        ("/sources/0/action/text/splices/0/role", json!("source")),
+        (
+            "/sources/0/action/text/reporting",
+            json!({"structural":{"provider":"fallback","grammar":"bundled"}}),
+        ),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(pointer).unwrap() = replacement;
+        assert!(decode(&bad).is_err(), "{pointer}");
+    }
+}
+
+#[test]
+fn move_origin_must_belong_to_one_of_its_two_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["a", "b", "c"].map(|name| {
+        let file = dir.path().join(name);
+        fs::write(&file, "line\n").unwrap();
+        file
+    });
+    let edit = json!({"target":{"lines":[1,1]}, "op":{"type":"move","destination":1,"gap":{"boundary":"end"}}});
+    let mut saved = encoded(
+        batch(vec![
+            entry(&a, vec![edit]),
+            entry(&b, vec![]),
+            entry(&c, vec![]),
+        ])
+        .unwrap(),
+    );
+    decode(&saved).unwrap();
+
+    // Keep every file position and both legs, but put the edit on the check-only operand.
+    saved["sources"][0]["first"]["position"]["index"] = json!(2);
+    saved["sources"][2]["first"]["position"]["index"] = json!(0);
+    assert!(decode(&saved).is_err());
+}
+
+#[test]
+fn preflight_rejects_invalid_byte_boundaries_and_result_before_any_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|name| dir.path().join(name));
+    for path in [&a, &b] {
+        fs::write(path, "β").unwrap();
+    }
+    let valid =
+        encoded(batch(vec![entry(&a, vec![delete(1)]), entry(&b, vec![delete(1)])]).unwrap());
+    for end in [1, 3, 0] {
+        let mut changed = valid.clone();
+        changed["sources"][1]["action"]["text"]["splices"][0]["span"]["end"] = json!(end);
+        let plan = decode(&changed).unwrap();
+        assert!(execute(&plan, Mode::Commit).is_err());
+        for path in [&a, &b] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "β");
+        }
+    }
+}
+
+#[test]
+fn installed_reporting_policy_needs_no_manifest_at_load_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source.custom");
+    fs::write(&file, "original").unwrap();
+    let mut saved = encoded(plan(&file, vec![delete(1)]).unwrap());
+    for provider in ["tree-sitter-custom", "tree-sitter-python"] {
+        saved["sources"][0]["action"]["text"]["reporting"] =
+            json!({"structural":{"provider":provider,"grammar":"installed"}});
+        let plan = decode(&saved).unwrap();
+        assert_eq!(
+            plan.sources().next().unwrap().reporting(),
+            ReportScope::Structural {
+                provider: provider.to_owned(),
+                grammar: GrammarPolicy::Installed,
+            }
+        );
+        assert_eq!(execute(&plan, Mode::Preview).unwrap().text[0].after, "");
+    }
+
+    for name in ["tree-sitter-", "tree-sitter- ", "tree-sitter-two words"] {
+        saved["sources"][0]["action"]["text"]["reporting"]["structural"]["provider"] = json!(name);
+        assert!(decode(&saved).is_err(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_paths_round_trip_without_filesystem_access() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "original").unwrap();
+    let mut saved = encoded(plan(&file, vec![]).unwrap());
+
+    // Not every Unix filesystem can create a directory with this name.
+    let cwd = Path::new(OsStr::from_bytes(b"/work/\xff"));
+    let resolved = cwd.join("file");
+    saved["sources"][0]["first"]["binding"] = json!({
+        "file":"file", "cwd":cwd.as_os_str(), "resolved":resolved.as_os_str()
+    });
+    let loaded = decode(&saved).unwrap();
+    assert_eq!(
+        loaded.sources().next().unwrap().binding().resolved,
+        resolved
+    );
+    assert_eq!(
+        encoded(loaded)["sources"][0]["first"]["binding"]["cwd"],
+        json!(cwd.as_os_str())
+    );
+}

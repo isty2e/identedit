@@ -296,7 +296,8 @@ fn scattered_toml_owners_survive_exactly_while_declared() {
     let input = original(&dir, "s.toml", "a.x = 1\nother = 3\na.y = 2\n");
     let delete_a = remove(json!(["a"]));
     for edits in both_orders(delete_a.clone(), set(json!(["other"]), "4")) {
-        check(&input, &edits, "other = 4\n");
+        let saved = reload(plan_requests(&input, &edits).unwrap());
+        round_trip(&saved, &input, "other = 4\n");
     }
     for edits in both_orders(delete_a, set(json!(["a", "y"]), "5")) {
         assert_eq!(conflict_inputs(&input, &edits), [0, 1]);

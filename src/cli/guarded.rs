@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use serde::Serialize;
@@ -7,17 +7,32 @@ use serde::Serialize;
 use crate::apply::guarded::{Mode, Receipt, execute};
 use crate::cli::diff::DiffResponse;
 use crate::error::IdenteditError;
-use crate::guarded::plan::FixedPlan;
+use crate::guarded::plan::PublishedPlan;
 
-mod patch;
+mod edits;
 mod read;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
     /// Read one version per file, with optional line windows or structural references.
     Read(Box<read::Args>),
+    /// Save a private plan without editing targets. Print a JSON receipt, not the plan.
+    Plan {
+        /// New plan file. Never replaces an existing entry.
+        #[arg(short, long, value_name = "PATH")]
+        output: PathBuf,
+        #[command(flatten)]
+        edits: Box<edits::Args>,
+    },
     /// Commit line, boundary, code and configuration edits against the original files.
-    Patch(Box<patch::Args>),
+    Patch(Box<edits::Args>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename = "planned")]
+struct PlanResponse<'a> {
+    #[serde(flatten)]
+    receipt: PublishedPlan<'a>,
 }
 
 #[derive(Serialize)]
@@ -32,12 +47,16 @@ impl Command {
         match self {
             // Reads use guarded diagnostics but have no edit request positions.
             Self::Read(args) => args.run().map_err(|error| error.with_origins([])),
+            Self::Plan { output, edits } => {
+                let receipt = edits
+                    .bind()
+                    .and_then(|plan| plan.publish(&output))
+                    .map_err(edit_failure)?;
+                super::serialize_response(&PlanResponse { receipt })
+            }
             Self::Patch(args) => {
-                let plan = args
-                    .inputs()
-                    .and_then(FixedPlan::bind)
-                    .map_err(patch_failure)?;
-                let mut receipt = execute(&plan, Mode::Commit).map_err(patch_failure)?;
+                let plan = args.bind().map_err(edit_failure)?;
+                let mut receipt = execute(&plan, Mode::Commit).map_err(edit_failure)?;
                 let diff = DiffResponse::from_changes(crate::apply::CommittedChanges {
                     files: std::mem::take(&mut receipt.text),
                     ..Default::default()
@@ -60,7 +79,7 @@ fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {
     }
 }
 
-fn patch_failure(error: IdenteditError) -> IdenteditError {
+fn edit_failure(error: IdenteditError) -> IdenteditError {
     match error {
         failure @ IdenteditError::GuardedFailure { .. } => failure,
         source => IdenteditError::GuardedFailure {
