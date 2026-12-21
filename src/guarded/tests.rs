@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::plan::{FixedPlan, Origin, ReportScope, Role};
+use super::plan::{FixedPlan, LoadedPlan, Origin, ReportScope, Role};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::apply::guarded::{Mode, execute};
@@ -15,7 +15,9 @@ mod artifact;
 mod config;
 
 fn reload(plan: FixedPlan) -> FixedPlan {
-    FixedPlan::decode(&plan.encode().unwrap()).unwrap()
+    LoadedPlan::decode(&plan.encode().unwrap(), None)
+        .unwrap()
+        .plan
 }
 
 fn plan(file: &Path, edits: Vec<Value>) -> Result<FixedPlan, IdenteditError> {
@@ -145,17 +147,19 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
     fs::remove_file(&link).unwrap();
     symlink(&b, &link).unwrap();
     let plan = reload(plan);
-    let error = execute(&plan, Mode::Commit).unwrap_err();
-    let IdenteditError::GuardedInput { source, origins } = error else {
-        panic!("{error}")
-    };
-    assert_eq!(origins[0].pointer, "/files/1");
-    assert!(matches!(*source,IdenteditError::PathChanged {path} if Path::new(&path) == alias));
+    for mode in [Mode::Preview, Mode::Commit] {
+        let error = execute(&plan, mode).unwrap_err();
+        let IdenteditError::GuardedInput { source, origins } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(origins[0].pointer, "/files/1");
+        assert!(matches!(*source,IdenteditError::PathChanged {path} if Path::new(&path) == alias));
+    }
     assert_eq!(fs::read(first).unwrap(), b"old\n");
     assert_eq!(fs::read(alias).unwrap(), b"old\n");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn hard_links_are_request_conflicts_even_when_created_after_binding() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,7 +170,7 @@ fn hard_links_are_request_conflicts_even_when_created_after_binding() {
     // Put the operands in the opposite order to lock acquisition.
     let entries = |b_edits, a_edits| vec![entry(&b, b_edits), entry(&a, a_edits)];
     let checks = entries(vec![], vec![]);
-    let both = batch(entries(vec![delete(1)], vec![delete(1)])).unwrap();
+    let both = reload(batch(entries(vec![delete(1)], vec![delete(1)])).unwrap());
     let plans = [
         batch(checks.clone()).unwrap(),
         batch(entries(vec![delete(1)], vec![])).unwrap(),
@@ -1184,7 +1188,10 @@ fn both_phases_require_the_lock_and_recheck_the_undisplayed_suffix() {
     for mode in [Mode::Commit, Mode::Preview] {
         assert!(matches!(
             execute(&plan, mode),
-            Err(IdenteditError::FilePreconditionFailed { .. })
+            Err(IdenteditError::StaleText {
+                matches_proposed: false,
+                ..
+            })
         ));
     }
     assert_eq!(fs::read(&file).unwrap(), b"a\nb\nc\r\n");

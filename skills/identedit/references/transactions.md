@@ -1,5 +1,26 @@
 # Transactions and Error Reference
 
+## Preview a saved plan (development builds only)
+
+After [saving a plan](protocol.md#guarded-line-requests-development-builds-only), run this from the original working directory if any target path was relative:
+
+```bash
+cargo run --features guarded -- guarded preview change.plan
+```
+
+Use `-` instead of the path to read the plan from stdin. Preview takes shared locks, checks every target against the saved path and bytes, and reconstructs the edits without reopening the requests. It writes nothing to the targets and releases the locks before returning.
+
+On success, JSON reports `status: "preview"`, `would_change`, `checked_files`, `change_count`, `locations` and `diff.text`. A check-only file counts toward `checked_files`, not `change_count`. This build does not yet report syntax diagnostics or structural changes for the proposed files.
+
+Compare `plan_digest` with the planning receipt. To keep a record of the exact plan you reviewed, save the JSON containing both the digest and the diff. A later preview could read a different plan.
+
+- `--no-diff` omits only `diff`.
+- `--diff` prints just the unified diff on success. Use `--color never` with it for plain text. An empty diff can mean a successful no-op; check the exit status.
+
+A stale file rejects the whole batch. For a text edit, `error.matches_proposed` compares the current bytes with the proposal for the file named in the error. Even `true` says nothing about the other files or who wrote this one. The field is absent for check-only files and when preview cannot verify the path or read the whole file. Inspect the files before replanning.
+
+The development CLI cannot yet commit a saved plan. The 0.9.0 commands below take changesets, not guarded plans.
+
 ## Multi-File Transactions
 
 Compile code or config edits with `edit`, then validate and commit the changeset with `apply`. [Whole-file moves](protocol.md#whole-file-moves) are specified directly in the changeset and use JSON preview, even when combined with text edits to other files.

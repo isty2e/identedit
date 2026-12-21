@@ -169,6 +169,17 @@ pub enum IdenteditError {
     RollbackFailed { message: String },
 
     #[cfg(any(test, feature = "guarded"))]
+    #[error(
+        "File '{}' does not match the planned version. Expected '{expected}', got '{actual}'", path.display()
+    )]
+    StaleText {
+        path: std::path::PathBuf,
+        expected: crate::guarded::source::BaseToken,
+        actual: crate::guarded::source::BaseToken,
+        matches_proposed: bool,
+    },
+
+    #[cfg(any(test, feature = "guarded"))]
     #[error("Plan output '{}': {source}", output.display())]
     PlanPublication {
         output: std::path::PathBuf,

@@ -10,6 +10,8 @@ use fs2::FileExt;
 
 use crate::error::IdenteditError;
 use crate::hash::{ContentHash, hash_bytes};
+#[cfg(windows)]
+use crate::windows_file;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -73,7 +75,7 @@ pub(super) struct PathFingerprint {
     #[cfg(unix)]
     inode: u64,
     #[cfg(windows)]
-    identity: (u64, [u8; 16]),
+    identity: windows_file::FileIdInfo,
     length: u64,
     // Rollback deliberately fails closed if a filesystem changes metadata across rename.
     modified_nanos: Option<u128>,
@@ -131,18 +133,8 @@ impl<'a> ApplyTarget<'a> {
 
     pub(super) fn fingerprint(self) -> Result<PathFingerprint, IdenteditError> {
         #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            };
-            // Query the directory entry without reading through a lock or following a link.
-            OpenOptions::new()
-                .access_mode(0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                .open(self.path)
-                .map_err(|e| IdenteditError::io(self.operand, e))?
-        };
+        let file =
+            windows_file::open_entry(self.path).map_err(|e| IdenteditError::io(self.operand, e))?;
         #[cfg(windows)]
         let metadata = file.metadata();
         #[cfg(not(windows))]
@@ -159,7 +151,7 @@ impl<'a> ApplyTarget<'a> {
         Ok(fingerprint(
             &metadata,
             #[cfg(windows)]
-            windows_identity(&file).map_err(|e| IdenteditError::io(self.operand, e))?,
+            windows_file::query_id(&file).map_err(|e| IdenteditError::io(self.operand, e))?,
         ))
     }
 }
@@ -189,7 +181,7 @@ impl ApplyFileLock {
         let fingerprint = fingerprint(
             &metadata,
             #[cfg(windows)]
-            windows_identity(file).map_err(|e| IdenteditError::io(target.operand, e))?,
+            windows_file::query_id(file).map_err(|e| IdenteditError::io(target.operand, e))?,
         );
         fingerprint.verify(target.operand, target.fingerprint()?)?;
         Ok(LockedOriginal {
@@ -200,32 +192,9 @@ impl ApplyFileLock {
     }
 }
 
-#[cfg(windows)]
-fn windows_identity(file: &File) -> std::io::Result<(u64, [u8; 16])> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-    };
-
-    let mut id = FILE_ID_INFO::default();
-    // SAFETY: the borrowed handle stays open and the buffer matches FileIdInfo.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
-}
-
 fn fingerprint(
     metadata: &fs::Metadata,
-    #[cfg(windows)] identity: (u64, [u8; 16]),
+    #[cfg(windows)] identity: windows_file::FileIdInfo,
 ) -> PathFingerprint {
     let modified_nanos = metadata
         .modified()

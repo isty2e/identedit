@@ -27,12 +27,28 @@ impl FixedPlan {
         };
         serde_json::to_vec(&artifact).map_err(|e| invalid(format!("Cannot encode plan: {e}")))
     }
+}
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Loading plans is not yet exposed by the CLI")
-    )]
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdenteditError> {
+#[derive(Debug)]
+pub(crate) struct LoadedPlan {
+    pub(crate) plan: FixedPlan,
+    pub(crate) digest: blake3::Hash,
+}
+
+impl LoadedPlan {
+    pub(crate) fn decode(
+        bytes: &[u8],
+        expected: Option<blake3::Hash>,
+    ) -> Result<Self, IdenteditError> {
+        let digest = blake3::hash(bytes);
+        if let Some(expected) = expected
+            && expected != digest
+        {
+            return Err(invalid(format!(
+                "Plan digest mismatch: expected {expected}, got {digest}"
+            )));
+        }
+
         let artifact: Artifact<Vec<InputSummary>, Vec<PlannedSource>> = decode_object(bytes)
             .map_err(|e| {
                 invalid(format!(
@@ -56,8 +72,11 @@ impl FixedPlan {
         }
         coverage.check(&artifact.inputs)?;
         Ok(Self {
-            inputs: artifact.inputs,
-            sources,
+            plan: FixedPlan {
+                inputs: artifact.inputs,
+                sources,
+            },
+            digest,
         })
     }
 }

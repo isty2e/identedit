@@ -43,6 +43,9 @@ struct ErrorBody {
     #[cfg(any(test, feature = "guarded"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     publication: Option<Publication>,
+    #[cfg(any(test, feature = "guarded"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches_proposed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<ParseStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +72,8 @@ impl ErrorBody {
             origins: vec![],
             #[cfg(any(test, feature = "guarded"))]
             publication: None,
+            #[cfg(any(test, feature = "guarded"))]
+            matches_proposed: None,
             stage: None,
             suggestion,
             candidates: vec![],
@@ -254,6 +259,13 @@ fn error_response(error: &IdenteditError) -> ErrorResponse {
                     ..ErrorBody::new("ambiguous_target", error.to_string(), Some(suggestion.to_string()))
                 },
             }
+        },
+        #[cfg(any(test, feature = "guarded"))]
+        IdenteditError::StaleText { matches_proposed, .. } => ErrorResponse {
+            error: ErrorBody {
+                matches_proposed: Some(*matches_proposed),
+                ..ErrorBody::new("precondition_failed", error.to_string(), None)
+            },
         },
         IdenteditError::FilePreconditionFailed { .. } => ErrorResponse {
             error: ErrorBody::new(

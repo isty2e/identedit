@@ -17,6 +17,7 @@ use crate::provider::GrammarPolicy;
 mod artifact;
 mod publish;
 
+pub(crate) use artifact::LoadedPlan;
 pub(crate) use publish::PublishedPlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,9 +294,16 @@ impl PlannedSource {
         }
     }
 
-    pub(crate) fn version_mismatch(&self, bytes: &[u8]) -> IdenteditError {
-        let actual = BaseToken::for_bytes(&self.binding().resolved, bytes);
-        self.binding().version_mismatch(self.base, actual)
+    pub(crate) fn version_mismatch(&self, snapshot: &SourceSnapshot) -> IdenteditError {
+        match &self.action {
+            Action::Check => self.binding().version_mismatch(self.base, snapshot.base),
+            Action::Text { result, .. } => IdenteditError::StaleText {
+                path: self.binding().file.clone(),
+                expected: self.base,
+                actual: snapshot.base,
+                matches_proposed: blake3::hash(&snapshot.bytes) == *result,
+            },
+        }
     }
 
     pub(crate) fn splices(&self) -> &[Splice] {
@@ -343,7 +351,9 @@ impl PlannedSource {
                 path: self.binding().file.display().to_string(),
             });
         }
-        snapshot.check(self.base)?;
+        if snapshot.base != self.base {
+            return Err(self.version_mismatch(snapshot));
+        }
         let Action::Text {
             splices, result, ..
         } = &self.action

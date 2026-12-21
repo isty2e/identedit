@@ -12,6 +12,8 @@ fn rejected(output: Output) -> Value {
     let mut response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["status"], "rejected");
     assert!(response.get("plan_digest").is_none());
+    assert!(response.get("would_change").is_none());
+    assert!(response.get("diff").is_none());
     response["error"].take()
 }
 
@@ -46,12 +48,10 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert!(!output.try_exists().unwrap());
 
     let result = plan(json!({"version":1,"files":[{"file":check,"base":"current","edits":[]}]}));
-    assert!(result.status.success(), "{result:?}");
-    assert!(result.stderr.is_empty());
-    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let planned = receipt(result);
     let bytes = fs::read(&output).unwrap();
     assert_eq!(
-        receipt,
+        planned,
         json!({"status":"planned","output":output,"plan_digest":blake3::hash(&bytes).to_string()})
     );
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
@@ -61,12 +61,167 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(output).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&output).unwrap().permissions().mode() & 0o777,
             0o600
         );
     }
+    fs::remove_file(request).unwrap();
+    let preview = || run_identedit(&["guarded", "preview", output.to_str().unwrap()]);
+    let checked = receipt(preview());
+    assert_eq!(checked["status"], "preview");
+    assert_eq!(checked["plan_digest"], planned["plan_digest"]);
+    assert_eq!(checked["checked_files"], 2);
+    assert_eq!(checked["change_count"], 1);
+    assert_eq!(checked["would_change"], true);
+    assert!(checked.get("changed").is_none());
+    assert_eq!(checked["locations"]["entries"][0]["origin"]["input"], 0);
+    assert_eq!(fs::read(&check).unwrap(), [0xff]);
+
+    fs::write(&check, [0xfe]).unwrap();
+    let error = rejected(preview());
+    assert_eq!(error["type"], "precondition_failed");
+    assert!(error.get("matches_proposed").is_none());
+    assert_eq!(fs::read(check).unwrap(), [0xfe]);
     assert_eq!(fs::read(file).unwrap(), b"original");
-    assert_eq!(fs::read(check).unwrap(), [0xff]);
+}
+
+fn receipt(result: Output) -> Value {
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn preview_rejects_legacy_changesets_and_unbound_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "original").unwrap();
+    let legacy = json!({"files":[{
+        "file":file, "expected_file_hash":super::common::hash_text("original"), "operations":[]
+    }]});
+    let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":[]}]});
+    for input in [legacy, request] {
+        let error = rejected(run_identedit_with_stdin(
+            &["guarded", "preview", "-"],
+            &input.to_string(),
+        ));
+        assert_eq!(error["type"], "invalid_request");
+    }
+    assert_eq!(fs::read(file).unwrap(), b"original");
+}
+
+#[test]
+fn preview_views_describe_the_same_plan_bytes_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, saved] = ["file", "plan"].map(|p| dir.path().join(p));
+    fs::write(&file, "first\n").unwrap();
+    let published = receipt(plan_to(&file, &saved));
+    let name = saved.to_str().unwrap();
+    let preview =
+        |flags: &[&str]| run_identedit(&[&["guarded", "preview", name][..], flags].concat());
+
+    let mut json = receipt(preview(&[]));
+    assert_eq!(json["plan_digest"], published["plan_digest"]);
+    let diff = json.as_object_mut().unwrap().remove("diff").unwrap();
+    assert!(diff.get("file_moves").is_none());
+    let text = diff["text"].as_str().unwrap();
+    assert!(text.contains("\n+!\n"), "{text}");
+    let plain = preview(&["--diff", "--color", "never"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(plain.stdout, text.as_bytes());
+    assert_eq!(receipt(preview(&["--no-diff"])), json);
+
+    let input = format!("{}\n", fs::read_to_string(&saved).unwrap());
+    json["plan_digest"] = json!(blake3::hash(input.as_bytes()).to_string());
+    assert_eq!(
+        receipt(run_identedit_with_stdin(
+            &["guarded", "preview", "-", "--no-diff"],
+            &input
+        )),
+        json
+    );
+    for flags in [["--diff", "--no-diff"], ["--color", "always"]] {
+        let usage = preview(&flags);
+        assert!(!usage.status.success());
+        assert!(usage.stdout.is_empty());
+        assert!(!usage.stderr.is_empty());
+    }
+    assert_eq!(fs::read(file).unwrap(), b"first\n");
+}
+
+#[test]
+fn stale_text_is_rejected_even_if_the_proposal_is_already_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, saved] = ["file", "plan"].map(|p| dir.path().join(p));
+    fs::write(&file, []).unwrap();
+    let planned = plan_to(&file, &saved);
+    assert!(planned.status.success(), "{planned:?}");
+    let preview = || run_identedit(&["guarded", "preview", saved.to_str().unwrap(), "--diff"]);
+
+    for current in [b"!", b"\xff"] {
+        fs::write(&file, current).unwrap();
+        let error = rejected(preview());
+        assert_eq!(error["type"], "precondition_failed");
+        assert_eq!(error["matches_proposed"], current == b"!");
+        assert_eq!(fs::read(&file).unwrap(), current);
+    }
+    fs::remove_file(&file).unwrap();
+    assert!(rejected(preview()).get("matches_proposed").is_none());
+    assert!(!file.try_exists().unwrap());
+}
+
+#[test]
+fn preview_checks_the_original_working_directory_only_for_relative_operands() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|p| dir.path().join(p));
+    for folder in [&a, &b] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("file"), "same").unwrap();
+    }
+    let run = |cwd: &Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .current_dir(cwd)
+            .arg("guarded")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let absolute = a.join("file");
+    let absolute = absolute.to_str().unwrap();
+    let observed = super::read(&["--mode", "base", absolute]);
+    let base = observed["files"][0]["base"].as_str().unwrap();
+    for (operand, name) in [("file", "relative"), (absolute, "absolute")] {
+        let saved = dir.path().join(name);
+        let path = saved.to_str().unwrap();
+        receipt(run(
+            &a,
+            &[
+                "plan",
+                operand,
+                "--base",
+                base,
+                "--lines",
+                "1",
+                "1",
+                "--replace",
+                "same",
+                "-o",
+                path,
+            ],
+        ));
+        let args = ["preview", path];
+        let preview = receipt(run(&a, &args));
+        assert_eq!(preview["would_change"], false);
+        assert_eq!(preview["diff"]["text"], "");
+        let elsewhere = run(&b, &args);
+        if operand == "file" {
+            let error = rejected(elsewhere);
+            assert_eq!(error["type"], "path_changed");
+            assert!(error.get("matches_proposed").is_none());
+        } else {
+            assert_eq!(receipt(elsewhere), preview);
+        }
+    }
 }
 
 fn plan_to(file: &Path, output: &Path) -> Output {

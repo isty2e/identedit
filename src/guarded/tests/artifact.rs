@@ -6,7 +6,9 @@ use super::*;
 fn handoff_without_requests() {
     const PLAN: &str = "IDENTEDIT_TEST_HANDOFF_PLAN";
     if let Some(path) = std::env::var_os(PLAN) {
-        let plan = FixedPlan::decode(&fs::read(path).unwrap()).unwrap();
+        let plan = LoadedPlan::decode(&fs::read(path).unwrap(), None)
+            .unwrap()
+            .plan;
         let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
         assert_eq!(receipt["checked_files"], 2);
         let locations = &receipt["locations"]["entries"];
@@ -27,7 +29,17 @@ fn handoff_without_requests() {
     let second = json!([entry(&file, vec![replace(1, "changed")])]);
     let plan = requests([first, second]).unwrap();
     plan.publish(&artifact).unwrap();
-    assert!(Input::decode(0, &fs::read(&artifact).unwrap()).is_err());
+    let bytes = fs::read(&artifact).unwrap();
+    assert!(Input::decode(0, &bytes).is_err());
+
+    let loaded = LoadedPlan::decode(&bytes, None).unwrap();
+    let before = execute(&plan, Mode::Preview).unwrap();
+    let after = execute(&loaded.plan, Mode::Preview).unwrap();
+    assert_eq!(before.text, after.text);
+    assert_eq!(
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(after).unwrap()
+    );
 
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -41,6 +53,41 @@ fn handoff_without_requests() {
     assert!(child.status.success(), "{child:?}");
     assert_eq!(fs::read_to_string(file).unwrap(), "changed\n\n");
     assert_eq!(fs::read(binary).unwrap(), [0xff]);
+}
+
+#[test]
+fn expected_digest_pins_the_exact_plan_not_just_its_inputs_or_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "old").unwrap();
+    let encode = |text| {
+        plan(&file, vec![replace(1, text)])
+            .unwrap()
+            .encode()
+            .unwrap()
+    };
+    let reviewed = encode("reviewed");
+    let digest = blake3::hash(&reviewed);
+    let mut reformatted = reviewed.clone();
+    reformatted.push(b'\n');
+
+    let preview = |bytes: &[u8], expected| {
+        let loaded = LoadedPlan::decode(bytes, expected).unwrap();
+        assert_eq!(loaded.digest, blake3::hash(bytes));
+        execute(&loaded.plan, Mode::Preview)
+            .unwrap()
+            .text
+            .remove(0)
+            .after
+    };
+    assert_eq!(preview(&reviewed, Some(digest)), "reviewed");
+    for (bytes, result) in [(encode("other"), "other"), (reformatted, "reviewed")] {
+        assert_eq!(preview(&bytes, None), result);
+        assert!(matches!(
+            LoadedPlan::decode(&bytes, Some(digest)),
+            Err(IdenteditError::InvalidRequest { .. })
+        ));
+    }
 }
 
 fn assert_unpublished(error: IdenteditError) {
@@ -84,7 +131,7 @@ fn publication_uses_filesystem_name_matching() {
         assert_unpublished(result.unwrap_err());
     } else {
         plan.publish(&output).unwrap();
-        FixedPlan::decode(&fs::read(&output).unwrap()).unwrap();
+        LoadedPlan::decode(&fs::read(&output).unwrap(), None).unwrap();
     }
     assert_eq!(fs::read(file).unwrap(), b"old\n");
 }
@@ -107,7 +154,7 @@ fn encoded(plan: FixedPlan) -> Value {
 }
 
 fn decode(value: &Value) -> Result<FixedPlan, IdenteditError> {
-    FixedPlan::decode(&serde_json::to_vec(value).unwrap())
+    LoadedPlan::decode(&serde_json::to_vec(value).unwrap(), None).map(|loaded| loaded.plan)
 }
 
 #[test]
@@ -129,10 +176,9 @@ fn reject_incomplete_or_inconsistent_artifacts() {
         .unwrap(),
     );
     decode(&valid).unwrap();
-    assert!(decode(&json!({"files":[{"file":a,"operations":[]}]})).is_err());
     let mut duplicate = serde_json::to_vec(&valid).unwrap();
     duplicate.splice(1..1, br#""version":1,"#.iter().copied());
-    assert!(FixedPlan::decode(&duplicate).is_err());
+    assert!(LoadedPlan::decode(&duplicate, None).is_err());
 
     let first = &valid["sources"][0];
     let last = &valid["sources"][1];

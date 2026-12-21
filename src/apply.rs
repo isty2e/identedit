@@ -39,7 +39,7 @@ pub struct ApplyResponse {
     pub(crate) committed_changes: Option<CommittedChanges>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TextPreview {
     pub file: std::path::PathBuf,
     pub before: String,

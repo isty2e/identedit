@@ -16,7 +16,7 @@ use crate::transform::build::build_changeset_with_context;
 
 use super::super::line_patch::{HashlinePatchExecution, execute_hashline_patch_with_preview};
 use super::{ColorMode, PatchArgs, PatchCommandOutput};
-use crate::cli::diff::{DiffResponse, render_file_diff};
+use crate::cli::diff::{DiffResponse, render_file_diff, render_text_diff};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PatchExecution {
@@ -190,13 +190,10 @@ fn run_patch_edit_operation(
     match execution.output {
         PatchOutputMode::Diff { color } => {
             let preview = preview_multi_file_changeset_with_context(&changeset, context)?;
-            Ok(PatchCommandOutput::Text(
-                preview
-                    .files
-                    .iter()
-                    .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
-                    .collect(),
-            ))
+            Ok(PatchCommandOutput::Text(render_text_diff(
+                &preview.files,
+                color,
+            )))
         }
         PatchOutputMode::Json => {
             let response = if execution.dry_run {

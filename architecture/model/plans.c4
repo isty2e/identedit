@@ -10,6 +10,8 @@ model {
       description """
         For forward and inverse plans, check that the output name is free, then recheck every target binding to exclude aliases. Stage privately beside the output. Never replace an existing entry, including a dangling link. If directory sync fails after publication, leave the complete file in place and report publication in [[reports.diagnostic]].
 
+        `LoadedPlan` pairs the fixed plan with the digest of the same input buffer. Check any expected digest before decoding. Never hash a re-encoding or reopen the path to identify what was reviewed.
+
         Decode a versioned sequence of sources with native resolved paths and working directories. Reject legacy versions, inconsistent records, reversed spans and overlaps. Locked preflight checks bounds and results against the actual bytes.
       """
     }

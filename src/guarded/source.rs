@@ -10,8 +10,30 @@ use crate::error::IdenteditError;
 
 #[cfg(unix)]
 pub(super) type FileIdentity = (u64, u64);
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) type FileIdentity = WindowsDuplicateKey;
+#[cfg(not(any(unix, windows)))]
 pub(super) type FileIdentity = PathBuf;
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(super) enum WindowsDuplicateKey {
+    File(u64, [u8; 16]),
+    Path(PathBuf),
+}
+
+#[cfg(any(windows, test))]
+fn windows_duplicate_key(
+    path: &Path,
+    (volume, id): (u64, [u8; 16]),
+) -> std::io::Result<WindowsDuplicateKey> {
+    // MS-FSCC §2.1.10: all zeros or all ones mean no unique 128-bit ID.
+    if id == [0; 16] || id == [0xff; 16] {
+        fs::canonicalize(path).map(WindowsDuplicateKey::Path)
+    } else {
+        Ok(WindowsDuplicateKey::File(volume, id))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BaseToken(blake3::Hash);
@@ -178,7 +200,21 @@ impl Binding {
         Ok((metadata.dev(), metadata.ino()))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub(super) fn duplicate_key(
+        &self,
+        opened: Option<&fs::File>,
+    ) -> Result<FileIdentity, IdenteditError> {
+        use crate::windows_file::{open_entry, query_id};
+        match opened {
+            Some(file) => query_id(file),
+            None => open_entry(&self.resolved).and_then(|file| query_id(&file)),
+        }
+        .and_then(|id| windows_duplicate_key(&self.resolved, id))
+        .map_err(|e| IdenteditError::io(&self.file, e))
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub(super) fn duplicate_key(
         &self,
         _opened: Option<&fs::File>,
@@ -235,6 +271,24 @@ impl SourceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_duplicate_checks_ignore_unavailable_file_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| dir.path().join(name));
+        for path in [&a, &b] {
+            fs::write(path, "same").unwrap();
+        }
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        let alias = dir.path().join("sub/../a");
+        let key = |path: &Path, id| windows_duplicate_key(path, (42, id)).unwrap();
+        for unknown in [[0; 16], [0xff; 16]] {
+            assert_ne!(key(&a, unknown), key(&b, unknown));
+            assert_eq!(key(&a, unknown), key(&alias, unknown));
+        }
+        let valid = 1_u128.to_le_bytes();
+        assert_eq!(key(&a, valid), key(&b, valid));
+    }
 
     #[test]
     fn base_tracks_full_bytes_and_path_but_not_inode() {

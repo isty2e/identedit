@@ -5,7 +5,7 @@ use clap::ValueEnum;
 use serde::Serialize;
 use similar::{Algorithm, ChangeTag, DiffOp, capture_diff, group_diff_ops};
 
-use crate::apply::{CommittedChanges, FileMoveChange};
+use crate::apply::{CommittedChanges, FileMoveChange, TextPreview};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
@@ -24,13 +24,7 @@ pub(crate) struct DiffResponse {
 impl DiffResponse {
     pub(super) fn from_changes(changes: CommittedChanges) -> Self {
         Self {
-            text: changes
-                .files
-                .iter()
-                .map(|file| {
-                    render_file_diff(&file.file, &file.before, &file.after, ColorMode::Never)
-                })
-                .collect(),
+            text: render_text_diff(&changes.files, ColorMode::Never),
             file_moves: changes.file_moves,
         }
     }
@@ -50,6 +44,13 @@ const CYAN: &str = "\x1b[36m";
 const CONTEXT_LINES: usize = 3;
 const MAX_ALIGNMENT_LINES: usize = 20_000;
 const MAX_ALIGNMENT_BYTES: usize = 8 * 1024 * 1024;
+
+pub(super) fn render_text_diff(files: &[TextPreview], color: ColorMode) -> String {
+    files
+        .iter()
+        .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
+        .collect()
+}
 
 pub(super) fn render_file_diff(file: &Path, before: &str, after: &str, color: ColorMode) -> String {
     if before == after {
