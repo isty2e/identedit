@@ -369,18 +369,37 @@ dependencies = [
  "clap",
  "fs2",
  "glob",
+ "identedit-common",
+ "identedit-guarded",
  "libc",
- "libloading",
  "miette",
  "proptest",
  "regex",
  "serde",
  "serde_json",
  "serde_yaml",
- "similar",
  "tempfile",
  "thiserror",
  "toml",
+ "tree-sitter",
+ "tree-sitter-python",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "identedit-common"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "fs2",
+ "libloading",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "thiserror",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -413,6 +432,28 @@ dependencies = [
  "tree-sitter-xml",
  "tree-sitter-yaml",
  "tree-sitter-zsh",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "identedit-guarded"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "clap",
+ "fs2",
+ "glob",
+ "identedit-common",
+ "libc",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tree-sitter",
  "windows-sys 0.61.2",
 ]
 

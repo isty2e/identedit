@@ -35,13 +35,23 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: Check internal dependencies, including test and platform-specific dependencies
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 | jq -e '
+            [.packages[] | .name as $owner
+             | select($owner == "identedit-common" or $owner == "identedit-guarded")
+             | .dependencies[] | select(.source == null)
+             | select($owner != "identedit-guarded" or .name != "identedit-common")
+             | "\($owner) -> \(.name)"]
+            | if length == 0 then true else error(join(", ")) end'
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
       - name: Run Clippy with guarded editing enabled
-        run: cargo clippy --locked --features guarded --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --features guarded --all-targets -- -D warnings
 
   test:
     name: test-${{ matrix.os }}
@@ -65,8 +75,14 @@ jobs:
         with:
           shared-key: test-${{ matrix.os }}
 
-      - name: Run tests
-        run: cargo test --locked
+      - name: Test common without an editing protocol
+        run: cargo test --locked -p identedit-common
+
+      - name: Test guarded without the legacy binary
+        run: cargo test --locked -p identedit-guarded
+
+      - name: Test the default CLI
+        run: cargo test --locked -p identedit
 
       - name: Exercise the guarded CLI
         run: cargo test --locked --features guarded --test guarded

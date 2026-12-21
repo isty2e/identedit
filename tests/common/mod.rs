@@ -8,9 +8,8 @@ use std::process::{Command, Output, Stdio};
 use serde_json::Value;
 use tempfile::Builder;
 
-// Intentionally duplicate the CLI protocol constants instead of importing the
-// implementation. Contract tests must fail if the black-box output drifts from
-// src/hash.rs::HASH_HEX_LEN or src/hashline.rs::HASHLINE_PUBLIC_HEX_LEN.
+// Keep wire widths independent of the implementation so a change in the
+// producer cannot silently change the expected hashes too.
 pub const PROTOCOL_HASH_HEX_LEN: usize = 16;
 pub const LINE_HASH_HEX_LEN: usize = 8;
 

@@ -7,6 +7,7 @@ on:
       - ".github/workflows/release-binaries.yml"
       - "Cargo.lock"
       - "Cargo.toml"
+      - "crates/**"
       - "src/**"
   workflow_dispatch:
 
