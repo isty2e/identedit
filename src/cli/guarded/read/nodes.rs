@@ -26,6 +26,12 @@ pub(super) struct Options {
     /// Inspect one code symbol per file, by local or qualified name.
     #[arg(long, conflicts_with_all = ["kind", "name"])]
     symbol: Option<String>,
+    /// Inspect a configuration entry by path (e.g. services[0].name) or [] for the root.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["kind", "name", "reference", "symbol"])]
+    config_path: Option<String>,
+    /// Select a YAML document by zero-based index in each file.
+    #[arg(long, requires = "config_path", value_name = "N")]
+    document_index: Option<usize>,
     /// Require this file version for a node read.
     #[arg(long)]
     base: Option<BaseToken>,
@@ -54,6 +60,7 @@ impl Options {
             if self.kind.is_some()
                 || self.name.is_some()
                 || self.symbol.is_some()
+                || self.config_path.is_some()
                 || self.base.is_some()
                 || self.reference.is_some()
                 || self.context.is_some()
@@ -69,6 +76,8 @@ impl Options {
             Selection::One(Address::Reference(NodeRef::decode(&read_input(&path)?)?))
         } else if let Some(symbol) = self.symbol {
             Selection::One(Address::symbol(&symbol)?)
+        } else if let Some(path) = self.config_path {
+            Selection::One(Address::config_path(&path, self.document_index)?)
         } else {
             if self.kind.as_deref().is_some_and(|k| k.trim().is_empty()) {
                 return Err(invalid("--kind must not be empty"));

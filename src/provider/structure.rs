@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
@@ -70,17 +72,80 @@ impl Occurrence {
             spans: vec![span],
         }
     }
+}
 
-    fn config(role: Role, shape: Shape, name: Option<String>, span: Span) -> Self {
+enum Layout {
+    Code,
+    SingleDocument,
+    YamlStream,
+}
+
+pub(crate) struct Occurrences {
+    pub(crate) nodes: Vec<Occurrence>,
+    layout: Layout,
+    // A document root has no parent. Keep siblings in source order, including repeated keys.
+    children: HashMap<Option<usize>, Vec<usize>>,
+}
+
+impl Occurrences {
+    fn new(layout: Layout) -> Self {
         Self {
+            nodes: Vec::new(),
+            layout,
+            children: HashMap::new(),
+        }
+    }
+
+    pub(super) fn code(nodes: Vec<Occurrence>) -> Self {
+        Self {
+            nodes,
+            ..Self::new(Layout::Code)
+        }
+    }
+
+    fn add(
+        &mut self,
+        parent: Option<usize>,
+        role: Role,
+        shape: Shape,
+        name: Option<String>,
+        spans: Vec<Span>,
+    ) -> usize {
+        let id = self.nodes.len();
+        self.nodes.push(Occurrence {
             subject: Subject::Config { role, shape },
             name,
-            spans: vec![span],
+            spans,
+        });
+        self.children.entry(parent).or_default().push(id);
+        id
+    }
+
+    pub(crate) fn roots(&self, document_index: Option<usize>) -> Result<&[usize], IdenteditError> {
+        let roots = self.children.get(&None).map_or(&[][..], Vec::as_slice);
+        match (&self.layout, document_index) {
+            (Layout::Code, _) => Err(unsupported(
+                "A configuration path requires a configuration file",
+            )),
+            (Layout::YamlStream, Some(index)) => {
+                roots.get(index).map(std::slice::from_ref).ok_or_else(|| {
+                    unsupported(&format!("YAML document index {index} is out of range"))
+                })
+            }
+            (_, Some(_)) => Err(unsupported("Only YAML supports a document index")),
+            (Layout::SingleDocument, None) if roots.len() > 1 => {
+                Err(unsupported("Expected a single configuration document"))
+            }
+            (_, None) => Ok(roots),
         }
+    }
+
+    pub(crate) fn children(&self, parent: usize) -> &[usize] {
+        self.children.get(&Some(parent)).map_or(&[], Vec::as_slice)
     }
 }
 
-pub(super) fn from_tree(tree: &Tree, source: &[u8]) -> Result<Vec<Occurrence>, IdenteditError> {
+pub(super) fn from_tree(tree: &Tree, source: &[u8]) -> Result<Occurrences, IdenteditError> {
     let root = tree.root_node();
     if tree.language().eq(&tree_sitter_json::LANGUAGE.into()) {
         return json_yaml::json(root, source);
@@ -99,7 +164,7 @@ pub(super) fn from_tree(tree: &Tree, source: &[u8]) -> Result<Vec<Occurrence>, I
     if !valid {
         return Err(unsupported("Invalid byte range in the syntax tree"));
     }
-    Ok(nodes)
+    Ok(Occurrences::code(nodes))
 }
 
 fn span(node: Node<'_>) -> Span {

@@ -13,8 +13,8 @@ pub(super) fn infer_candidate_end(
     lines: &[LineInfo<'_>],
     boundary_line_index: usize,
     boundary: BoundaryKind,
-    line_end: usize,
 ) -> usize {
+    let line_end = lines[boundary_line_index].end;
     match boundary {
         BoundaryKind::HeaderLine => line_end,
         BoundaryKind::Indentation => {

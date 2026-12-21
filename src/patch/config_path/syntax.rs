@@ -1,12 +1,12 @@
 use crate::error::IdenteditError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum PathToken {
+pub(crate) enum PathToken {
     Key(String),
     Index(usize),
 }
 
-pub(super) fn parse_config_path(raw_path: &str) -> Result<Vec<PathToken>, IdenteditError> {
+pub(crate) fn parse_config_path(raw_path: &str) -> Result<Vec<PathToken>, IdenteditError> {
     let path = raw_path.trim();
     if path.is_empty() {
         return Err(IdenteditError::InvalidRequest {
@@ -72,12 +72,6 @@ pub(super) fn parse_config_path(raw_path: &str) -> Result<Vec<PathToken>, Idente
         }
     }
 
-    if tokens.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "Config path cannot be empty".to_string(),
-        });
-    }
-
     Ok(tokens)
 }
 
@@ -107,7 +101,7 @@ pub(super) fn token_display(token: &PathToken) -> String {
     }
 }
 
-pub(super) fn path_tokens_display(path: &[PathToken]) -> String {
+pub(crate) fn path_tokens_display(path: &[PathToken]) -> String {
     let mut output = String::new();
     for token in path {
         match token {

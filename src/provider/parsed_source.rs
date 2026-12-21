@@ -27,7 +27,10 @@ enum Representation<'source> {
         tree: Tree,
         source: &'source [u8],
     },
-    Handles(Vec<SelectionHandle>),
+    Fallback {
+        path: &'source Path,
+        source: &'source str,
+    },
 }
 
 impl<'source> ParsedSource<'source> {
@@ -43,9 +46,9 @@ impl<'source> ParsedSource<'source> {
         }
     }
 
-    pub(super) fn from_handles(handles: Vec<SelectionHandle>) -> Self {
+    pub(super) fn fallback(path: &'source Path, source: &'source str) -> Self {
         Self {
-            representation: Representation::Handles(handles),
+            representation: Representation::Fallback { path, source },
         }
     }
 
@@ -57,23 +60,35 @@ impl<'source> ParsedSource<'source> {
             Representation::Json { path, tree, source } => {
                 super::json::collect_handles(tree, path, source)
             }
-            Representation::Handles(handles) => handles,
+            Representation::Fallback { path, source } => {
+                super::fallback::collect_nodes(source, |span, kind, name, text| {
+                    SelectionHandle::from_parts(
+                        path.to_path_buf(),
+                        span,
+                        kind.into(),
+                        Some(name),
+                        text.into(),
+                    )
+                })
+            }
         }
     }
 
     #[cfg(any(test, feature = "guarded"))]
     pub(crate) fn into_occurrences(
         self,
-    ) -> Result<Vec<super::structure::Occurrence>, crate::error::IdenteditError> {
+    ) -> Result<super::structure::Occurrences, crate::error::IdenteditError> {
         use super::structure::{self, Occurrence};
 
         match self.representation {
             Representation::TreeSitter { tree, source, .. }
             | Representation::Json { tree, source, .. } => structure::from_tree(&tree, source),
-            Representation::Handles(handles) => Ok(handles
-                .into_iter()
-                .map(|h| Occurrence::syntax(h.kind, h.name, h.span))
-                .collect()),
+            Representation::Fallback { source, .. } => {
+                let nodes = super::fallback::collect_nodes(source, |span, kind, name, _| {
+                    Occurrence::syntax(kind.into(), Some(name), span)
+                });
+                Ok(structure::Occurrences::code(nodes))
+            }
         }
     }
 
@@ -85,7 +100,7 @@ impl<'source> ParsedSource<'source> {
             Representation::Json { tree, source, .. } => {
                 super::json::collect_named_nodes(tree, source)
             }
-            Representation::Handles(_) => Err(NameProjectionError::Unsupported),
+            Representation::Fallback { .. } => Err(NameProjectionError::Unsupported),
         }
     }
 }

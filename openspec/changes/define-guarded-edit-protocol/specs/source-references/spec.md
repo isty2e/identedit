@@ -37,6 +37,31 @@ A structural read of a configuration file SHALL expose one reference per display
 - **THEN** the document is a mapping root, `plugins` is a sequence member and its child is an unnamed scalar element
 - **AND** neither the key token nor the literal `["a"]` supplies another reference for the member
 
+### Requirement: Look up a configuration path on the original
+`read --mode node --config-path PATH` SHALL resolve one existing occurrence per file before paging and return its inventory reference and base. It SHALL reject a path combined with a symbol, reference or kind/name filter. Each step selects a direct child by literal decoded key or zero-based sequence index. A missing step rules out that document. A repeated matching key at any step or a failed evaluation SHALL reject the lookup.
+
+#### Scenario: A literal key below an element
+- **WHEN** the caller requests `services[0]["sidecar.port"]`
+- **THEN** the result selects the literal key `sidecar.port` in the first element, not `sidecar` followed by `port`
+- **AND** an empty key `[""]`, a string key `["0"]` and an element index `[0]` are distinct from the root `[]`
+
+#### Scenario: A unique leaf behind a repeated key
+- **WHEN** the caller requests `a.y` in `{"a":{"x":1},"a":{"y":2}}`
+- **THEN** lookup fails at `a` even if only `y` appears on the requested page
+
+### Requirement: Scope paths to configuration documents
+Only YAML paths SHALL accept `--document-index N`. It SHALL select an existing document, counting from zero in each file. Without an index, a query for an existing entry SHALL succeed only if one document matches the complete path and every other document is a definite miss. A missing key, wrong container type or out-of-range element is a miss. Ambiguity or failed evaluation SHALL NOT count as a miss.
+
+#### Scenario: One match among unlike documents
+- **WHEN** one YAML document contains `spec: null` and another contains `spec: {replicas: 2}`
+- **THEN** `spec.replicas` selects the second document's member, but `spec` alone is ambiguous
+- **AND** a duplicate `spec` in the first document blocks unscoped descent but not a request scoped to document 1
+
+#### Scenario: No document versus an empty document
+- **WHEN** a YAML stream has only comments or document end markers (`...`), or a JSON file is empty
+- **THEN** it has no root reference and document zero cannot be selected
+- **AND** an explicit empty YAML document (`---`) has a scalar root, while an empty TOML file has a mapping root
+
 ### Requirement: Match YAML members by scalar key text
 The provider SHALL use the decoded text of a directly written YAML scalar key as the member name. Members without such a key SHALL remain addressable by reference but SHALL NOT match a name filter.
 

@@ -96,6 +96,26 @@ A structural address SHALL resolve to one occurrence, or a supported site for ex
 - **WHEN** the planner cannot resolve a requested symbol because its provider is unavailable
 - **THEN** it rejects the batch without a plan or target writes; an unavailable result diagnostic cannot substitute for selection
 
+### Requirement: Use the same configuration queries and operations in flags and requests
+`plan` and `patch` SHALL use the path lookup rules of `read --mode node`. JSON `config_path` SHALL carry a `path` array of literal string keys and nonnegative integer indices, valid under `current`, plus optional YAML `document_index`. `--replace`, `--delete`, `--append` and `--replace-or-create` SHALL map to `replace`, `delete`, `append` and `replace_or_create`. For operations taking a value, supply it in the target format via a CLI argument, its `-file` option or JSON `text`.
+
+#### Scenario: A typed path in a request
+- **WHEN** the target is `{"config_path":{"path":["services",0,"sidecar.port"]}}`
+- **THEN** it selects the same entry as `--config-path 'services[0]["sidecar.port"]'`
+- **AND** a JSON path expression supplied as a string instead of an array is rejected
+
+### Requirement: Choose the creation scope before lookup
+In a multi-document YAML stream, `replace_or_create` SHALL require a document index even for a unique hit. Creation SHALL add only a missing suffix of keys under a supported mapping. In JSON with only an optional BOM and JSON whitespace, or YAML with no documents, it SHALL instead create the first mapping at EOF for a nonempty path of keys, preserving existing bytes. Parse failure SHALL NOT authorize creation.
+
+#### Scenario: An unintended overwrite
+- **WHEN** only document 0 contains `replicas` and document 1 is an empty mapping
+- **THEN** an unscoped `--replace` can update document 0 but an unscoped `--replace-or-create` fails
+- **AND** `--replace-or-create` with `--document-index 1` creates the key there without changing document 0
+
+#### Scenario: A blocked path is not a missing key
+- **WHEN** descent reaches a scalar, an absent sequence element or a missing suffix containing an index
+- **THEN** creation fails without replacing the scalar or inventing sequence elements
+
 ### Requirement: Address the document root explicitly
 A configuration path with zero segments (`[]`) SHALL select the document root under either `current` or an observed base. The document selection SHALL be unambiguous before operation checks. A missing or blank path SHALL NOT select the root. Creation SHALL require a nonempty missing suffix.
 

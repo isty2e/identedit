@@ -1,32 +1,45 @@
 use tree_sitter::Node;
 
-use super::{Occurrence, Role, Shape, children, span, unsupported};
+use super::{Layout, Occurrences, Role, Shape, children, span, unsupported};
 use crate::error::IdenteditError;
 
-pub(super) fn json(root: Node<'_>, source: &[u8]) -> Result<Vec<Occurrence>, IdenteditError> {
-    collect(children(root), source)
+pub(super) fn json(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
+    collect(Layout::SingleDocument, children(root), source)
 }
 
-pub(super) fn yaml(root: Node<'_>, source: &[u8]) -> Result<Vec<Occurrence>, IdenteditError> {
+pub(super) fn yaml(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
     let documents = children(root)
         .into_iter()
         .filter(|n| n.kind() == "document")
-        .map(|doc| {
+        .filter_map(|doc| {
+            // The grammar wraps a standalone end marker in a document too.
+            // Only an explicit start can supply a root without a value node.
             children(doc)
                 .into_iter()
                 .find(|n| matches!(n.kind(), "block_node" | "flow_node"))
-                .unwrap_or(doc)
+                .or_else(|| {
+                    doc.children(&mut doc.walk())
+                        .any(|n| n.kind() == "---")
+                        .then_some(doc)
+                })
         })
         .collect();
-    collect(documents, source)
+    collect(Layout::YamlStream, documents, source)
 }
 
-// Traverse entries, not parser tokens. The entry owns the range; its value
-// determines the shape and which entries to visit next.
-fn collect(roots: Vec<Node<'_>>, source: &[u8]) -> Result<Vec<Occurrence>, IdenteditError> {
-    let mut pending: Vec<_> = roots.into_iter().rev().map(|n| (Role::Root, n)).collect();
-    let mut nodes = Vec::new();
-    while let Some((role, entry)) = pending.pop() {
+// The entry owns the range; its value determines the shape and direct children.
+fn collect(
+    layout: Layout,
+    roots: Vec<Node<'_>>,
+    source: &[u8],
+) -> Result<Occurrences, IdenteditError> {
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .rev()
+        .map(|n| (None, Role::Root, n))
+        .collect();
+    let mut result = Occurrences::new(layout);
+    while let Some((parent, role, entry)) = pending.pop() {
         let (name, value) = match role {
             Role::Member => (
                 member_name(entry, source)?,
@@ -37,42 +50,26 @@ fn collect(roots: Vec<Node<'_>>, source: &[u8]) -> Result<Vec<Occurrence>, Ident
             }
             _ => (None, Some(entry)),
         };
-        let shape = match value.and_then(unwrap_yaml) {
-            Some(mapping)
-                if matches!(mapping.kind(), "object" | "block_mapping" | "flow_mapping") =>
-            {
-                pending.extend(
-                    children(mapping)
-                        .into_iter()
-                        .rev()
-                        .map(|n| (Role::Member, n)),
-                );
-                Shape::Mapping
+        let (shape, entries) = match value.and_then(unwrap_yaml) {
+            Some(n) if matches!(n.kind(), "object" | "block_mapping" | "flow_mapping") => {
+                (Shape::Mapping, children(n))
             }
-            Some(pair) if pair.kind() == "flow_pair" => {
-                // In a flow sequence, "k: v" is a one-member mapping element.
-                pending.push((Role::Member, pair));
-                Shape::Mapping
+            // In a flow sequence, "k: v" is a one-member mapping element.
+            Some(n) if n.kind() == "flow_pair" => (Shape::Mapping, vec![n]),
+            Some(n) if matches!(n.kind(), "array" | "block_sequence" | "flow_sequence") => {
+                (Shape::Sequence, children(n))
             }
-            Some(sequence)
-                if matches!(
-                    sequence.kind(),
-                    "array" | "block_sequence" | "flow_sequence"
-                ) =>
-            {
-                pending.extend(
-                    children(sequence)
-                        .into_iter()
-                        .rev()
-                        .map(|n| (Role::Element, n)),
-                );
-                Shape::Sequence
-            }
-            _ => Shape::Scalar,
+            _ => (Shape::Scalar, Vec::new()),
         };
-        nodes.push(Occurrence::config(role, shape, name, span(entry)));
+        let id = result.add(parent, role, shape, name, vec![span(entry)]);
+        let child_role = match shape {
+            Shape::Mapping => Role::Member,
+            Shape::Sequence => Role::Element,
+            Shape::Scalar => continue,
+        };
+        pending.extend(entries.into_iter().rev().map(|n| (Some(id), child_role, n)));
     }
-    Ok(nodes)
+    Ok(result)
 }
 
 fn unwrap_yaml(node: Node<'_>) -> Option<Node<'_>> {

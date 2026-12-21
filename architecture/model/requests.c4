@@ -39,7 +39,7 @@ model {
         - `base: Observed(BaseToken) | Current`
         - `edits: Edit[]`
 
-        An empty list contributes a check but permits an incoming text move. Reject numeric coordinates and [[source.node]] with `current` before grouping. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
+        An empty list contributes a check but permits an incoming text move. Reject bare line numbers and [[source.node]] with `current` before grouping. Document and sequence indices are valid query steps under `current`. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
       """
     }
 
@@ -78,23 +78,25 @@ model {
     }
 
     structural = local "Structural edit" {
-      summary "Resolve one occurrence. Check the operation against its role, shape and source representation."
+      summary "Resolve an occurrence or creation site. Check the operation on that target."
       description """
-        - `StructuralAddress = NodeRef | Symbol(Name | ConfigPath) | Selector(kind, name)`
-        - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(value) | ReplaceOrCreate(value)`
+        - `StructuralAddress = NodeRef | Symbol(Name) | ConfigPath | Selector(kind, name)`
+        - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(text) | ReplaceOrCreate(text)`
 
-        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors use roles and only members have names. Reject raw syntax handles and selectors there. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path. It becomes Replace on a match and can bind a missing suffix on a miss. Regex and move operate on code syntax, including comments and strings.
+        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors match roles exactly and member names by glob. Raw syntax addresses are invalid. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings.
       """
     }
 
     config = local "ConfigPath" {
       summary "Document choice · zero or more typed segments"
       description """
-        - `document: Index?`
+        - `document_index: Index?`
         - `path: Segment[]`
         - `Segment = Key(text) | Index(number)`
 
-        Start at the selected document. An explicit `[]` selects its root, including under `current`. A missing or blank path does not. `[\"\"]` names an empty key. Reject ambiguity before checking operation support, including a root query across several documents. Never create a root from an empty path. A reference binds independently of path lookup.
+        Parse the CLI expression once. JSON uses strings for literal keys and nonnegative integers for sequence indices. An explicit `[]` selects the root, including under `current`. A blank or absent path does not. `[\"\"]` names an empty key.
+
+        Only YAML paths accept a zero-based document index. With several documents, require it for `[]` and ReplaceOrCreate. Other unscoped paths need one match and definite misses everywhere else. Operation support cannot break a tie.
       """
     }
 
@@ -119,7 +121,7 @@ model {
     file -> edit "0..*"
     edit -> lineEdit "line"
     edit -> structural "structural"
-    structural -> config "path symbol"
+    structural -> config "path query"
     lineEdit -> fragment "move lines"
     structural -> fragment "move code"
   }

@@ -32,6 +32,19 @@ In YAML, `--name` matches the decoded text of a scalar key. Use `--name ''` for 
 
 Lists omit source text unless you request `--context N` or `--anchors`. `--offset` and `--limit` select entries before adding context. A TOML table can have declarations on both sides of an unrelated section: its `windows` may show only part of the table, but the reference still includes every contributing declaration. A TOML file with only comments lists its root on the last page. An empty TOML file lists its root on the first page with no lines. `--symbol` checks for a unique match in the whole file before displaying a page.
 
+### Looking up a configuration path
+
+For JSON, TOML or YAML, `--config-path` selects one existing entry per file. For example, to read the literal key `sidecar.port` in the first item of `services`:
+
+```bash
+cargo run --quiet --features guarded -- guarded read --mode node \
+  --config-path 'services[0]["sidecar.port"]' --json app.yaml
+```
+
+Use `[]` for the root, `[""]` for an empty key, `["0"]` for a key named `0` and `[0]` for the first item. Each step must be unique before paging. If `a` occurs twice, `a.y` fails even if only one `a` contains `y`. List the members instead and pick a reference.
+
+In a YAML stream, add `--document-index N` to select a document, counting from zero in each file. An empty document (`---`) counts; an end marker (`...`) alone does not. Without an index, exactly one document must match the entire path. A missing key, wrong container or out-of-range index in another document is fine, but a repeated key along the path is ambiguous. To read the root of a multi-document stream, specify the document.
+
 ### Editing a code node
 
 Suppose the method above takes a parameter named `data`. To rename each occurrence of the word `data` in that method, pass the saved reference and base to `guarded patch`. This writes the file immediately:

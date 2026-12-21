@@ -170,7 +170,7 @@ mod tests {
             _path: &'source Path,
             _source: &'source [u8],
         ) -> Result<ParsedSource<'source>, IdenteditError> {
-            Ok(ParsedSource::from_handles(Vec::new()))
+            unreachable!("Provider lookup does not parse files")
         }
 
         fn supports_syntax_validation(&self) -> bool {
