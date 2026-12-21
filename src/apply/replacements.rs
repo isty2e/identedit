@@ -1,11 +1,10 @@
 use std::path::Path;
 
-use crate::changeset::{
-    ChangeOp, FileChange, OpKind, TextChangePreview, TransformTarget, compose_move_text,
-};
+use crate::changeset::{ChangeOp, FileChange, OpKind, TextChangePreview, TransformTarget};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::hash::hash_text;
+use crate::patch::compose_move_text;
 use crate::transform::MatchedChange;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +61,7 @@ pub(super) fn matched_changes_to_replacements(
                         matched.index
                     ),
                 })?;
-                let moved_text = compose_move_text(matched.old_text.clone(), &prefix, &suffix);
+                let moved_text = compose_move_text(matched.old_text.as_str(), &prefix, &suffix);
 
                 replacements.push(ResolvedReplacement {
                     index: matched.index,

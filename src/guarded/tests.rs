@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::plan::{FixedPlan, ReportScope};
+use super::plan::{FixedPlan, Origin, ReportScope, Role};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::apply::guarded::{Mode, execute};
@@ -24,8 +24,19 @@ fn delete(line: usize) -> Value {
 }
 
 fn batch(files: Vec<Value>) -> Result<FixedPlan, IdenteditError> {
-    let request = json!({"version":1, "files":files});
-    FixedPlan::bind(vec![Input::decode(0, request.to_string().as_bytes())?])
+    requests([Value::Array(files)])
+}
+
+fn requests(inputs: impl IntoIterator<Item = Value>) -> Result<FixedPlan, IdenteditError> {
+    let inputs = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(i, files)| {
+            let request = json!({"version":1,"files":files});
+            Input::decode(i, request.to_string().as_bytes())
+        })
+        .collect::<Result<_, _>>()?;
+    FixedPlan::bind(inputs)
 }
 
 fn entry(file: &Path, edits: Vec<Value>) -> Value {
@@ -216,25 +227,26 @@ fn scoped(pattern: &str, replacement: &str) -> Value {
 }
 
 fn plan_requests(original: &SourceSnapshot, edits: &[Value]) -> Result<FixedPlan, IdenteditError> {
-    let inputs = edits
-        .iter()
-        .enumerate()
-        .map(|(i, edit)| {
-            let request = json!({"version":1,"files":[{
-                "file":original.binding.file, "base":original.base.to_string(), "edits":[edit]
-            }]});
-            Input::decode(i, request.to_string().as_bytes()).unwrap()
-        })
-        .collect();
-    FixedPlan::bind(inputs)
+    requests(edits.iter().map(|edit| {
+        json!([{
+            "file":original.binding.file, "base":original.base.to_string(), "edits":[edit]
+        }])
+    }))
 }
 
 fn conflict_inputs(original: &SourceSnapshot, edits: &[Value]) -> Vec<usize> {
-    let error = plan_requests(original, edits).unwrap_err();
+    rejected_origins(plan_requests(original, edits))
+        .into_iter()
+        .map(|o| o.input)
+        .collect()
+}
+
+fn rejected_origins(result: Result<FixedPlan, IdenteditError>) -> Vec<Origin> {
+    let error = result.unwrap_err();
     let IdenteditError::GuardedInput { origins, .. } = error else {
         panic!("{error}")
     };
-    origins.into_iter().map(|o| o.input).collect()
+    origins
 }
 
 fn both_orders(a: Value, b: Value) -> [[Value; 2]; 2] {
@@ -249,6 +261,212 @@ fn contributions(plan: &FixedPlan) -> Vec<(std::ops::Range<usize>, usize)> {
         .iter()
         .map(|s| (s.span.start..s.span.end, s.origin.input))
         .collect()
+}
+
+#[test]
+fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to] = ["z.py", "a.txt"].map(|name| dir.path().join(name));
+    fs::write(&from, "def f(): pass\n").unwrap();
+    fs::write(&to, "x").unwrap();
+    let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
+    let edit = json!({"target":{"symbol":"f"}, "op":{"type":"move", "destination":0,
+        "gap":{"after":{"lines":[1,1]}}, "prefix":"α", "suffix":"\r\n"}});
+    let plan = batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap();
+    let inverse = plan.inverse(&originals).unwrap();
+    let moved = "αdef f(): pass\r\n";
+    let [source, destination] = originals.each_ref().map(|file| &file.binding.resolved);
+    for (path, expected, provider, grammar) in [
+        (
+            source,
+            (Role::Source, Role::Destination),
+            "tree-sitter-python",
+            GrammarPolicy::Bundled,
+        ),
+        (
+            destination,
+            (Role::Destination, Role::Source),
+            "fallback",
+            GrammarPolicy::NoParser,
+        ),
+    ] {
+        let forward = plan.source(path);
+        let undo = inverse.source(path);
+        assert_eq!(
+            forward.reporting(),
+            ReportScope::Structural { provider, grammar }
+        );
+        assert_eq!(undo.reporting(), forward.reporting());
+        let ([write], [reverse]) = (forward.splices(), undo.splices()) else {
+            panic!("expected one leg per file")
+        };
+        assert_eq!(write.origin, Origin::new(0, "/files/1/edits/0"));
+        assert_eq!(reverse.origin, write.origin);
+        assert_eq!((write.role, reverse.role), expected);
+    }
+    assert_eq!(
+        inverse.source(destination).splices()[0].span,
+        Span {
+            start: 1,
+            end: 1 + moved.len()
+        }
+    );
+    fs::write(&to, "stale").unwrap();
+    assert!(execute(&plan, Mode::Commit).is_err());
+    assert_eq!(fs::read(&from).unwrap(), originals[0].bytes);
+    assert_eq!(fs::read(&to).unwrap(), b"stale");
+    fs::write(&to, "x").unwrap();
+    execute(&plan, Mode::Commit).unwrap();
+    assert_eq!(fs::read(&from).unwrap(), b"\n");
+    assert_eq!(fs::read_to_string(&to).unwrap(), format!("x{moved}"));
+    execute(&inverse, Mode::Commit).unwrap();
+    for original in originals {
+        assert_eq!(fs::read(original.binding.file).unwrap(), original.bytes);
+    }
+}
+
+#[test]
+fn opposite_moves_use_request_local_files_and_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.py", "b.py"].map(|name| dir.path().join(name));
+    fs::write(&a, "def f(): pass\n").unwrap();
+    fs::write(&b, "def g(): pass\r\n").unwrap();
+    let transfer = |from: &Path, name: &str, to: &Path, gap: Value| {
+        let edit =
+            json!({"target":{"symbol":name}, "op":{"type":"move", "destination":1, "gap":gap}});
+        json!([entry(from, vec![edit]), entry(to, vec![])])
+    };
+    let ab = transfer(&a, "f", &b, json!({"boundary":"end"}));
+    let ba = transfer(&b, "g", &a, json!({"boundary":"end"}));
+    for (i, files) in both_orders(ab.clone(), ba.clone()).into_iter().enumerate() {
+        let plan = requests(files).unwrap();
+        for (path, source, expected) in
+            [(&a, i, "\ndef g(): pass"), (&b, 1 - i, "\r\ndef f(): pass")]
+        {
+            let original = SourceSnapshot::read(path).unwrap();
+            let file = plan.source(&original.binding.resolved);
+            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+            assert_eq!(file.splices()[0].origin.input, source);
+            assert_eq!(file.splices()[1].origin.input, 1 - source);
+        }
+    }
+    for (i, files) in both_orders(json!([ab[0]]), ba).into_iter().enumerate() {
+        assert_eq!(
+            rejected_origins(requests(files)),
+            [Origin::new(i, "/files/0/edits/0/op/destination")]
+        );
+    }
+    let ab = transfer(&a, "f", &b, json!({"before":{"symbol":"g"}}));
+    let ba = transfer(&b, "g", &a, json!({"before":{"symbol":"f"}}));
+    for files in both_orders(ab, ba) {
+        assert_eq!(
+            rejected_origins(requests(files)),
+            [0, 1].map(|i| Origin::new(i, "/files/0/edits/0"))
+        );
+    }
+}
+
+#[test]
+fn a_destination_claims_only_its_gap_even_through_an_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to, alias] = ["a.py", "b.py", "./b.py"].map(|name| dir.path().join(name));
+    fs::write(&from, "def send(): pass\n").unwrap();
+    fs::write(&to, "def f(): return 1\r\n").unwrap();
+    let original = SourceSnapshot::read(&to).unwrap();
+    let transfer = |gap: Value| {
+        let edit = json!({"target":{"symbol":"send"}, "op":{"type":"move", "destination":1, "gap":gap, "suffix":"\n"}});
+        json!([entry(&from,vec![edit]), {"file":alias,"base":"current","edits":[]}])
+    };
+    let change = json!([entry(&to, vec![scoped("1", "2")])]);
+    let before = transfer(json!({"before":{"selector":{"kind":"function_definition","name":"f"}}}));
+    let after = transfer(json!({"after":{"symbol":"f"}}));
+    let end = transfer(json!({"boundary":"end"}));
+    for (incoming, inside, expected) in [
+        (
+            before.clone(),
+            change.clone(),
+            "def send(): pass\ndef f(): return 2\r\n",
+        ),
+        (
+            after.clone(),
+            json!([entry(&to, vec![scoped("return", "yield")])]),
+            "def f(): yield 1def send(): pass\n\r\n",
+        ),
+        (
+            end.clone(),
+            change.clone(),
+            "def f(): return 2\r\ndef send(): pass\n",
+        ),
+    ] {
+        for files in both_orders(incoming, inside) {
+            let plan = requests(files).unwrap();
+            let file = plan.source(&original.binding.resolved);
+            assert_eq!(file.materialize(&original).unwrap().unwrap(), expected);
+        }
+    }
+    let numbered = transfer(json!({"after":{"lines":[1,1]}}));
+    for (i, files) in both_orders(numbered, change).into_iter().enumerate() {
+        assert_eq!(
+            rejected_origins(requests(files)),
+            [Origin::new(i, "/files/0/edits/0/op/gap/after")]
+        );
+    }
+    let whole = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+    let boundary = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}});
+    for (incoming, other) in [
+        (before, whole),
+        (after, scoped("1", "2")), // The last byte touches the node gap, but not EOF.
+        (end.clone(), boundary),
+        (end, replace(1, "same gap")),
+    ] {
+        for files in both_orders(incoming, json!([entry(&to, vec![other])])) {
+            assert_eq!(
+                rejected_origins(requests(files)),
+                [0, 1].map(|i| Origin::new(i, "/files/0/edits/0"))
+            );
+        }
+    }
+}
+
+#[test]
+fn identical_bytes_retain_both_claims_and_roles_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("calls.py");
+    fs::write(&file, "f()()").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let lists = super::nodes::Selection::Inventory {
+        kind: Some("argument_list".into()),
+        name: None,
+    }
+    .read(
+        &original,
+        &crate::provider::ProviderRegistry::default(),
+        None,
+    )
+    .unwrap();
+    let first = &lists
+        .nodes
+        .iter()
+        .find(|n| n.reference.spans[0].start == 1)
+        .unwrap()
+        .reference;
+    let edit = json!({"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
+    let plan = plan(&file, vec![edit.clone()]).unwrap();
+    let (undo, result) = round_trip(&plan, &original, "f()()");
+    check_double_inversion(&plan, &undo, result);
+    let source = plan.source(&original.binding.resolved);
+    assert!(matches!(source.reporting(), ReportScope::Structural { .. }));
+    assert_eq!(contributions(&plan), [(1..3, 0), (5..5, 0)]);
+    assert_eq!(contributions(&undo), [(1..1, 0), (3..5, 0)]);
+    let receipt = serde_json::to_value(execute(&undo, Mode::Commit).unwrap()).unwrap();
+    assert_eq!(receipt["changed"], false);
+    let locations = &receipt["locations"]["entries"];
+    assert_eq!(locations[0]["role"], "destination");
+    assert_eq!(locations[1]["role"], "source");
+    let tail = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}});
+    for edits in both_orders(edit, tail) {
+        assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
+    }
 }
 
 #[test]
@@ -333,10 +551,7 @@ fn mixed_claims_reject_touching_gaps_and_overlaps_before_writes() {
         (delete(2), scoped("$", "x")),
     ] {
         for edits in both_orders(a, b) {
-            let error = plan(&file, edits.into()).unwrap_err();
-            let IdenteditError::GuardedInput { origins, .. } = error else {
-                panic!("{error}")
-            };
+            let origins = rejected_origins(plan(&file, edits.into()));
             assert_eq!(
                 origins.into_iter().map(|o| o.pointer).collect::<Vec<_>>(),
                 ["/files/0/edits/0", "/files/0/edits/1"]

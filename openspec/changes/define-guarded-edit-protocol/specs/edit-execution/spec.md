@@ -37,11 +37,12 @@ The effect count SHALL include one per text file whose final bytes differ from i
 - **THEN** the batch counts three checked sources and two changes regardless of how many directory entries differ
 
 ### Requirement: Preserve reporting scope across execution paths
-JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Structural edits, including configuration operations and both legs of a fragment move, SHALL request both reports even on a no-op. Plain line and boundary edits alone, checks and whole-file moves SHALL request neither. Saved and inverse plans SHALL preserve the policy and scope.
+JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request both reports even on a no-op. Line edits (including moves), boundary inserts, checks and whole-file moves alone SHALL request neither. Saved and inverse plans SHALL preserve this scope and policy.
 
 #### Scenario: Same inserted bytes, different operation
-- **WHEN** moving a function to another file's end would insert the same bytes as an independent plain end insertion
-- **THEN** the move requests observations at both ends, but the plain insertion alone requests none at its destination
+- **WHEN** moving a one-line function to an empty file by reference or by line number would insert the same bytes
+- **THEN** the code move requests observations in both files, while the line move alone requests none
+- **AND** adding a separate structural edit in the source of the line move requests both reports there only
 
 #### Scenario: Create the first configuration entry
 - **WHEN** creation inserts the first key into either an empty JSON file or `{}`
@@ -69,7 +70,7 @@ Each report SHALL distinguish checked results (including no findings), unavailab
 - **THEN** the affected observations report unavailability without reselecting targets or blocking the write
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full text diff and ordered whole-file moves unless suppressed. Suppressing the diff SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. A text-only diff SHALL be a preview of text edits only.
+JSON preview and commit SHALL include the full text diff and ordered whole-file moves unless suppressed. Suppressing the diff SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. A text-only preview SHALL include line and code moves as text edits and SHALL refuse any batch with a whole-file move.
 
 #### Scenario: Mixed batch
 - **WHEN** a batch edits text and moves a binary file

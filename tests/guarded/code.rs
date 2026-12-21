@@ -117,6 +117,100 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
 }
 
 #[test]
+fn move_flags_use_the_original_line_gap_without_adding_a_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let path = file.to_str().unwrap();
+    let source = "def f(): pass\r\n  # next\r\nx";
+    fs::write(path, source).unwrap();
+    let page = read(&["--mode", "line", "--anchors", path]);
+    let base = page["files"][0]["base"].as_str().unwrap();
+    let anchor = page["files"][0]["anchors"][1].as_str().unwrap();
+    for (guard, side, line, expected) in [
+        (
+            &["--base", base][..],
+            "--move-after",
+            "3",
+            "\r\n  # next\r\nxdef f(): pass",
+        ),
+        (
+            &["--current"][..],
+            "--move-before",
+            anchor,
+            "\r\ndef f(): pass  # next\r\nx",
+        ),
+    ] {
+        fs::write(path, source).unwrap();
+        let output = run_identedit(
+            &[
+                &["guarded", "patch", path][..],
+                guard,
+                &["--symbol", "f", side, line],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("empty.sh");
+    let code = dir.path().join("code.py");
+    let source = "cat <<EOF\nEOF\ntrue\n";
+    fs::write(&script, source).unwrap();
+    fs::write(&code, "def f(): pass\n").unwrap();
+    let page = read(&[
+        "--mode",
+        "node",
+        "--kind",
+        "heredoc_body",
+        script.to_str().unwrap(),
+    ]);
+    let file = &page["files"][0];
+    let empty = json!({"reference":file["nodes"][0]["reference"]});
+    let bad = json!({"version":1,"files":[{"file":script,"base":file["base"],"edits":[
+        {"target":empty,"op":{"type":"move","destination":0,"gap":{"boundary":"end"},"prefix":"!"}}
+    ]}]});
+    assert_eq!(rejected(bad)["type"], "invalid_request");
+    assert_eq!(fs::read_to_string(&script).unwrap(), source);
+    let request = json!({"version":1,"files":[
+        {"file":code,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+            "type":"move","destination":1,"gap":{"after":empty},"suffix":"\n"}}]},
+        {"file":script,"base":file["base"],"edits":[]}
+    ]});
+    let receipt = patch_json(&request);
+    assert_eq!(receipt["change_count"], 2);
+    assert_eq!(fs::read(&code).unwrap(), b"\n");
+    assert_eq!(
+        fs::read_to_string(&script).unwrap(),
+        "cat <<EOF\ndef f(): pass\nEOF\ntrue\n"
+    );
+}
+
+#[test]
+fn moving_to_an_alias_of_the_cut_boundary_reports_one_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.py");
+    let alias = dir.path().join("./a.py");
+    let source = "def f(): pass\n";
+    fs::write(&file, source).unwrap();
+    let error = rejected(json!({"version":1,"files":[
+        {"file":file,"base":"current","edits":[]},
+        {"file":alias,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+            "type":"move","destination":0,"gap":{"after":{"symbol":"f"}}}}]}
+    ]}));
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/1/edits/0"}])
+    );
+    assert!(error["message"].as_str().unwrap().contains("13"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+}
+
+#[test]
 fn rename_and_member_edits_resolve_on_one_original_in_either_order() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");

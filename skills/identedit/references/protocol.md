@@ -23,7 +23,7 @@ Each request needs at least one file. Every entry must supply its own base, even
 All edits to that file use the same original bytes. No edit sees the result of an earlier one.
 You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) in the same request.
 
-An entry with `"edits":[]` still checks its base. A file with only checks needs read access and a shared lock.
+An entry with `"edits":[]` still checks its base. If a file has neither local edits nor incoming moves, read access and a shared lock suffice.
 A text commit requires read and write access and an exclusive lock, even if the edits cancel and nothing is written.
 The installed 0.9.0 commands below use a different protocol.
 
@@ -49,7 +49,7 @@ Use `--current` with `--anchors` or `--boundary`. In JSON, `"base":"current"` al
 Matching anchors allow changes between the endpoints before binding.
 Use the token from `guarded read` to reject a different resolved path or any change to the file’s bytes, even outside the displayed lines.
 Missing bases, duplicate or unknown fields, nulls and conflicting inputs are errors.
-Conflicts list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
+Conflicts between edits list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
 The diff and locations use the first spelling of a file. Lock and version errors identify the failing operand.
 
 For [insertions](line-editing.md#guarded-insertions), choose a single original line or a file boundary:
@@ -86,6 +86,8 @@ Use the [same request envelope and receipt](#guarded-line-requests-development-b
 Each `target` selects one code node. Use a `symbol` as above, `{"selector":{"kind":"function_definition","name":"process_*"}}`, or `{"reference":…}` with the complete [node reference](structural-pipeline.md#node-references-in-a-development-build). References require the file's observed `base`. Queries also accept `"current"` and must match uniquely across the file.
 
 `replace`, `delete`, `insert_before` and `insert_after` use the same `op` fields as line edits. Node text is literal: no indentation or newline adjustments. `scoped_regex` contributes one location per match on the original node, including matches in strings and comments. A zero-width match claims an insertion gap.
+
+A [code move](structural-pipeline.md#moving-a-code-fragment) contributes two locations with one origin and roles `source` and `destination`, even when the final bytes stay the same. If the insertion touches its own cut, the error reports that origin once and gives the gap’s byte offset.
 
 Disjoint matches compose in either order. Replacing the whole method conflicts with either substitution, even if the replacement repeats the original text. An insertion conflicts with another insertion at the same gap or with a rewrite touching it. A line rewrite blocks insertions from the start of the first line through the end of the last, including inside or just after its terminator. Any conflict rejects the whole batch before writing.
 

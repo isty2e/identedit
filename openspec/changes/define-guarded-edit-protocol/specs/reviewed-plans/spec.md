@@ -84,6 +84,11 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **THEN** the inverse attributes both legs to the same original request, with `b.py` as source and `a.py` as destination
 - **AND** its source covers the inserted bytes including affixes and its destination names the gap left in `a.py`
 
+#### Scenario: Undo a line move across mixed endings
+- **WHEN** moving line 2 of `"A\rM\n\nZ"` to the end of `"X\r\n"` leaves `"A\r\r\nZ"` and `"X\r\nM\r\n"`
+- **THEN** the inverse removes `"M\r\n"` from the second file and replaces `[2,3)` in the first with `"M\n"`
+- **AND** these edits share the original move’s origin, with the second file as source and the first as destination
+
 #### Scenario: Move chain with an intervening change
 - **WHEN** `A` moves to `B` and `B` moves to a previously absent `C`
 - **THEN** the inverse restores both original files and leaves `C` absent on matching inputs
@@ -111,7 +116,7 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **AND** recovery uses only the effects that became visible, not the inverse of the complete batch
 
 ### Requirement: Diagnose stale input without claiming prior success
-A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, moves, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
+A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, whole-file moves, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
 
 #### Scenario: Lost receipt
 - **WHEN** a text edit took effect but the caller never received the receipt and tries the same plan again

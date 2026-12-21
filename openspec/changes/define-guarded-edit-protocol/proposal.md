@@ -6,8 +6,9 @@ An agent can preview an edit in one checkout and apply it to another with identi
 
 ## What Changes
 
-- **BREAKING**: Return a reusable file version with compact numbered source. Distinguish edits against that observation from edits against the current file.
+- **BREAKING**: Return a reusable file version with compact numbered source. Show the full line range of a code match even on a partial page. Distinguish edits against that observation from edits against the current file.
 - **BREAKING**: Compose requests before rendering changes. Replace `edit` and saved-plan `merge` with `plan` over one or more requests. Let `patch` run the same batch immediately, including multi-file edits.
+- Move a block of lines or an exact code fragment without copying its body into the request. Lines use the destination's line endings. A code fragment stays literal. Neither operation infers which comments or decorators belong to a declaration.
 - **BREAKING**: Resolve code symbols, configuration paths and observed references through the same selection step. Configuration references identify members, elements and roots rather than raw syntax nodes. One reference can cover several ranges without claiming the text between them, or distinguish entries that share a path.
 - **BREAKING**: Report findings about the proposed syntax in preview and commit results instead of treating them as write failures. Keep source conditions, selection, conflict and operation checks mandatory.
 - **BREAKING**: Bind saved plans to paths, exact input versions and fixed effects. Use `preview` to inspect a plan and `apply` to execute it, with an option to require the exact plan reviewed. Reject old changesets rather than guessing their missing conditions.
@@ -29,6 +30,6 @@ None. This is the first OpenSpec change for the project.
 
 ## Impact
 
-With `--features guarded`, the development build can read line windows and [node references](../../../skills/identedit/references/structural-pipeline.md#node-references-in-a-development-build). `guarded patch` combines line, file-boundary and [code edits](../../../skills/identedit/references/protocol.md#guarded-code-requests-development-builds-only) across files. Preview and inversion operate on in-memory plans in tests. The published CLI and protocol remain in force until cutover. Installation and release are separate decisions.
+With `--features guarded`, the development build can read line windows and [node references](../../../skills/identedit/references/structural-pipeline.md#node-references-in-a-development-build). `guarded patch` combines line, file-boundary and [code edits](../../../skills/identedit/references/protocol.md#guarded-code-requests-development-builds-only) across files, including [literal code moves](../../../skills/identedit/references/structural-pipeline.md#moving-a-code-fragment). Preview and inversion operate on in-memory plans in tests. The published CLI and protocol remain in force until cutover. Installation and release are separate decisions.
 
-The change affects CLI users, scripts, saved changesets, agent guidance, and the Rust paths for selection, planning, preflight and reporting. Callers that need to combine or replan work must keep their requests. No background service, new runtime tool, grammar installation change or project-wide compiler check is proposed.
+For 0.10.0, replace the 0.9.0 editing paths rather than shipping two planners or a compatibility mode. The [cutover](design.md#migration-plan) covers scripts, saved changesets, agent guidance and the Rust modules they use. Callers that combine or replan work must keep their requests. No background service, new runtime tool, grammar installation change or project-wide compiler check is proposed.

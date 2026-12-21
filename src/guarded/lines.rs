@@ -4,7 +4,7 @@ use crate::hashline::{compute_line_hash, source_line_spans};
 
 use super::compose::{ResolvedWrite, conflict};
 use super::invalid;
-use super::request::{Edge, EditPosition, LineEdit, LineRange};
+use super::request::{Content, Edge, EditPosition, LineEdit, LineRange};
 
 struct Claim {
     // Half-open ranges between original line boundaries. An insertion occupies one gap.
@@ -17,7 +17,6 @@ enum Write {
     Replace(String),
     Delete,
     InsertLines(String),
-    InsertLiteral(String),
 }
 
 impl Claim {
@@ -67,6 +66,12 @@ impl<'a> Lines<'a> {
         Ok(first - 1..last)
     }
 
+    pub(super) fn gap(&self, lines: &LineRange, edge: Edge) -> Result<usize, IdenteditError> {
+        let row = self.resolve(lines)?.start;
+        let span = self.spans[row];
+        Ok(edge.offset(span.start, span.end))
+    }
+
     fn claim(&self, edit: LineEdit, position: EditPosition) -> Result<Claim, IdenteditError> {
         let resolve = |lines: &LineRange| {
             self.resolve(lines)
@@ -77,18 +82,8 @@ impl<'a> Lines<'a> {
             LineEdit::Delete(lines) => (resolve(&lines)?, Write::Delete),
             LineEdit::InsertLines(lines, edge, text) => {
                 let line = resolve(&lines)?;
-                let gap = match edge {
-                    Edge::Start => line.start,
-                    Edge::End => line.end,
-                };
+                let gap = edge.offset(line.start, line.end);
                 (gap..gap, Write::InsertLines(text))
-            }
-            LineEdit::InsertLiteral(edge, text) => {
-                let gap = match edge {
-                    Edge::Start => 0,
-                    Edge::End => self.spans.len(),
-                };
-                (gap..gap, Write::InsertLiteral(text))
             }
         };
         Ok(Claim {
@@ -109,7 +104,7 @@ impl<'a> Lines<'a> {
     pub(super) fn compose(
         &self,
         edits: Vec<(EditPosition, LineEdit)>,
-    ) -> Result<Vec<ResolvedWrite>, IdenteditError> {
+    ) -> Result<impl Iterator<Item = ResolvedWrite>, IdenteditError> {
         let mut claims = edits
             .into_iter()
             .map(|(position, edit)| self.claim(edit, position))
@@ -125,8 +120,6 @@ impl<'a> Lines<'a> {
         let mut previous = None;
         let mut next = 0;
         let mut splices = Vec::with_capacity(claims.len());
-        let mut prefix = None;
-        let mut tail = None;
         for Claim {
             rows,
             position,
@@ -181,20 +174,6 @@ impl<'a> Lines<'a> {
                     String::new()
                 }
                 Write::InsertLines(text) => self.insert_lines(first, text),
-                Write::InsertLiteral(replacement) => {
-                    let splice = ResolvedWrite {
-                        span,
-                        replacement,
-                        position,
-                        logical_end,
-                    };
-                    if first == 0 {
-                        prefix = Some(splice);
-                    } else {
-                        tail = Some(splice);
-                    }
-                    continue;
-                }
             };
             splices.push(ResolvedWrite {
                 span,
@@ -204,11 +183,12 @@ impl<'a> Lines<'a> {
             });
         }
         self.separate_breaks(&mut splices);
-        if let Some(prefix) = prefix {
-            splices.insert(0, prefix);
-        }
-        splices.extend(tail);
-        Ok(splices)
+        Ok(splices.into_iter().map(|write| ResolvedWrite {
+            position: write.position,
+            span: write.span,
+            replacement: Content::Edit(write.replacement),
+            logical_end: write.logical_end,
+        }))
     }
 
     fn insert_lines(&self, gap: usize, text: String) -> String {
@@ -243,7 +223,7 @@ impl<'a> Lines<'a> {
     }
 
     // CRLF is one break inside a fragment. Across fragments it would swallow a row.
-    fn separate_breaks(&self, splices: &mut [ResolvedWrite]) {
+    fn separate_breaks(&self, splices: &mut [ResolvedWrite<String>]) {
         let mut edits = splices.iter_mut().peekable();
         let mut cursor = 0;
         let mut ends_cr = false;

@@ -6,9 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::changeset::{
-    EditOperation, FileChange, MultiFileChangeset, OpKind, TransformTarget, compose_move_text,
-};
+use crate::changeset::{EditOperation, FileChange, MultiFileChangeset, OpKind, TransformTarget};
 use crate::error::IdenteditError;
 use crate::execution_context::ExecutionContext;
 use crate::handle::SelectionHandle;
@@ -17,7 +15,8 @@ use crate::hash::{ContentHash, hash_text};
 use crate::patch::config_path::{
     ConfigPathOperation, ConfigPathRequest, MissingPathPolicy, resolve_config_path_operations,
 };
-use crate::patch::scoped_regex::{compile_scoped_regex, rewrite_scoped_node_text};
+use crate::patch::scoped_regex::rewrite_scoped_node_text;
+use crate::patch::{compile_scoped_regex, compose_move_text};
 use crate::transform::build::build_changeset_with_context_indexed;
 use crate::transform::resolve::resolve_target_in_handles;
 

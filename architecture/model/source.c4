@@ -37,7 +37,9 @@ model {
         - `file: Operand`
         - `base: BaseToken`
         - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[])`
-        - `NodeHit = { reference: NodeRef, name: Text?, windows: LineWindow[] }`
+        - `NodeHit = { reference: NodeRef, name: Text?, covering_lines: [LineNo, LineNo]?, windows: LineWindow[] }`
+
+        For a nonempty code span `[s,e)`, show the inclusive lines of bytes `s` and `e-1` from the original line index. Keep the range independent of windows, context and the reference. Omit it for gaps and settings. The caller can reuse or adjust it with the file's base for a line edit.
 
         One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Merge overlapping windows within each hit, never across references. Do not repeat the file or base per row.
 

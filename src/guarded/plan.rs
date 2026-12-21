@@ -1,22 +1,35 @@
 use std::cell::OnceCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::compose::compose;
+use super::compose::{BoundEdits, Fragments};
 use super::invalid;
 pub(crate) use super::request::Origin;
-use super::request::{Base, FilePosition, Input, InputId, TextEdit};
+use super::request::{Base, EditPosition, FilePosition, Input, InputId, TextEdit};
 use super::source::{BaseToken, Binding, FileIdentity, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
-use crate::provider::{GrammarPolicy, ProviderRegistry};
+use crate::provider::GrammarPolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Role {
     Edit,
+    Source,
+    Destination,
+}
+
+impl Role {
+    fn inverse(self) -> Self {
+        match self {
+            Self::Edit => Self::Edit,
+            Self::Source => Self::Destination,
+            Self::Destination => Self::Source,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +59,26 @@ enum Action {
     },
 }
 
+impl Action {
+    fn compose(
+        edits: Option<BoundEdits<'_>>,
+        fragments: &Fragments<'_>,
+    ) -> Result<Self, IdenteditError> {
+        let Some(edits) = edits else {
+            return Ok(Self::Check);
+        };
+        let text = edits.text;
+        let reporting = edits.reporting;
+        let splices = edits.compose(fragments)?;
+        let result = blake3::hash(render(text, &splices, None)?.as_bytes());
+        Ok(Self::Text {
+            splices,
+            reporting,
+            result,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct FixedPlan {
     inputs: Vec<InputId>,
@@ -66,10 +99,10 @@ pub(crate) struct PlannedSource {
     action: Action,
 }
 
-struct Entry {
-    operand: Operand,
-    base: Base,
-    edits: Vec<TextEdit>,
+struct Group {
+    original: SourceSnapshot,
+    operands: Vec<Operand>,
+    edits: Vec<(EditPosition, TextEdit)>,
 }
 
 #[derive(Default)]
@@ -101,7 +134,7 @@ impl FixedPlan {
         if inputs.is_empty() {
             return Err(invalid("A patch needs at least one request"));
         }
-        let mut groups = BTreeMap::<PathBuf, Vec<Entry>>::new();
+        let mut groups = BTreeMap::<PathBuf, Group>::new();
         let mut ids = Vec::with_capacity(inputs.len());
         for (ordinal, input) in inputs.into_iter().enumerate() {
             if ordinal != input.id.ordinal {
@@ -111,22 +144,62 @@ impl FixedPlan {
             for (position, file) in input.files {
                 let binding = Binding::resolve(&file.file)
                     .map_err(|e| e.with_origins([position.origin()]))?;
-                groups
-                    .entry(binding.resolved.clone())
-                    .or_default()
-                    .push(Entry {
-                        operand: Operand { binding, position },
-                        base: file.base,
-                        edits: file.edits,
-                    });
+                let group = match groups.entry(binding.resolved.clone()) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        let original = SourceSnapshot::read_bound(binding.clone())
+                            .map_err(|e| e.with_origins([position.origin()]))?;
+                        slot.insert(Group {
+                            original,
+                            operands: Vec::new(),
+                            edits: Vec::new(),
+                        })
+                    }
+                };
+                if let Base::Observed(expected) = file.base
+                    && group.original.base != expected
+                {
+                    return Err(binding
+                        .version_mismatch(expected, group.original.base)
+                        .with_origins([position.origin()]));
+                }
+                group.operands.push(Operand { binding, position });
+                group.edits.extend(file.edits);
             }
         }
 
+        // A destination can sort before its source or send another fragment back.
         let registry = OnceCell::new();
-        let sources = groups
-            .into_iter()
-            .map(|(path, entries)| Ok((path, PlannedSource::bind(entries, &registry)?)))
-            .collect::<Result<_, IdenteditError>>()?;
+        let mut fragments = Fragments::new();
+        let mut bound = Vec::with_capacity(groups.len());
+        for group in groups.values_mut() {
+            let edits = BoundEdits::resolve(
+                &group.original,
+                std::mem::take(&mut group.edits),
+                &registry,
+                &mut fragments,
+            )?;
+            bound.push((
+                std::mem::take(&mut group.operands),
+                group.original.base,
+                edits,
+            ));
+        }
+
+        let mut sources = BTreeMap::new();
+        for (mut operands, base, edits) in bound {
+            let first = operands.remove(0);
+            let action = Action::compose(edits, &fragments)?;
+            sources.insert(
+                first.binding.resolved.clone(),
+                PlannedSource {
+                    first,
+                    aliases: operands,
+                    base,
+                    action,
+                },
+            );
+        }
         let plan = Self {
             inputs: ids,
             sources,
@@ -179,56 +252,6 @@ impl FixedPlan {
 }
 
 impl PlannedSource {
-    fn bind(
-        entries: Vec<Entry>,
-        registry: &OnceCell<ProviderRegistry>,
-    ) -> Result<Self, IdenteditError> {
-        let first = &entries[0].operand;
-        let snapshot = SourceSnapshot::read_bound(first.binding.clone())
-            .map_err(|e| e.with_origins([first.position.origin()]))?;
-        let mut operands = Vec::with_capacity(entries.len());
-        let mut edits = Vec::new();
-        for entry in entries {
-            let Operand { binding, position } = &entry.operand;
-            if let Base::Observed(expected) = entry.base
-                && snapshot.base != expected
-            {
-                return Err(binding
-                    .version_mismatch(expected, snapshot.base)
-                    .with_origins([position.origin()]));
-            }
-            edits.extend(
-                entry
-                    .edits
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, edit)| (position.edit(index), edit)),
-            );
-            operands.push(entry.operand);
-        }
-        let first = operands.remove(0);
-        let action = if edits.is_empty() {
-            Action::Check
-        } else {
-            let text = snapshot
-                .text()
-                .map_err(|e| e.with_origins([edits[0].0.origin()]))?;
-            let (splices, reporting) = compose(&snapshot, text, edits, registry)?;
-            let result = blake3::hash(render(text, &splices, None)?.as_bytes());
-            Action::Text {
-                splices,
-                reporting,
-                result,
-            }
-        };
-        Ok(Self {
-            first,
-            aliases: operands,
-            base: snapshot.base,
-            action,
-        })
-    }
-
     pub(crate) fn binding(&self) -> &Binding {
         &self.first.binding
     }
@@ -347,7 +370,7 @@ fn render(
                 },
                 replacement: removed.to_owned(),
                 origin: splice.origin.clone(),
-                role: splice.role,
+                role: splice.role.inverse(),
             });
         }
         cursor = end;

@@ -50,6 +50,36 @@ If the parser rejects the original file, the whole batch fails. Use a [line edit
 
 For multiple edits to one method, see the [guarded code request](protocol.md#guarded-code-requests-development-builds-only). To keep a blank line when removing text, [replace the line instead](protocol.md#choosing-between-line-and-code-edits).
 
+### Moving a code fragment
+
+Use `--move-before LINE` or `--move-after LINE` to move a code node within a file. Give one original line number with `--base`, or a `LINE:HASH` anchor with `--base` or `--current`. The gap is before the line’s indentation or after its line break. If the last line has no break, moving after it appends the fragment directly to its text.
+
+For a different file, a node or file boundary, or extra text around the fragment, use `--request`. Suppose `a.py` contains `def f(): pass` and `b.py` contains `def g(): pass`, each with a final newline. This command immediately moves `f` before `g` and adds one LF after `f`:
+
+```bash
+cargo run --quiet --features guarded -- guarded patch --request - <<'JSON'
+{"version":1,"files":[
+  {"file":"a.py","base":"current","edits":[
+    {"target":{"symbol":"f"},"op":{"type":"move","destination":1,
+      "gap":{"before":{"symbol":"g"}},"suffix":"\n"}}
+  ]},
+  {"file":"b.py","base":"current","edits":[]}
+]}
+JSON
+```
+
+Only the selected bytes move. The original newline stays in `a.py`, leaving one blank line. Indentation, decorators and comments outside the span stay behind too. Inspect the span first if they matter.
+
+`destination` indexes this request’s `files` from zero, even when combining requests. Specify it even when moving within the same entry. Each entry supplies its own base. The destination must already exist and contain UTF-8 text.
+
+Choose one `gap`:
+
+- `before` or `after` a [code target](protocol.md#guarded-code-requests-development-builds-only). The end of a function can come **before** its line break. A zero-width node can locate a gap but cannot supply a fragment.
+- `before` or `after` one line, e.g. `{"after":{"lines":[3,3]}}` with the destination’s read token. For an anchor, repeat it in `anchors` instead.
+- `{"boundary":"start"}` or `{"boundary":"end"}` for a file edge.
+
+Optional `prefix` and `suffix` are literal text. Both default to `""`. The move reserves the cut span and the insertion gap. You can edit inside `g` in the same request, but replacing all of `g` would touch the gap and reject the batch.
+
 ## Flow
 
 ```text
