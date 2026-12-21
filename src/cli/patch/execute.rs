@@ -6,12 +6,11 @@ use crate::apply::{
     ApplyResponse, apply_multi_file_changeset_with_context,
     preview_multi_file_changeset_with_context,
 };
-use crate::changeset::{EditOperation, FileChange, MultiFileChangeset, OpKind, TransformTarget};
+use crate::changeset::{EditOperation, MultiFileChangeset, OpKind, TransformTarget};
 use crate::cli::apply::shape_apply_response;
 use crate::cli::edit_intent::{NodeEditIntent, PreparedEditIntent};
 use crate::error::IdenteditError;
 use crate::execution_context::ExecutionContext;
-use crate::patch::engine::run_resolve_verify_apply;
 use crate::patch::scoped_regex::rewrite_node_target_with_scoped_regex;
 use crate::transform::build::build_changeset_with_context;
 
@@ -186,41 +185,35 @@ fn run_patch_edit_operation(
     regex_replacements: Option<usize>,
     context: &ExecutionContext,
 ) -> Result<PatchCommandOutput, IdenteditError> {
-    run_resolve_verify_apply(
-        || {
-            let file_change =
-                build_changeset_with_context(&file, vec![operation], expected_file_hash, context)?;
-            Ok(wrap_single_file(file_change))
-        },
-        verify_prepared_changeset,
-        |changeset| match execution.output {
-            PatchOutputMode::Diff { color } => {
-                let preview = preview_multi_file_changeset_with_context(&changeset, context)?;
-                Ok(PatchCommandOutput::Text(
-                    preview
-                        .files
-                        .iter()
-                        .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
-                        .collect(),
-                ))
-            }
-            PatchOutputMode::Json => {
-                let response = if execution.dry_run {
-                    preview_multi_file_changeset_with_context(&changeset, context)
-                        .map(|preview| preview.response)
-                } else {
-                    apply_multi_file_changeset_with_context(&changeset, context)
-                }?;
-                serialize_node_patch_response(
-                    response,
-                    execution.verbose,
-                    execution.include_diff,
-                    regex_replacements,
-                )
-                .map(PatchCommandOutput::Json)
-            }
-        },
-    )
+    let change = build_changeset_with_context(&file, vec![operation], expected_file_hash, context)?;
+    let changeset = MultiFileChangeset::from(change);
+    match execution.output {
+        PatchOutputMode::Diff { color } => {
+            let preview = preview_multi_file_changeset_with_context(&changeset, context)?;
+            Ok(PatchCommandOutput::Text(
+                preview
+                    .files
+                    .iter()
+                    .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
+                    .collect(),
+            ))
+        }
+        PatchOutputMode::Json => {
+            let response = if execution.dry_run {
+                preview_multi_file_changeset_with_context(&changeset, context)
+                    .map(|preview| preview.response)
+            } else {
+                apply_multi_file_changeset_with_context(&changeset, context)
+            }?;
+            serialize_node_patch_response(
+                response,
+                execution.verbose,
+                execution.include_diff,
+                regex_replacements,
+            )
+            .map(PatchCommandOutput::Json)
+        }
+    }
 }
 
 pub(super) fn run_patch_edit_operation_json(
@@ -339,19 +332,6 @@ fn render_line_patch_diff(execution: HashlinePatchExecution, color: ColorMode) -
         &execution.applied_content,
         color,
     )
-}
-
-fn wrap_single_file(file_change: FileChange) -> MultiFileChangeset {
-    MultiFileChangeset {
-        files: vec![file_change],
-        transaction: Default::default(),
-    }
-}
-
-fn verify_prepared_changeset(
-    changeset: MultiFileChangeset,
-) -> Result<MultiFileChangeset, IdenteditError> {
-    Ok(changeset)
 }
 
 #[cfg(test)]

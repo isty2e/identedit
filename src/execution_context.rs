@@ -72,15 +72,6 @@ impl ExecutionContext {
         self.last_source.replace(None);
     }
 
-    #[cfg(test)]
-    pub(crate) fn parse_handles_for_file(
-        &self,
-        file: &Path,
-    ) -> Result<Vec<SelectionHandle>, IdenteditError> {
-        let source = self.read_file_bytes(file)?;
-        self.parse_handles_for_source(file, &source)
-    }
-
     pub(crate) fn parse_handles_for_source(
         &self,
         file: &Path,
@@ -108,7 +99,7 @@ impl ExecutionContext {
         Self::decode_file_utf8(&changeset.file, source)
     }
 
-    fn decode_file_utf8(file: &Path, source: Vec<u8>) -> Result<String, IdenteditError> {
+    pub(crate) fn decode_file_utf8(file: &Path, source: Vec<u8>) -> Result<String, IdenteditError> {
         String::from_utf8(source).map_err(|error| {
             IdenteditError::io(
                 file,

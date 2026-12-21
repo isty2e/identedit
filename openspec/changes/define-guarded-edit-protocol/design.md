@@ -206,6 +206,8 @@ At every preflight, including preview and inverse execution, check all operand b
 
 Track each affected entry as absent or present with its content digest and live identity. Recheck its spellings and expected state immediately before each replacement or no-clobber rename. Execute chains from the vacant end (`B→C`, then `A→B`). The second step needs the vacancy created by the first. Record each visible change before fallible follow-up such as directory sync. If the installed state cannot be established, mark that change unresolved rather than guessing a rollback guard.
 
+Keep the original text, its permissions and the proposed text together under the source lock until commit or recovery finishes. As each replacement becomes visible, record its file identity and a reference to that checked source. Before restoring it, compare the file with the proposed bytes and check its identity. This catches a same-size rewrite with an unchanged timestamp and a different file containing identical bytes. The recovery log needs neither a copy of the original nor an index into a second array.
+
 On failure stop forward work. Roll back only the steps that became visible, in reverse order. The full inverse expects a completed batch and cannot recover a partial commit. Guard each rollback step with its recorded post-write state. Refuse to overwrite intervening changes. Verify restored bytes and path occupancy; report uncertainty per path, including dependencies that could not be undone. Only verified restoration counts as rollback.
 
 ### 7. Derive the answer before discarding the buffers

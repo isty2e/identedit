@@ -11,18 +11,15 @@ use crate::hash::hash_bytes;
 use crate::transform::build::resolve_changeset_targets_in_handles;
 use crate::transform::conflict::validate_change_conflicts;
 
+use super::EditLocations;
 use super::io::{
-    ApplyFileLock, ApplyGuardState, ApplyTarget, AtomicWriteFailure, acquire_apply_lock,
-    capture_apply_guard_state, verify_apply_guard_state, write_text_atomically,
-    write_text_atomically_tracked,
+    ApplyFileLock, ApplyGuardState, ApplyTarget, AtomicWriteFailure, AtomicWritePhase,
+    PathFingerprint, acquire_apply_lock, write_text_atomically,
 };
-#[cfg(test)]
-use super::io::{AtomicWritePhase, write_text_atomically_tracked_with_hook};
 use super::replacements::{
     apply_replacements_to_text, matched_changes_to_replacements, validate_preview_consistency,
 };
 use super::structure_report::FileObservation;
-use super::{ApplyFileResult, ApplyFileStatus, EditLocations};
 
 #[cfg(any(test, feature = "guarded"))]
 pub(crate) mod guarded;
@@ -37,7 +34,7 @@ pub(super) enum PreflightFilePlan {
 pub(super) struct PreflightGuardPlan {
     file: PathBuf,
     guard_state: ApplyGuardState,
-    _lock_guard: ApplyFileLock,
+    lock_guard: ApplyFileLock,
 }
 
 #[derive(Debug)]
@@ -49,7 +46,7 @@ pub(super) struct PreflightTextPlan {
     original_text: String,
     original_permissions: std::fs::Permissions,
     pub(super) updated_text: String,
-    guard_state: ApplyGuardState,
+    original_fingerprint: PathFingerprint,
     lock_guard: ApplyFileLock,
 }
 
@@ -80,33 +77,31 @@ impl PreflightFilePlan {
     }
 }
 
-impl PreflightTextPlan {
-    fn verify_fingerprint(
-        &self,
-        operand: &Path,
-        metadata: &fs::Metadata,
-    ) -> Result<(), IdenteditError> {
-        if super::io::fingerprint(metadata) != self.guard_state.path_fingerprint {
-            return Err(IdenteditError::PathChanged {
-                path: operand.display().to_string(),
-            });
-        }
-        Ok(())
+fn verify_text(file: &Path, expected: &str, bytes: &[u8]) -> Result<(), IdenteditError> {
+    if bytes != expected.as_bytes() {
+        return Err(IdenteditError::FilePreconditionFailed {
+            path: file.display().to_string(),
+            expected_hash: hash_bytes(expected.as_bytes()).to_string(),
+            actual_hash: hash_bytes(bytes).to_string(),
+        });
     }
+    Ok(())
+}
 
+impl PreflightTextPlan {
     fn verify_changeset(&self) -> Result<(), IdenteditError> {
-        let (bytes, metadata) = self
+        let original = self
             .lock_guard
             .read_original(ApplyTarget::direct(&self.file))?;
-        self.verify_fingerprint(&self.file, &metadata)?;
-        if bytes != self.original_text.as_bytes() {
-            return Err(IdenteditError::FilePreconditionFailed {
-                path: self.file.display().to_string(),
-                expected_hash: self.guard_state.source_hash.to_string(),
-                actual_hash: hash_bytes(&bytes).to_string(),
-            });
-        }
-        Ok(())
+        self.original_fingerprint
+            .verify(&self.file, original.fingerprint)?;
+        verify_text(&self.file, &self.original_text, &original.bytes)
+    }
+
+    fn verify_installed(&self, installed: &PathFingerprint) -> Result<(), IdenteditError> {
+        installed.verify(&self.file, ApplyTarget::direct(&self.file).fingerprint()?)?;
+        let bytes = fs::read(&self.file).map_err(|e| IdenteditError::io(&self.file, e))?;
+        verify_text(&self.file, &self.updated_text, &bytes)
     }
 
     fn into_text_preview(self) -> super::TextPreview {
@@ -125,17 +120,12 @@ pub(super) fn preflight_changesets_in_order(
     let ordered_changesets = order_changesets_for_preflight(changesets)?;
     let plans = ordered_changesets
         .into_iter()
+        .filter(|change| !change.has_file_move())
         .map(|changeset| preflight_changeset(changeset, context))
         .collect();
     context.clear_source_observation();
 
     plans
-}
-
-pub(super) fn validate_unique_changeset_files(
-    changesets: &[FileChange],
-) -> Result<(), IdenteditError> {
-    order_changesets_for_preflight(changesets).map(|_| ())
 }
 
 pub(super) fn preflight_resolved_text_update(
@@ -145,29 +135,19 @@ pub(super) fn preflight_resolved_text_update(
     operations_total: usize,
 ) -> Result<PreflightFilePlan, IdenteditError> {
     let lock_guard = acquire_apply_lock(file)?;
-    let guard_state = capture_apply_guard_state(file)?;
-    let source_bytes = fs::read(file).map_err(|error| IdenteditError::io(file, error))?;
-    if source_bytes != expected_source.as_bytes() {
-        return Err(IdenteditError::FilePreconditionFailed {
-            path: file.display().to_string(),
-            expected_hash: hash_bytes(expected_source.as_bytes()).to_string(),
-            actual_hash: hash_bytes(&source_bytes).to_string(),
-        });
-    }
-    let source_text = expected_source.to_owned();
-    let original_permissions = fs::metadata(file)
-        .map_err(|error| IdenteditError::io(file, error))?
-        .permissions();
+    let original = lock_guard.read_original(ApplyTarget::direct(file))?;
+    verify_text(file, expected_source, &original.bytes)?;
 
     Ok(PreflightFilePlan::Text(Box::new(PreflightTextPlan {
         file: file.to_path_buf(),
         operations_total,
         locations: EditLocations::default(),
         structure: FileObservation::out_of_scope(),
-        original_text: source_text,
-        original_permissions,
+        original_text: String::from_utf8(original.bytes)
+            .expect("source bytes equal the expected UTF-8 text"),
+        original_permissions: original.permissions,
         updated_text,
-        guard_state,
+        original_fingerprint: original.fingerprint,
         lock_guard,
     })))
 }
@@ -177,7 +157,6 @@ struct OrderedChangeset<'a> {
     canonical_path: PathBuf,
     duplicate_key: ChangesetDuplicateKey,
     sort_key: String,
-    original_index: usize,
     changeset: &'a FileChange,
 }
 
@@ -209,7 +188,7 @@ fn order_changesets_for_preflight(
     changesets: &[FileChange],
 ) -> Result<Vec<&FileChange>, IdenteditError> {
     let mut ordered = Vec::with_capacity(changesets.len());
-    for (index, changeset) in changesets.iter().enumerate() {
+    for changeset in changesets {
         let canonical_path = std::fs::canonicalize(&changeset.file)
             .map_err(|error| IdenteditError::io(&changeset.file, error))?;
         let duplicate_key = duplicate_key_for_canonical_path(&canonical_path)?;
@@ -218,21 +197,16 @@ fn order_changesets_for_preflight(
             canonical_path,
             duplicate_key,
             sort_key,
-            original_index: index,
             changeset,
         });
     }
 
-    ordered.sort_by(|left, right| {
-        left.sort_key
-            .cmp(&right.sort_key)
-            .then(left.original_index.cmp(&right.original_index))
-    });
+    ordered.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
 
     let mut seen_duplicate_keys = HashMap::with_capacity(ordered.len());
     for entry in &ordered {
         if let Some(first_seen_path) =
-            seen_duplicate_keys.insert(entry.duplicate_key.clone(), entry.canonical_path.clone())
+            seen_duplicate_keys.insert(&entry.duplicate_key, &entry.canonical_path)
         {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
@@ -251,20 +225,19 @@ fn preflight_changeset(
     context: &ExecutionContext,
 ) -> Result<PreflightFilePlan, IdenteditError> {
     let lock_guard = acquire_apply_lock(&changeset.file)?;
-    let guard_state = capture_apply_guard_state(&changeset.file)?;
+    let original = lock_guard.read_original(ApplyTarget::direct(&changeset.file))?;
     if changeset.is_file_guard_only() {
+        let guard_state = ApplyGuardState::new(&original.bytes, original.fingerprint);
         changeset.verify_source_hash(&guard_state.source_hash)?;
         return Ok(PreflightFilePlan::GuardOnly(PreflightGuardPlan {
             file: changeset.file.clone(),
             guard_state,
-            _lock_guard: lock_guard,
+            lock_guard,
         }));
     }
 
-    let source_text = context.read_changeset_text(changeset)?;
-    let original_permissions = fs::metadata(&changeset.file)
-        .map_err(|error| IdenteditError::io(&changeset.file, error))?
-        .permissions();
+    changeset.verify_source(&original.bytes)?;
+    let source_text = ExecutionContext::decode_file_utf8(&changeset.file, original.bytes)?;
     let has_node_operations = changeset
         .operations
         .iter()
@@ -327,307 +300,90 @@ fn preflight_changeset(
         locations,
         structure,
         original_text,
-        original_permissions,
+        original_permissions: original.permissions,
         updated_text,
-        guard_state,
+        original_fingerprint: original.fingerprint,
         lock_guard,
     })))
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct FileRollbackSnapshot {
-    pub(super) file: PathBuf,
-    pub(super) original_text: String,
-    pub(super) original_permissions: std::fs::Permissions,
-}
+pub(super) type Installed<'a> = (&'a PreflightTextPlan, PathFingerprint);
 
-#[derive(Debug)]
-pub(super) struct CommitBatch {
-    pub(super) preflight_plans: Vec<PreflightFilePlan>,
-    pub(super) rollback_snapshots: Vec<FileRollbackSnapshot>,
-}
-
-#[derive(Debug)]
-pub(super) struct CommittedEditBatch {
-    pub(super) applied: Vec<ApplyFileResult>,
-    pub(super) rollback_snapshots: Vec<FileRollbackSnapshot>,
-    pub(super) committed_files: Vec<CommittedFileRollback>,
-    pub(super) guard_plans: Vec<PreflightGuardPlan>,
-    pub(super) files: Vec<super::TextPreview>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct CommittedFileRollback {
-    pub(super) snapshot_index: usize,
-    pub(super) expected_guard: ApplyGuardState,
-}
-
-pub(super) fn prepare_commit_batch(preflight_plans: Vec<PreflightFilePlan>) -> CommitBatch {
-    let rollback_snapshots = preflight_plans
-        .iter()
-        .filter_map(PreflightFilePlan::text_update)
-        .map(|plan| FileRollbackSnapshot {
-            file: plan.file.clone(),
-            original_text: plan.original_text.clone(),
-            original_permissions: plan.original_permissions.clone(),
-        })
-        .collect();
-
-    CommitBatch {
-        preflight_plans,
-        rollback_snapshots,
-    }
-}
-
-fn validate_commit_batch_invariants(batch: &CommitBatch) -> Result<(), IdenteditError> {
-    if batch
-        .preflight_plans
-        .iter()
-        .filter_map(PreflightFilePlan::text_update)
-        .count()
-        != batch.rollback_snapshots.len()
-    {
-        return Err(IdenteditError::InvalidRequest {
-            message: "Internal commit planning error: rollback snapshot count mismatch".to_string(),
-        });
-    }
-
-    for (index, (plan, snapshot)) in batch
-        .preflight_plans
-        .iter()
-        .filter_map(PreflightFilePlan::text_update)
-        .zip(batch.rollback_snapshots.iter())
-        .enumerate()
-    {
-        if snapshot.file != plan.file {
-            return Err(IdenteditError::InvalidRequest {
-                message: format!(
-                    "Internal commit planning error at index {index}: snapshot file '{}' does not match plan file '{}'",
-                    snapshot.file.display(),
-                    plan.file.display()
-                ),
-            });
-        }
-
-        let snapshot_hash = hash_bytes(snapshot.original_text.as_bytes());
-        if snapshot_hash != plan.guard_state.source_hash {
-            return Err(IdenteditError::InvalidRequest {
-                message: format!(
-                    "Internal commit planning error at index {index}: snapshot hash does not match preflight source hash for '{}'",
-                    plan.file.display()
-                ),
-            });
-        }
-
-        let _snapshot_readonly = snapshot.original_permissions.readonly();
-    }
-
-    Ok(())
-}
-
-pub(super) fn commit_preflight_batch<Before, After>(
-    batch: CommitBatch,
-    before_write_hook: Before,
-    mut after_verify_hook: After,
-) -> Result<CommittedEditBatch, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
-{
+pub(super) fn commit_preflight_batch(
+    plans: &[PreflightFilePlan],
+    mut after_verify: impl FnMut() -> Result<(), IdenteditError>,
+    mut phase_hook: impl FnMut(AtomicWritePhase) -> std::io::Result<()>,
+) -> Result<Vec<Installed<'_>>, IdenteditError> {
     commit_preflight_batch_with_writer(
-        batch,
-        before_write_hook,
+        plans,
         |plan| {
             plan.verify_changeset()?;
-            after_verify_hook()
-        },
-        |plan| {
-            write_text_atomically_tracked(&plan.file, &plan.updated_text, Some(&plan.guard_state))
-        },
-        recover_changesets,
-    )
-}
-
-#[cfg(test)]
-pub(super) fn commit_preflight_batch_with_write_hook<Before, After, Phase>(
-    batch: CommitBatch,
-    before_write_hook: Before,
-    mut after_verify_hook: After,
-    mut phase_hook: Phase,
-) -> Result<CommittedEditBatch, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    After: FnMut() -> Result<(), IdenteditError>,
-    Phase: FnMut(AtomicWritePhase) -> std::io::Result<()>,
-{
-    commit_preflight_batch_with_writer(
-        batch,
-        before_write_hook,
-        |plan| {
-            plan.verify_changeset()?;
-            after_verify_hook()
-        },
-        |plan| {
-            write_text_atomically_tracked_with_hook(
-                &plan.file,
+            after_verify()?;
+            write_text_atomically(
+                ApplyTarget::direct(&plan.file),
                 &plan.updated_text,
-                Some(&plan.guard_state),
+                None,
                 &mut phase_hook,
+                || plan.verify_changeset(),
+                |from, to| fs::rename(from, to),
             )
         },
-        recover_changesets,
+        |commit_error, installed| match rollback_committed_files(installed) {
+            Ok(()) => commit_error,
+            Err(rollback_error) => IdenteditError::RollbackFailed {
+                message: format!(
+                    "Commit failed ({commit_error}); rollback failed ({rollback_error})"
+                ),
+            },
+        },
     )
 }
 
-fn commit_preflight_batch_with_writer<Before, Verify, Write>(
-    batch: CommitBatch,
-    mut before_write_hook: Before,
-    mut verify: Verify,
-    mut write_plan: Write,
-    recover: impl FnOnce(
-        IdenteditError,
-        &[FileRollbackSnapshot],
-        &[CommittedFileRollback],
-    ) -> IdenteditError,
-) -> Result<CommittedEditBatch, IdenteditError>
-where
-    Before: FnMut() -> Result<(), IdenteditError>,
-    Verify: FnMut(&PreflightTextPlan) -> Result<(), IdenteditError>,
-    Write: FnMut(&PreflightTextPlan) -> Result<ApplyGuardState, AtomicWriteFailure>,
-{
-    validate_commit_batch_invariants(&batch)?;
-    before_write_hook()?;
-
-    let rollback_snapshots = batch.rollback_snapshots;
-    let mut applied = Vec::with_capacity(batch.preflight_plans.len());
-    let mut committed_files = Vec::with_capacity(batch.preflight_plans.len());
-    let mut guard_plans = Vec::new();
-    let mut files = Vec::new();
-    let mut snapshot_index = 0;
-    for plan in batch.preflight_plans {
-        let index = snapshot_index;
-        let committed = match plan {
-            PreflightFilePlan::GuardOnly(plan) => {
-                match verify_apply_guard_state(&plan.file, &plan.guard_state) {
-                    Ok(()) => {
-                        applied.push(ApplyFileResult {
-                            file: plan.file.display().to_string(),
-                            operations_applied: 0,
-                            operations_total: 0,
-                            status: ApplyFileStatus::Applied,
-                        });
-                        guard_plans.push(plan);
-                        continue;
+fn commit_preflight_batch_with_writer<'a>(
+    plans: impl IntoIterator<Item = &'a PreflightFilePlan>,
+    mut write: impl FnMut(&PreflightTextPlan) -> Result<PathFingerprint, AtomicWriteFailure>,
+    recover: impl FnOnce(IdenteditError, &[Installed<'_>]) -> IdenteditError,
+) -> Result<Vec<Installed<'a>>, IdenteditError> {
+    let mut installed = Vec::new();
+    for plan in plans {
+        match plan {
+            PreflightFilePlan::GuardOnly(check) => {
+                if let Err(error) = check
+                    .guard_state
+                    .verify_locked(&check.file, &check.lock_guard)
+                {
+                    return Err(recover(error, &installed));
+                }
+            }
+            PreflightFilePlan::Text(update) => match write(update) {
+                Ok(guard) => installed.push((update.as_ref(), guard)),
+                Err(failure) => {
+                    // A directory sync can fail after the replacement is already visible.
+                    if let Some(guard) = failure.installed {
+                        installed.push((update, guard));
                     }
-                    Err(error) => Err(AtomicWriteFailure::from(error)),
+                    return Err(recover(*failure.error, &installed));
                 }
-            }
-            PreflightFilePlan::Text(plan) => {
-                snapshot_index += 1;
-                commit_preflight_plan(*plan, &mut verify, &mut write_plan)
-            }
-        };
-        match committed {
-            Ok((applied_result, expected_guard, preview)) => {
-                applied.push(applied_result);
-                files.push(preview);
-                committed_files.push(CommittedFileRollback {
-                    snapshot_index: index,
-                    expected_guard,
-                });
-            }
-            Err(commit_failure) => {
-                let (commit_error, committed_guard) = commit_failure.into_parts();
-                if let Some(expected_guard) = committed_guard {
-                    committed_files.push(CommittedFileRollback {
-                        snapshot_index: index,
-                        expected_guard,
-                    });
-                }
-                return Err(recover(commit_error, &rollback_snapshots, &committed_files));
-            }
+            },
         }
     }
-
-    Ok(CommittedEditBatch {
-        applied,
-        rollback_snapshots,
-        committed_files,
-        guard_plans,
-        files,
-    })
+    Ok(installed)
 }
 
-fn recover_changesets(
-    commit_error: IdenteditError,
-    snapshots: &[FileRollbackSnapshot],
-    installed: &[CommittedFileRollback],
-) -> IdenteditError {
-    match rollback_committed_files(snapshots, installed) {
-        Ok(()) => commit_error,
-        Err(rollback_error) => IdenteditError::RollbackFailed {
-            message: format!("Commit failed ({commit_error}); rollback failed ({rollback_error})"),
-        },
+pub(super) fn rollback_committed_files(installed: &[Installed<'_>]) -> Result<(), IdenteditError> {
+    for (plan, guard) in installed.iter().rev() {
+        plan.verify_installed(guard)?;
     }
-}
-
-pub(super) fn rollback_committed_files(
-    rollback_snapshots: &[FileRollbackSnapshot],
-    committed_files: &[CommittedFileRollback],
-) -> Result<(), IdenteditError> {
-    for committed_file in committed_files.iter().rev() {
-        let snapshot = rollback_snapshots
-            .get(committed_file.snapshot_index)
-            .ok_or_else(|| IdenteditError::InvalidRequest {
-                message: format!(
-                    "Internal rollback error: missing snapshot for committed index {}",
-                    committed_file.snapshot_index
-                ),
-            })?;
-        verify_apply_guard_state(&snapshot.file, &committed_file.expected_guard)?;
-    }
-
-    for committed_file in committed_files.iter().rev() {
-        let snapshot = rollback_snapshots
-            .get(committed_file.snapshot_index)
-            .ok_or_else(|| IdenteditError::InvalidRequest {
-                message: format!(
-                    "Internal rollback error: missing snapshot for committed index {}",
-                    committed_file.snapshot_index
-                ),
-            })?;
+    for (plan, guard) in installed.iter().rev() {
         write_text_atomically(
-            &snapshot.file,
-            &snapshot.original_text,
-            Some(&committed_file.expected_guard),
-        )?;
-        fs::set_permissions(&snapshot.file, snapshot.original_permissions.clone())
-            .map_err(|error| IdenteditError::io(&snapshot.file, error))?;
+            ApplyTarget::direct(&plan.file),
+            &plan.original_text,
+            Some(&plan.original_permissions),
+            |_| Ok(()),
+            || plan.verify_installed(guard),
+            |from, to| fs::rename(from, to),
+        )
+        .map_err(|failure| *failure.error)?;
     }
-
     Ok(())
-}
-
-fn commit_preflight_plan<Verify, Write>(
-    plan: PreflightTextPlan,
-    mut verify: Verify,
-    mut write_plan: Write,
-) -> Result<(ApplyFileResult, ApplyGuardState, super::TextPreview), AtomicWriteFailure>
-where
-    Verify: FnMut(&PreflightTextPlan) -> Result<(), IdenteditError>,
-    Write: FnMut(&PreflightTextPlan) -> Result<ApplyGuardState, AtomicWriteFailure>,
-{
-    verify(&plan)?;
-    let expected_guard = write_plan(&plan)?;
-
-    Ok((
-        ApplyFileResult {
-            file: plan.file.display().to_string(),
-            operations_applied: plan.operations_total,
-            operations_total: plan.operations_total,
-            status: ApplyFileStatus::Applied,
-        },
-        expected_guard,
-        plan.into_text_preview(),
-    ))
 }

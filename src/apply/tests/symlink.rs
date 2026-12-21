@@ -1,16 +1,11 @@
-#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 use tempfile::tempdir;
 
+use super::super::apply_multi_file_changeset;
+use super::{apply_changeset, create_python_target, scale_process};
 use crate::changeset::MultiFileChangeset;
-use crate::transform::build::build_replace_changeset;
-use crate::transform::parse::parse_handles_for_file;
 
-use super::super::{apply_changeset, apply_multi_file_changeset};
-use super::create_python_target;
-
-#[cfg(unix)]
 #[test]
 fn apply_rejects_symbolic_link_target() {
     let directory = tempdir().expect("tempdir should be created");
@@ -31,7 +26,6 @@ fn apply_rejects_symbolic_link_target() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn apply_allows_symlinked_ancestor_when_target_entry_is_regular_file() {
     let directory = tempdir().expect("tempdir should be created");
@@ -48,23 +42,17 @@ fn apply_allows_symlinked_ancestor_when_target_entry_is_regular_file() {
     .expect("fixture write should succeed");
 
     let linked_path = link_dir.join("target.py");
-    let handles = parse_handles_for_file(&linked_path).expect("handles should parse");
-    let process_handle = handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .expect("process_data handle should exist");
-    let changeset = build_replace_changeset(
-        &linked_path,
-        &process_handle.identity,
-        "def process_data(value):\n    return value * 10".to_string(),
-    )
-    .expect("changeset should be created");
+    let changeset = scale_process(&linked_path, 10);
 
     let response = apply_changeset(&changeset).expect("apply should succeed");
     assert_eq!(response.summary.operations_applied, 1);
+    assert!(
+        std::fs::read_to_string(target)
+            .unwrap()
+            .contains("return value * 10")
+    );
 }
 
-#[cfg(unix)]
 #[test]
 fn apply_multi_file_rejects_symlink_target_without_mutating_regular_siblings() {
     let directory = tempdir().expect("tempdir should be created");
@@ -72,17 +60,7 @@ fn apply_multi_file_rejects_symlink_target_without_mutating_regular_siblings() {
     let regular_target = create_python_target(directory.path());
     let regular_before =
         std::fs::read_to_string(&regular_target).expect("regular fixture should be readable");
-    let regular_handles = parse_handles_for_file(&regular_target).expect("handles should parse");
-    let regular_process = regular_handles
-        .iter()
-        .find(|handle| handle.name.as_deref() == Some("process_data"))
-        .expect("process_data handle should exist");
-    let regular_changeset = build_replace_changeset(
-        &regular_target,
-        &regular_process.identity,
-        "def process_data(value):\n    return value * 77".to_string(),
-    )
-    .expect("regular changeset should be created");
+    let regular_changeset = scale_process(&regular_target, 77);
 
     let symlink_target = directory.path().join("symlink-target.py");
     std::fs::write(
@@ -103,7 +81,7 @@ fn apply_multi_file_rejects_symlink_target_without_mutating_regular_siblings() {
         transaction: Default::default(),
     };
 
-    let error = apply_multi_file_changeset(&multi)
+    let error = apply_multi_file_changeset(&multi, None)
         .expect_err("multi-file apply should reject symbolic link entry");
     assert!(
         error.to_string().contains("symbolic link"),

@@ -461,7 +461,7 @@ pub(crate) fn build_single_file_edit_plan(
         expected_file_hash,
         &ExecutionContext::new(),
     )?;
-    let mut changeset = wrap_single_file(file_change);
+    let mut changeset = MultiFileChangeset::from(file_change);
     apply_preview_mode(&mut changeset, verbose);
     Ok(changeset)
 }
@@ -752,13 +752,6 @@ fn parse_stdin_edit_shape(
         handle_table: request.handle_table,
         file_index: None,
     }])
-}
-
-fn wrap_single_file(file_change: FileChange) -> MultiFileChangeset {
-    MultiFileChangeset {
-        files: vec![file_change],
-        transaction: Default::default(),
-    }
 }
 
 fn parse_edit_target_family(

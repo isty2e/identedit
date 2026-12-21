@@ -5,61 +5,51 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::changeset::{ChangeOp, FileChange};
+use crate::changeset::{ChangeOp, FileChange, FileMoveOperationRef};
 use crate::error::IdenteditError;
 use crate::hash::ContentHash;
 
-use super::io::{
-    ApplyFileLock, ApplyGuardState, acquire_apply_lock, capture_apply_guard_state,
-    sync_parent_directory, verify_apply_guard_state,
-};
-use super::{ApplyFileResult, ApplyFileStatus};
+use super::io::{ApplyFileLock, ApplyGuardState, ApplyTarget, acquire_apply_lock};
 
 #[derive(Debug, Clone)]
-struct MoveEdge {
+pub(super) struct NormalizedMoveEdge {
     source: PathBuf,
     destination: PathBuf,
     expected_file_hash: ContentHash,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct NormalizedMoveEdge {
-    pub(super) source: PathBuf,
-    pub(super) destination: PathBuf,
-    pub(super) expected_file_hash: ContentHash,
-}
-
 pub(super) fn validate_move_operation_constraints(
     changesets: &[FileChange],
 ) -> Result<Vec<NormalizedMoveEdge>, IdenteditError> {
-    let mut move_edges = Vec::new();
-    for changeset in changesets {
-        if let Some(move_edge) = validate_file_move_operation_constraints(changeset)? {
-            move_edges.push(move_edge);
+    let mut moves = Vec::new();
+    for change in changesets {
+        if let Some(operation) = validate_file_move_operation_constraints(change)? {
+            moves.push((&change.file, operation));
         }
     }
 
-    if move_edges.is_empty() {
-        return Ok(Vec::new());
+    let mut edges = Vec::with_capacity(moves.len());
+    for (source, operation) in moves {
+        edges.push(NormalizedMoveEdge {
+            source: normalize_move_source_path(source)?,
+            destination: normalize_move_destination_path(operation.destination)?,
+            expected_file_hash: operation.expected_file_hash.clone(),
+        });
     }
-
-    validate_move_graph(&move_edges)
+    move_execution_order(&edges)
 }
 
 fn validate_file_move_operation_constraints(
     changeset: &FileChange,
-) -> Result<Option<MoveEdge>, IdenteditError> {
-    let move_count = changeset
+) -> Result<Option<FileMoveOperationRef<'_>>, IdenteditError> {
+    let mut moves = changeset
         .operations
         .iter()
-        .filter(|operation| operation.as_file_move().is_some())
-        .count();
-    let has_content_edit = changeset
-        .operations
-        .iter()
-        .any(|operation| operation.as_file_move().is_none());
-
-    if move_count > 1 {
+        .filter_map(ChangeOp::as_file_move);
+    let Some(operation) = moves.next() else {
+        return Ok(None);
+    };
+    if moves.next().is_some() {
         return Err(IdenteditError::InvalidRequest {
             message: format!(
                 "Only one move operation is allowed per file: '{}'",
@@ -67,42 +57,15 @@ fn validate_file_move_operation_constraints(
             ),
         });
     }
-
-    if move_count == 0 {
-        return Ok(None);
-    }
-
-    if has_content_edit {
+    if changeset.operations.len() != 1 {
         return Err(IdenteditError::InvalidRequest {
             message: "Move cannot be combined with content-edit operations for the same file"
                 .to_string(),
         });
     }
-
-    let move_operation = changeset
-        .operations
-        .iter()
-        .find_map(ChangeOp::as_file_move)
-        .ok_or_else(|| IdenteditError::InvalidRequest {
-            message: format!(
-                "Internal validation error: expected one move operation for '{}'",
-                changeset.file.display()
-            ),
-        })?;
-    validate_move_preview(
-        changeset,
-        move_operation.preview,
-        move_operation.destination,
-    )?;
-
-    // The mandatory move guard entails an equal optional file precondition.
+    validate_move_preview(changeset, operation.preview, operation.destination)?;
     changeset.validate_file_hash_conjunction()?;
-
-    Ok(Some(MoveEdge {
-        source: changeset.file.clone(),
-        destination: move_operation.destination.to_path_buf(),
-        expected_file_hash: move_operation.expected_file_hash.clone(),
-    }))
+    Ok(Some(operation))
 }
 
 fn validate_move_preview(
@@ -124,12 +87,12 @@ fn validate_move_preview(
     Ok(())
 }
 
-fn validate_move_graph(move_edges: &[MoveEdge]) -> Result<Vec<NormalizedMoveEdge>, IdenteditError> {
-    let normalized_edges = normalize_move_edges(move_edges)?;
-
-    let mut source_to_destination = BTreeMap::new();
-    let mut destination_to_source = BTreeMap::new();
-    for edge in &normalized_edges {
+fn move_execution_order(
+    edges: &[NormalizedMoveEdge],
+) -> Result<Vec<NormalizedMoveEdge>, IdenteditError> {
+    let mut by_source = BTreeMap::new();
+    let mut destinations = BTreeMap::new();
+    for edge in edges {
         if edge.source == edge.destination {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
@@ -140,53 +103,56 @@ fn validate_move_graph(move_edges: &[MoveEdge]) -> Result<Vec<NormalizedMoveEdge
             });
         }
 
-        if let Some(previous_destination) =
-            source_to_destination.insert(edge.source.clone(), edge.destination.clone())
-        {
+        if let Some(previous) = by_source.insert(&edge.source, edge) {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
                     "Duplicate move source path is not supported: '{}' maps to both '{}' and '{}'",
                     edge.source.display(),
-                    previous_destination.display(),
+                    previous.destination.display(),
                     edge.destination.display()
                 ),
             });
         }
-
-        if let Some(previous_source) =
-            destination_to_source.insert(edge.destination.clone(), edge.source.clone())
-        {
+        if let Some(previous) = destinations.insert(&edge.destination, &edge.source) {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
                     "Duplicate move destination path is not supported: '{}' is targeted by both '{}' and '{}'",
                     edge.destination.display(),
-                    previous_source.display(),
+                    previous.display(),
                     edge.source.display()
                 ),
             });
         }
     }
-
-    validate_move_destination_existence(&source_to_destination)?;
-    let topo_order = validate_move_graph_is_acyclic(&source_to_destination)?;
-    build_move_execution_order(&normalized_edges, &topo_order)
-}
-
-fn normalize_move_edges(
-    move_edges: &[MoveEdge],
-) -> Result<Vec<NormalizedMoveEdge>, IdenteditError> {
-    let mut normalized = Vec::with_capacity(move_edges.len());
-    for edge in move_edges {
-        let source = normalize_move_source_path(&edge.source)?;
-        let destination = normalize_move_destination_path(&edge.destination)?;
-        normalized.push(NormalizedMoveEdge {
-            source,
-            destination,
-            expected_file_hash: edge.expected_file_hash.clone(),
-        });
+    for edge in by_source.values() {
+        if move_path_exists(&edge.destination)? && !by_source.contains_key(&edge.destination) {
+            return Err(move_destination_exists_error(&edge.destination));
+        }
     }
 
-    Ok(normalized)
+    // Unique sources and destinations leave only disjoint chains or cycles.
+    // Choose the least ready path first, then reverse to move into vacancies.
+    let mut ready: BTreeSet<_> = by_source
+        .keys()
+        .copied()
+        .filter(|source| !destinations.contains_key(source))
+        .collect();
+    let mut order = Vec::with_capacity(edges.len());
+    while let Some(source) = ready.pop_first() {
+        let edge = by_source[source];
+        if by_source.contains_key(&edge.destination) {
+            ready.insert(&edge.destination);
+        }
+        order.push(edge.clone());
+    }
+    if order.len() != edges.len() {
+        return Err(IdenteditError::InvalidRequest {
+            message: "Move graph contains a cycle; move operations must form an acyclic chain"
+                .to_string(),
+        });
+    }
+    order.reverse();
+    Ok(order)
 }
 
 fn normalize_move_source_path(path: &Path) -> Result<PathBuf, IdenteditError> {
@@ -242,22 +208,6 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     }
 }
 
-fn validate_move_destination_existence(
-    source_to_destination: &BTreeMap<PathBuf, PathBuf>,
-) -> Result<(), IdenteditError> {
-    let sources = source_to_destination
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<PathBuf>>();
-    for destination in source_to_destination.values() {
-        if move_path_exists(destination)? && !sources.contains(destination) {
-            return Err(move_destination_exists_error(destination));
-        }
-    }
-
-    Ok(())
-}
-
 fn move_destination_exists_error(path: &Path) -> IdenteditError {
     IdenteditError::InvalidRequest {
         message: format!("Destination path already exists: '{}'", path.display()),
@@ -272,143 +222,25 @@ fn move_path_exists(path: &Path) -> Result<bool, IdenteditError> {
     }
 }
 
-fn validate_move_graph_is_acyclic(
-    source_to_destination: &BTreeMap<PathBuf, PathBuf>,
-) -> Result<Vec<PathBuf>, IdenteditError> {
-    let mut indegrees = BTreeMap::<PathBuf, usize>::new();
-    let mut outgoing = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
-    for (source, destination) in source_to_destination {
-        indegrees.entry(source.clone()).or_insert(0);
-        *indegrees.entry(destination.clone()).or_insert(0) += 1;
-        outgoing
-            .entry(source.clone())
-            .or_default()
-            .push(destination.clone());
-    }
-
-    for destinations in outgoing.values_mut() {
-        destinations.sort();
-    }
-
-    let mut queue = indegrees
-        .iter()
-        .filter_map(|(node, indegree)| {
-            if *indegree == 0 {
-                Some(node.clone())
-            } else {
-                None
-            }
-        })
-        .collect::<BTreeSet<PathBuf>>();
-
-    let mut topo_order = Vec::with_capacity(indegrees.len());
-    let mut visited = 0usize;
-    while let Some(node) = queue.pop_first() {
-        visited += 1;
-        topo_order.push(node.clone());
-        if let Some(destinations) = outgoing.get(&node) {
-            for destination in destinations {
-                if let Some(indegree) = indegrees.get_mut(destination) {
-                    *indegree = indegree.saturating_sub(1);
-                    if *indegree == 0 {
-                        queue.insert(destination.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    if visited != indegrees.len() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "Move graph contains a cycle; move operations must form an acyclic chain"
-                .to_string(),
-        });
-    }
-
-    Ok(topo_order)
-}
-
-fn build_move_execution_order(
-    normalized_edges: &[NormalizedMoveEdge],
-    topo_order: &[PathBuf],
-) -> Result<Vec<NormalizedMoveEdge>, IdenteditError> {
-    let mut source_ranks = BTreeMap::new();
-    for (index, node) in topo_order.iter().enumerate() {
-        source_ranks.insert(node.clone(), index);
-    }
-
-    let mut execution_order = normalized_edges.to_vec();
-    execution_order.sort_by(|left, right| {
-        let left_rank = source_ranks.get(&left.source).copied().unwrap_or(0);
-        let right_rank = source_ranks.get(&right.source).copied().unwrap_or(0);
-        right_rank
-            .cmp(&left_rank)
-            .then(left.source.cmp(&right.source))
-    });
-
-    let source_set = normalized_edges
-        .iter()
-        .map(|edge| edge.source.clone())
-        .collect::<BTreeSet<_>>();
-    let missing_source = execution_order
-        .iter()
-        .find(|edge| !source_set.contains(&edge.source));
-    if let Some(missing) = missing_source {
-        return Err(IdenteditError::InvalidRequest {
-            message: format!(
-                "Internal move planning error: missing source '{}' in execution order",
-                missing.source.display()
-            ),
-        });
-    }
-
-    Ok(execution_order)
-}
-
 #[derive(Debug)]
 pub(super) struct MovePreflightPlan {
     pub(super) source: PathBuf,
     pub(super) destination: PathBuf,
-    pub(super) operations_total: usize,
-    pub(super) guard_state: ApplyGuardState,
-    pub(super) _lock_guard: ApplyFileLock,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MoveCommitState {
-    NotCommitted,
-    Committed,
-}
-
-#[derive(Debug)]
-struct MoveCommitFailure {
-    error: IdenteditError,
-    commit_state: MoveCommitState,
-}
-
-impl From<IdenteditError> for MoveCommitFailure {
-    fn from(error: IdenteditError) -> Self {
-        Self {
-            error,
-            commit_state: MoveCommitState::NotCommitted,
-        }
-    }
+    guard_state: ApplyGuardState,
+    lock_guard: ApplyFileLock,
 }
 
 pub(super) fn preflight_move_plans(
-    execution_order: &[NormalizedMoveEdge],
+    execution_order: Vec<NormalizedMoveEdge>,
 ) -> Result<Vec<MovePreflightPlan>, IdenteditError> {
-    if execution_order.is_empty() {
-        return Ok(Vec::new());
-    }
+    let mut lock_order: Vec<_> = execution_order.into_iter().enumerate().collect();
+    lock_order.sort_unstable_by(|(_, a), (_, b)| a.source.cmp(&b.source));
 
-    let mut lock_order = execution_order.to_vec();
-    lock_order.sort_by(|left, right| left.source.cmp(&right.source));
-
-    let mut plans_by_source = BTreeMap::new();
-    for edge in lock_order {
+    let mut plans = BTreeMap::new();
+    for (position, edge) in lock_order {
         let lock_guard = acquire_apply_lock(&edge.source)?;
-        let guard_state = capture_apply_guard_state(&edge.source)?;
+        let original = lock_guard.read_original(ApplyTarget::direct(&edge.source))?;
+        let guard_state = ApplyGuardState::new(&original.bytes, original.fingerprint);
         if guard_state.source_hash != edge.expected_file_hash {
             return Err(IdenteditError::FilePreconditionFailed {
                 path: edge.source.display().to_string(),
@@ -416,176 +248,52 @@ pub(super) fn preflight_move_plans(
                 actual_hash: guard_state.source_hash.to_string(),
             });
         }
-        plans_by_source.insert(
-            edge.source.clone(),
+        plans.insert(
+            position,
             MovePreflightPlan {
                 source: edge.source,
                 destination: edge.destination,
-                operations_total: 1,
                 guard_state,
-                _lock_guard: lock_guard,
+                lock_guard,
             },
         );
     }
-
-    let mut ordered = Vec::with_capacity(execution_order.len());
-    for edge in execution_order {
-        let plan =
-            plans_by_source
-                .remove(&edge.source)
-                .ok_or_else(|| IdenteditError::InvalidRequest {
-                    message: format!(
-                        "Internal move preflight error: missing lock plan for '{}'",
-                        edge.source.display()
-                    ),
-                })?;
-        ordered.push(plan);
-    }
-
-    Ok(ordered)
+    Ok(plans.into_values().collect())
 }
 
-pub(super) fn commit_move_plans<After>(
+pub(super) fn commit_move_plans(
     plans: &[MovePreflightPlan],
-    after_verify_hook: After,
-) -> Result<Vec<ApplyFileResult>, (IdenteditError, Vec<usize>)>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-{
-    commit_move_plans_with_hooks(plans, after_verify_hook, || Ok(()), || Ok(()))
-}
-
-#[cfg(test)]
-pub(super) fn commit_move_plans_with_after_rename_hook<After, Renamed>(
-    plans: &[MovePreflightPlan],
-    after_verify_hook: After,
-    after_rename_hook: Renamed,
-) -> Result<Vec<ApplyFileResult>, (IdenteditError, Vec<usize>)>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-    Renamed: FnMut() -> Result<(), IdenteditError>,
-{
-    commit_move_plans_with_hooks(plans, after_verify_hook, || Ok(()), after_rename_hook)
-}
-
-fn commit_move_plans_with_hooks<After, BeforeRename, Renamed>(
-    plans: &[MovePreflightPlan],
-    mut after_verify_hook: After,
-    mut before_rename_hook: BeforeRename,
-    mut after_rename_hook: Renamed,
-) -> Result<Vec<ApplyFileResult>, (IdenteditError, Vec<usize>)>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-    BeforeRename: FnMut() -> Result<(), IdenteditError>,
-    Renamed: FnMut() -> Result<(), IdenteditError>,
-{
-    let mut applied = Vec::with_capacity(plans.len());
-    let mut committed_indices = Vec::new();
-    for (index, plan) in plans.iter().enumerate() {
-        match commit_move_plan_with_hooks(
-            plan,
-            &mut after_verify_hook,
-            &mut before_rename_hook,
-            &mut after_rename_hook,
-            rename_file_no_replace,
-        ) {
-            Ok(result) => {
-                applied.push(result);
-                committed_indices.push(index);
+    mut after_verify: impl FnMut() -> Result<(), IdenteditError>,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut sync: impl FnMut(&Path) -> Result<(), IdenteditError>,
+) -> Result<(), (IdenteditError, &[MovePreflightPlan])> {
+    let mut installed = 0;
+    let result = (|| {
+        for plan in plans {
+            plan.guard_state
+                .verify_locked(&plan.source, &plan.lock_guard)?;
+            after_verify()?;
+            if move_path_exists(&plan.destination)? {
+                return Err(move_destination_exists_error(&plan.destination));
             }
-            Err(commit_failure) => {
-                if commit_failure.commit_state == MoveCommitState::Committed {
-                    committed_indices.push(index);
+            rename(&plan.source, &plan.destination).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    move_destination_exists_error(&plan.destination)
+                } else {
+                    IdenteditError::io(&plan.source, error)
                 }
-                return Err((commit_failure.error, committed_indices));
-            }
+            })?;
+            installed += 1;
+            sync(&plan.source)?;
+            sync(&plan.destination)?;
         }
-    }
-
-    Ok(applied)
-}
-
-#[cfg(test)]
-pub(super) fn commit_move_plan_with_rename<After, R>(
-    plan: &MovePreflightPlan,
-    after_verify_hook: After,
-    rename_file: R,
-) -> Result<ApplyFileResult, IdenteditError>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-    R: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
-    commit_move_plan_with_hooks(plan, after_verify_hook, || Ok(()), || Ok(()), rename_file)
-        .map_err(|failure| failure.error)
-}
-
-#[cfg(test)]
-pub(super) fn commit_move_plan_with_before_rename_hook<After, BeforeRename>(
-    plan: &MovePreflightPlan,
-    after_verify_hook: After,
-    before_rename_hook: BeforeRename,
-) -> Result<ApplyFileResult, IdenteditError>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-    BeforeRename: FnMut() -> Result<(), IdenteditError>,
-{
-    commit_move_plan_with_hooks(
-        plan,
-        after_verify_hook,
-        before_rename_hook,
-        || Ok(()),
-        rename_file_no_replace,
-    )
-    .map_err(|failure| failure.error)
-}
-
-fn commit_move_plan_with_hooks<After, BeforeRename, Renamed, R>(
-    plan: &MovePreflightPlan,
-    mut after_verify_hook: After,
-    mut before_rename_hook: BeforeRename,
-    mut after_rename_hook: Renamed,
-    mut rename_file: R,
-) -> Result<ApplyFileResult, MoveCommitFailure>
-where
-    After: FnMut() -> Result<(), IdenteditError>,
-    BeforeRename: FnMut() -> Result<(), IdenteditError>,
-    Renamed: FnMut() -> Result<(), IdenteditError>,
-    R: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
-    verify_apply_guard_state(&plan.source, &plan.guard_state)?;
-    after_verify_hook()?;
-
-    if move_path_exists(&plan.destination)? {
-        return Err(move_destination_exists_error(&plan.destination).into());
-    }
-
-    before_rename_hook()?;
-    rename_file(&plan.source, &plan.destination).map_err(|error| {
-        let error = if error.kind() == io::ErrorKind::AlreadyExists {
-            move_destination_exists_error(&plan.destination)
-        } else {
-            IdenteditError::io(&plan.source, error)
-        };
-        MoveCommitFailure::from(error)
-    })?;
-    let committed_failure = |error| MoveCommitFailure {
-        error,
-        commit_state: MoveCommitState::Committed,
-    };
-    after_rename_hook().map_err(committed_failure)?;
-    sync_parent_directory(&plan.source).map_err(committed_failure)?;
-    sync_parent_directory(&plan.destination).map_err(committed_failure)?;
-
-    Ok(ApplyFileResult {
-        file: plan.source.display().to_string(),
-        operations_applied: plan.operations_total,
-        operations_total: plan.operations_total,
-        status: ApplyFileStatus::Applied,
-    })
+        Ok(())
+    })();
+    result.map_err(|error| (error, &plans[..installed]))
 }
 
 #[cfg(target_os = "linux")]
-fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(super) fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     let source = path_to_c_string(source)?;
     let destination = path_to_c_string(destination)?;
     // SAFETY: both pointers reference live, NUL-terminated path buffers for the duration
@@ -608,7 +316,7 @@ fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(super) fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     let source = path_to_c_string(source)?;
     let destination = path_to_c_string(destination)?;
     // SAFETY: both pointers reference live, NUL-terminated path buffers for the duration
@@ -635,7 +343,7 @@ fn path_to_c_string(path: &Path) -> io::Result<CString> {
 }
 
 #[cfg(windows)]
-fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+pub(super) fn rename_file_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
     let source = path_to_windows_wide(source)?;
@@ -749,7 +457,7 @@ mod rename_no_replace_tests {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn rename_file_no_replace(_source: &Path, _destination: &Path) -> io::Result<()> {
+pub(super) fn rename_file_no_replace(_source: &Path, _destination: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "atomic no-replace file moves are unsupported on this platform",
@@ -757,19 +465,11 @@ fn rename_file_no_replace(_source: &Path, _destination: &Path) -> io::Result<()>
 }
 
 pub(super) fn rollback_committed_moves(
-    plans: &[MovePreflightPlan],
-    committed_indices: &[usize],
+    installed: &[MovePreflightPlan],
 ) -> Result<(), IdenteditError> {
-    for index in committed_indices.iter().rev() {
-        let plan = plans
-            .get(*index)
-            .ok_or_else(|| IdenteditError::InvalidRequest {
-                message: format!(
-                    "Internal move rollback error: missing plan for committed index {index}"
-                ),
-            })?;
-
-        verify_apply_guard_state(&plan.destination, &plan.guard_state)?;
+    for plan in installed.iter().rev() {
+        plan.guard_state
+            .verify_locked(&plan.destination, &plan.lock_guard)?;
         if move_path_exists(&plan.source)? {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
@@ -790,8 +490,8 @@ pub(super) fn rollback_committed_moves(
                 IdenteditError::io(&plan.destination, error)
             }
         })?;
-        sync_parent_directory(&plan.source)?;
-        sync_parent_directory(&plan.destination)?;
+        super::io::sync_parent_directory(&plan.source)?;
+        super::io::sync_parent_directory(&plan.destination)?;
     }
 
     Ok(())

@@ -4,8 +4,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::apply::io::{
-    ApplyFileLock, ApplyGuardState, ApplyTarget, AtomicWritePhase, LockMode,
-    capture_path_fingerprint, fingerprint, write_text_atomically_with_hook_guard_and_rename,
+    ApplyFileLock, ApplyGuardState, ApplyTarget, AtomicWritePhase, LockMode, PathFingerprint,
+    write_text_atomically,
 };
 use crate::apply::receipt::LOCATION_LIMIT;
 use crate::apply::structure_report::FileObservation;
@@ -14,11 +14,10 @@ use crate::error::{GuardedFailure, IdenteditError};
 use crate::guarded::plan::{FixedPlan, Origin, PlannedSource, Role, SeenSources};
 use crate::guarded::source::SourceSnapshot;
 use crate::handle::Span;
-use crate::hash::hash_bytes;
 
 use super::{
-    CommittedFileRollback, FileRollbackSnapshot, PreflightFilePlan, PreflightGuardPlan,
-    PreflightTextPlan, commit_preflight_batch_with_writer, prepare_commit_batch,
+    Installed, PreflightFilePlan, PreflightGuardPlan, PreflightTextPlan,
+    commit_preflight_batch_with_writer,
 };
 
 #[derive(Clone, Copy)]
@@ -81,19 +80,15 @@ fn preflight(
 ) -> Result<PreflightFilePlan, IdenteditError> {
     let binding = plan.binding();
     let file = &binding.resolved;
-    let (bytes, metadata) = lock.read_original(target(plan))?;
+    let original = lock.read_original(target(plan))?;
     plan.recheck()?;
-    let snapshot = SourceSnapshot::from_bytes(binding.clone(), bytes);
+    let snapshot = SourceSnapshot::from_bytes(binding.clone(), original.bytes);
     let updated = plan.materialize(&snapshot)?;
-    let guard_state = ApplyGuardState {
-        path_fingerprint: fingerprint(&metadata),
-        source_hash: hash_bytes(&snapshot.bytes),
-    };
     let Some(updated_text) = updated else {
         return Ok(PreflightFilePlan::GuardOnly(PreflightGuardPlan {
             file: file.clone(),
-            guard_state,
-            _lock_guard: lock,
+            guard_state: ApplyGuardState::new(&snapshot.bytes, original.fingerprint),
+            lock_guard: lock,
         }));
     };
     let original_text =
@@ -101,12 +96,12 @@ fn preflight(
     Ok(PreflightFilePlan::Text(Box::new(PreflightTextPlan {
         file: file.clone(),
         original_text,
-        original_permissions: metadata.permissions(),
+        original_permissions: original.permissions,
         updated_text,
         operations_total: plan.splices().len(),
         locations: EditLocations::default(),
         structure: FileObservation::out_of_scope(),
-        guard_state,
+        original_fingerprint: original.fingerprint,
         lock_guard: lock,
     })))
 }
@@ -114,13 +109,15 @@ fn preflight(
 fn verify(plan: &FixedPlan, update: &PreflightTextPlan) -> Result<(), IdenteditError> {
     let source = plan.source(&update.file);
     let target = target(source);
-    let (bytes, metadata) = update.lock_guard.read_original(target)?;
+    let original = update.lock_guard.read_original(target)?;
     source.recheck()?;
     // Once the path is verified, changed bytes take precedence over size or mtime drift.
-    if bytes != update.original_text.as_bytes() {
-        return Err(source.version_mismatch(&bytes));
+    if original.bytes != update.original_text.as_bytes() {
+        return Err(source.version_mismatch(&original.bytes));
     }
-    update.verify_fingerprint(target.operand, &metadata)
+    update
+        .original_fingerprint
+        .verify(target.operand, original.fingerprint)
 }
 
 pub(crate) fn execute(plan: &FixedPlan, mode: Mode) -> Result<Receipt<'_>, IdenteditError> {
@@ -152,59 +149,41 @@ fn execute_with_hook(
     mode: Mode,
     mut phase_hook: impl FnMut(AtomicWritePhase) -> std::io::Result<()>,
 ) -> Result<Receipt<'_>, IdenteditError> {
-    let locked = lock_sources(plan, mode)?;
-    let mut writes = Vec::new();
-    let mut retained = Vec::new();
-    for (source, lock) in locked {
-        let checked = preflight(source, lock)?;
-        if checked
-            .text_update()
+    let checked = lock_sources(plan, mode)?
+        .into_iter()
+        .map(|(source, lock)| preflight(source, lock))
+        .collect::<Result<Vec<_>, _>>()?;
+    let writes = checked.iter().filter(|p| {
+        p.text_update()
             .is_some_and(|t| t.original_text != t.updated_text)
-        {
-            writes.push(checked);
-        } else {
-            retained.push(checked);
-        }
-    }
-    let change_count = writes.len();
+    });
+    let change_count = writes.clone().count();
     let changed = change_count != 0;
-    let mut text = if matches!(mode, Mode::Commit) && changed {
+    if matches!(mode, Mode::Commit) {
         commit_preflight_batch_with_writer(
-            prepare_commit_batch(writes),
-            || Ok(()),
-            |update| verify(plan, update),
+            writes,
             |update| {
-                let target = target(plan.source(&update.file));
-                write_text_atomically_with_hook_guard_and_rename(
-                    target,
+                verify(plan, update)?;
+                write_text_atomically(
+                    target(plan.source(&update.file)),
                     &update.updated_text,
                     None,
                     &mut phase_hook,
-                    |from, to| {
-                        verify(plan, update)?;
-                        fs::rename(from, to).map_err(|e| IdenteditError::io(target.operand, e))
-                    },
+                    || verify(plan, update),
+                    |from, to| fs::rename(from, to),
                 )
             },
-            |error, snapshots, installed| recover(plan, error, snapshots, installed),
-        )?
-        .files
-    } else {
-        writes
-            .into_iter()
-            .filter_map(PreflightFilePlan::into_text_preview)
-            .collect()
-    };
-    // Keep the check-only and unchanged files locked through commit and recovery.
-    text.extend(
-        retained
-            .into_iter()
-            .filter_map(PreflightFilePlan::into_text_preview),
-    );
-    text.sort_unstable_by(|a, b| a.file.cmp(&b.file));
-    for preview in &mut text {
-        preview.file = plan.source(&preview.file).binding().file.clone();
+            |error, installed| recover(plan, error, installed),
+        )?;
     }
+    let text = checked
+        .into_iter()
+        .filter_map(PreflightFilePlan::into_text_preview)
+        .map(|mut preview| {
+            preview.file = plan.source(&preview.file).binding().file.clone();
+            preview
+        })
+        .collect();
     let total = plan.sources().map(|s| s.splices().len()).sum::<usize>();
     let entries = plan
         .sources()
@@ -236,21 +215,15 @@ fn execute_with_hook(
     })
 }
 
-fn recover(
-    plan: &FixedPlan,
-    error: IdenteditError,
-    snapshots: &[FileRollbackSnapshot],
-    installed: &[CommittedFileRollback],
-) -> IdenteditError {
+fn recover(plan: &FixedPlan, error: IdenteditError, installed: &[Installed<'_>]) -> IdenteditError {
     if installed.is_empty() {
         return error;
     }
     let mut restored = Vec::new();
     let mut unresolved = Vec::new();
-    for step in installed.iter().rev() {
-        let snapshot = &snapshots[step.snapshot_index];
+    for (snapshot, guard) in installed.iter().rev() {
         let source = plan.source(&snapshot.file);
-        if restore(source, snapshot, &step.expected_guard).is_ok() {
+        if restore(source, snapshot, guard).is_ok() {
             restored.push(snapshot.file.clone());
         } else {
             unresolved.push(snapshot.file.clone());
@@ -271,8 +244,8 @@ fn recover(
 
 fn restore(
     source: &PlannedSource,
-    snapshot: &FileRollbackSnapshot,
-    installed: &ApplyGuardState,
+    snapshot: &PreflightTextPlan,
+    installed: &PathFingerprint,
 ) -> Result<(), IdenteditError> {
     // The original lock follows the replaced inode. Acquire the installed file by
     // its bound location, never by an operand that may have been redirected.
@@ -282,30 +255,27 @@ fn restore(
     let changed = || IdenteditError::PathChanged {
         path: file.display().to_string(),
     };
-    if capture_path_fingerprint(file)? != installed.path_fingerprint {
-        return Err(changed());
-    }
+    installed.verify(file, target.fingerprint()?)?;
     let lock = target.lock(LockMode::Exclusive)?;
     let verify = || {
         source.binding().recheck_location()?;
-        let (bytes, metadata) = lock.read_original(target)?;
-        if fingerprint(&metadata) != installed.path_fingerprint || !source.matches_result(&bytes) {
+        let current = lock.read_original(target)?;
+        installed.verify(file, current.fingerprint)?;
+        if current.bytes != snapshot.updated_text.as_bytes() {
             return Err(changed());
         }
         Ok(())
     };
     verify()?;
-    write_text_atomically_with_hook_guard_and_rename(
+    write_text_atomically(
         target,
         &snapshot.original_text,
-        None,
+        Some(&snapshot.original_permissions),
         |_| Ok(()),
-        |from, to| {
-            verify()?;
-            fs::rename(from, to).map_err(|e| IdenteditError::io(file, e))
-        },
+        verify,
+        |from, to| fs::rename(from, to),
     )
-    .map_err(|failure| failure.into_parts().0)?;
+    .map_err(|failure| *failure.error)?;
     let restored = SourceSnapshot::read(file)?;
     if &restored.binding.resolved != file || restored.bytes != snapshot.original_text.as_bytes() {
         return Err(changed());
