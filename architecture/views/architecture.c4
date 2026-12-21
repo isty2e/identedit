@@ -6,6 +6,7 @@ views {
       Blue: caller data. Slate: local values. Amber: plan data. Green: live execution.
     '''
     include source, requests, composition, plans, execution, reports
+    include execution -> plans with { title 'Build and save inverse on request' }
     include execution -> reports with { title 'Preview or terminal outcome' }
     rank same { source, requests }
     rank same { composition, plans }
