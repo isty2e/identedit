@@ -57,6 +57,19 @@ When listing nodes, the reader SHALL return each matching occurrence once on eve
 - **THEN** the page containing the last line returns the same root reference as an unrestricted list
 - **AND** earlier pages and pages starting past EOF return no root
 
+### Requirement: Reuse the lines of a code match
+For each nonempty code span, both text and JSON reads SHALL give the first and last original lines containing its bytes, inclusive, alongside the reference. The range SHALL be independent of paging, context and whether source text is displayed. Gaps and configuration occurrences SHALL omit this range. Selecting the reference for an edit SHALL NOT select whole lines.
+
+#### Scenario: A partial page through a method
+- **WHEN** the method spans lines 8–15 and the page shows only lines 10–12
+- **THEN** the hit gives `[8,15]` and the complete reference under the same file version
+- **AND** a line edit can use those numbers and that version without repeating the query
+
+#### Scenario: Two functions share a line
+- **WHEN** two functions, `f` and `g`, both start and end on line 7
+- **THEN** their references select distinct spans but both hits give `[7,7]`
+- **AND** deleting line 7 removes both functions, while deleting `f` by reference leaves `g`
+
 ### Requirement: One reference for all parts of an occurrence
 A `NodeRef` SHALL carry a nonempty list of distinct, non-overlapping half-open byte spans in source order. Code nodes have one span; a configuration occurrence can have several. The provider SHALL exclude unrelated entries between parts and keep the complete reference even in a partial view. Binding SHALL match the exact list, subject and identity to one occurrence under the observed base. Equal spans alone SHALL NOT establish identity.
 

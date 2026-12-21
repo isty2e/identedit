@@ -9,7 +9,7 @@ use super::nodes::{Address, NodeRef};
 use super::source::BaseToken;
 use crate::error::IdenteditError;
 use crate::hashline::LineAnchor;
-use crate::patch::scoped_regex::compile_scoped_regex;
+use crate::patch::compile_scoped_regex;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Origin {
@@ -49,6 +49,12 @@ pub(super) struct EditPosition {
 }
 
 impl EditPosition {
+    fn problem(self, path: &str, reason: &str) -> IdenteditError {
+        let mut origin = self.origin();
+        origin.pointer.push_str(path);
+        invalid(reason).with_origins([origin])
+    }
+
     pub(super) fn origin(self) -> Origin {
         Origin::new(
             self.file.input,
@@ -63,10 +69,12 @@ pub(crate) struct InputId {
     pub digest: blake3::Hash,
 }
 
+type Entry = (FilePosition, FileRequest<(EditPosition, TextEdit)>);
+
 #[derive(Debug)]
 pub(crate) struct Input {
     pub id: InputId,
-    pub(super) files: Vec<(FilePosition, FileRequest<TextEdit>)>,
+    pub(super) files: Vec<Entry>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,7 +122,6 @@ impl From<Base> for String {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Edit {
-    #[serde(deserialize_with = "object_field")]
     pub target: Target,
     #[serde(deserialize_with = "object_field")]
     pub op: Operation,
@@ -154,16 +161,54 @@ pub(crate) enum Operation {
     Insert {
         text: String,
     },
+    Move {
+        destination: usize,
+        gap: Gap,
+        #[serde(
+            default,
+            deserialize_with = "affix",
+            skip_serializing_if = "Option::is_none"
+        )]
+        prefix: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "affix",
+            skip_serializing_if = "Option::is_none"
+        )]
+        suffix: Option<String>,
+    },
     ScopedRegex {
         pattern: String,
         replacement: String,
     },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Gap {
+    Before(Target),
+    After(Target),
+    Boundary(String),
+}
+
+// A line move must omit both fields. Explicit null is never a string.
+fn affix<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Copy, Clone)]
 pub(super) enum Edge {
     Start,
     End,
+}
+
+impl Edge {
+    pub(super) fn offset(self, start: usize, end: usize) -> usize {
+        match self {
+            Self::Start => start,
+            Self::End => end,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -173,6 +218,11 @@ pub(super) enum LineRange {
 }
 
 impl LineRange {
+    fn is_single(&self) -> bool {
+        let [first, last] = self.endpoints();
+        first == last
+    }
+
     pub(super) fn endpoints(&self) -> [usize; 2] {
         match self {
             Self::Lines(lines) => lines.map(NonZeroUsize::get),
@@ -185,13 +235,26 @@ impl LineRange {
 pub(super) enum TextEdit {
     Line(LineEdit),
     Node(Address, NodeOp),
+    Literal(LineGap, Content),
+}
+
+#[derive(Debug)]
+pub(super) enum LineGap {
+    At(LineRange, Edge),
+    Boundary(Edge),
+}
+
+#[derive(Debug)]
+pub(super) enum Content {
+    Edit(String),
+    Cut,
+    Paste { prefix: String, suffix: String },
 }
 
 #[derive(Debug)]
 pub(super) enum NodeOp {
-    Replace(String),
-    Delete,
-    Insert(Edge, String),
+    Replace(Content),
+    Insert(Edge, Content),
     ScopedRegex(regex::Regex, String),
 }
 
@@ -199,121 +262,216 @@ pub(super) enum NodeOp {
 pub(super) enum LineEdit {
     Replace(LineRange, String),
     Delete(LineRange),
-    InsertLines(LineRange, Edge, String),
-    InsertLiteral(Edge, String),
+    Cut(LineRange),
+    Insert(LineGap, String),
+    Paste(LineGap),
 }
 
-fn insertion(text: String, position: EditPosition) -> Result<String, IdenteditError> {
-    if text.is_empty() {
-        let mut origin = position.origin();
-        origin.pointer.push_str("/op/text");
-        return Err(invalid("Insertion requires nonempty text").with_origins([origin]));
-    }
-    Ok(text)
+enum Insertion {
+    Direct(String),
+    Lines,
+    Code { prefix: String, suffix: String },
 }
 
-impl Edit {
-    fn normalize(self, base: Base, position: EditPosition) -> Result<TextEdit, IdenteditError> {
-        let problem = |suffix: &str, reason: &str| {
-            let mut origin = position.origin();
-            origin.pointer.push_str(suffix);
-            invalid(reason).with_origins([origin])
-        };
-        let lines = match self.target {
-            Target::Lines(_) if matches!(base, Base::Current) => {
-                return Err(problem("/target", "Numeric lines require an observed base"));
+enum Site {
+    Line(LineRange),
+    Node(Address),
+    Boundary(Edge),
+}
+
+impl Target {
+    fn normalize(
+        self,
+        base: Base,
+        position: EditPosition,
+        path: &str,
+    ) -> Result<Site, IdenteditError> {
+        let problem = |reason: &str| position.problem(path, reason);
+        let lines = match self {
+            Self::Lines(_) if matches!(base, Base::Current) => {
+                return Err(problem("Numeric lines require an observed base"));
             }
-            Target::Lines(lines) => LineRange::Lines(lines),
-            Target::Anchors(anchors) => LineRange::Anchors(anchors),
-            Target::Boundary(name) => {
-                let edge = match name.as_str() {
-                    "start" => Edge::Start,
-                    "end" => Edge::End,
-                    _ => return Err(problem("/target", "Expected file boundary start or end")),
+            Self::Lines(lines) => LineRange::Lines(lines),
+            Self::Anchors(anchors) => LineRange::Anchors(anchors),
+            Self::Boundary(name) => {
+                return match name.as_str() {
+                    "start" => Ok(Site::Boundary(Edge::Start)),
+                    "end" => Ok(Site::Boundary(Edge::End)),
+                    _ => Err(problem("Expected file boundary start or end")),
                 };
-                let Operation::Insert { text } = self.op else {
-                    return Err(problem(
-                        "/op",
-                        "File boundaries require a literal insertion",
-                    ));
-                };
-                return Ok(TextEdit::Line(LineEdit::InsertLiteral(
-                    edge,
-                    insertion(text, position)?,
-                )));
             }
-            Target::Reference(_) if matches!(base, Base::Current) => {
-                return Err(problem(
-                    "/target",
-                    "A node reference requires its observed base",
-                ));
+            Self::Reference(_) if matches!(base, Base::Current) => {
+                return Err(problem("A node reference requires its observed base"));
             }
-            Target::Reference(reference) => {
-                return self.op.node(Address::Reference(reference), position);
-            }
-            Target::Symbol(symbol) => {
-                let symbol =
+            Self::Reference(reference) => return Ok(Site::Node(Address::Reference(reference))),
+            Self::Symbol(symbol) => {
+                let address =
                     Address::symbol(&symbol).map_err(|e| e.with_origins([position.origin()]))?;
-                return self.op.node(symbol, position);
+                return Ok(Site::Node(address));
             }
-            Target::Selector(Selector { kind, name }) => {
+            Self::Selector(Selector { kind, name }) => {
                 if kind.trim().is_empty() {
-                    return Err(problem("/target/selector/kind", "Expected a nonempty kind"));
+                    return Err(position
+                        .problem(&format!("{path}/selector/kind"), "Expected a nonempty kind"));
                 }
-                let name = glob::Pattern::new(&name)
-                    .map_err(|e| problem("/target/selector/name", &e.to_string()))?;
-                return self.op.node(Address::Selector { kind, name }, position);
+                let name = glob::Pattern::new(&name).map_err(|e| {
+                    position.problem(&format!("{path}/selector/name"), &e.to_string())
+                })?;
+                return Ok(Site::Node(Address::Selector { kind, name }));
             }
         };
         let [first, last] = lines.endpoints();
         if first > last {
-            return Err(problem(
-                "/target",
-                "The start line must not follow the end line",
-            ));
+            return Err(problem("The start line must not follow the end line"));
         }
-        Ok(TextEdit::Line(match self.op {
-            Operation::Replace { text } => LineEdit::Replace(lines, text),
-            Operation::Delete {} => LineEdit::Delete(lines),
-            Operation::ScopedRegex { .. } => {
-                return Err(problem("/op", "Scoped regex requires a code node"));
-            }
-            Operation::Insert { .. } => {
-                return Err(problem("/op", "Literal insertion requires a file boundary"));
-            }
-            Operation::InsertBefore { .. } | Operation::InsertAfter { .. } if first != last => {
-                return Err(problem("/target", "Insert before or after a single line"));
-            }
-            Operation::InsertBefore { text } => {
-                LineEdit::InsertLines(lines, Edge::Start, insertion(text, position)?)
-            }
-            Operation::InsertAfter { text } => {
-                LineEdit::InsertLines(lines, Edge::End, insertion(text, position)?)
-            }
-        }))
+        Ok(Site::Line(lines))
     }
 }
 
-impl Operation {
-    fn node(self, address: Address, position: EditPosition) -> Result<TextEdit, IdenteditError> {
-        let op = match self {
-            Self::Replace { text } => NodeOp::Replace(text),
-            Self::Delete {} => NodeOp::Delete,
-            Self::InsertBefore { text } => NodeOp::Insert(Edge::Start, insertion(text, position)?),
-            Self::InsertAfter { text } => NodeOp::Insert(Edge::End, insertion(text, position)?),
-            Self::ScopedRegex {
-                pattern,
-                replacement,
-            } => NodeOp::ScopedRegex(
-                compile_scoped_regex(&pattern).map_err(|e| e.with_origins([position.origin()]))?,
-                replacement,
-            ),
-            Self::Insert { .. } => {
-                return Err(invalid("Literal insertion requires a file boundary")
-                    .with_origins([position.origin()]));
+impl Site {
+    fn insert(
+        self,
+        side: Option<Edge>,
+        insertion: Insertion,
+        position: EditPosition,
+        path: &str,
+    ) -> Result<TextEdit, IdenteditError> {
+        let gap = match (self, side) {
+            (Self::Boundary(edge), None) => LineGap::Boundary(edge),
+            (Self::Line(lines), Some(edge)) if lines.is_single() => LineGap::At(lines, edge),
+            (Self::Node(address), Some(edge)) => {
+                let content = match insertion {
+                    Insertion::Lines => {
+                        return Err(
+                            position.problem(path, "Lines require a line gap or file boundary")
+                        );
+                    }
+                    Insertion::Direct(text) => Content::Edit(text),
+                    Insertion::Code { prefix, suffix } => Content::Paste { prefix, suffix },
+                };
+                return Ok(TextEdit::Node(address, NodeOp::Insert(edge, content)));
+            }
+            _ => {
+                return Err(position.problem(
+                    path,
+                    "Choose a file boundary or one side of a single line or code node",
+                ));
             }
         };
-        Ok(TextEdit::Node(address, op))
+        Ok(match insertion {
+            Insertion::Lines => TextEdit::Line(LineEdit::Paste(gap)),
+            Insertion::Direct(text) if matches!(gap, LineGap::At(..)) => {
+                TextEdit::Line(LineEdit::Insert(gap, text))
+            }
+            Insertion::Direct(text) => TextEdit::Literal(gap, Content::Edit(text)),
+            Insertion::Code { prefix, suffix } => {
+                TextEdit::Literal(gap, Content::Paste { prefix, suffix })
+            }
+        })
+    }
+}
+
+impl Gap {
+    fn paste(
+        self,
+        base: Base,
+        position: EditPosition,
+        insertion: Insertion,
+    ) -> Result<TextEdit, IdenteditError> {
+        let (target, side, path) = match self {
+            Self::Boundary(name) => (Target::Boundary(name), None, "/op/gap/boundary"),
+            Self::Before(target) => (target, Some(Edge::Start), "/op/gap/before"),
+            Self::After(target) => (target, Some(Edge::End), "/op/gap/after"),
+        };
+        target
+            .normalize(base, position, path)?
+            .insert(side, insertion, position, path)
+    }
+}
+
+impl Edit {
+    fn normalize(
+        self,
+        position: EditPosition,
+        files: &mut [Entry],
+    ) -> Result<TextEdit, IdenteditError> {
+        let target =
+            self.target
+                .normalize(files[position.file.index].1.base, position, "/target")?;
+        let insert = |site: Site, side, text: String| {
+            if text.is_empty() {
+                return Err(position.problem("/op/text", "Insertion requires nonempty text"));
+            }
+            site.insert(side, Insertion::Direct(text), position, "/target")
+        };
+        let problem = |reason: &str| position.problem("/op", reason);
+        Ok(match (target, self.op) {
+            (
+                site,
+                Operation::Move {
+                    destination,
+                    gap,
+                    prefix,
+                    suffix,
+                },
+            ) => {
+                let (_, receiver) = files.get_mut(destination).ok_or_else(|| {
+                    position.problem(
+                        "/op/destination",
+                        "Missing destination entry in this request",
+                    )
+                })?;
+                let (cut, insertion) = match site {
+                    Site::Line(lines) => {
+                        if prefix.is_some() || suffix.is_some() {
+                            return Err(problem("Line moves do not accept prefix or suffix"));
+                        }
+                        (TextEdit::Line(LineEdit::Cut(lines)), Insertion::Lines)
+                    }
+                    Site::Node(address) => (
+                        TextEdit::Node(address, NodeOp::Replace(Content::Cut)),
+                        Insertion::Code {
+                            prefix: prefix.unwrap_or_default(),
+                            suffix: suffix.unwrap_or_default(),
+                        },
+                    ),
+                    Site::Boundary(_) => return Err(problem("Move requires lines or a code node")),
+                };
+                let paste = gap.paste(receiver.base, position, insertion)?;
+                receiver.edits.push((position, paste));
+                cut
+            }
+            (site, Operation::Insert { text }) => insert(site, None, text)?,
+            (site, Operation::InsertBefore { text }) => insert(site, Some(Edge::Start), text)?,
+            (site, Operation::InsertAfter { text }) => insert(site, Some(Edge::End), text)?,
+            (Site::Boundary(_), _) => {
+                return Err(problem("File boundaries require a literal insertion"));
+            }
+            (Site::Line(lines), Operation::Replace { text }) => {
+                TextEdit::Line(LineEdit::Replace(lines, text))
+            }
+            (Site::Line(lines), Operation::Delete {}) => TextEdit::Line(LineEdit::Delete(lines)),
+            (Site::Node(address), Operation::Replace { text }) => {
+                TextEdit::Node(address, NodeOp::Replace(Content::Edit(text)))
+            }
+            (Site::Node(address), Operation::Delete {}) => {
+                TextEdit::Node(address, NodeOp::Replace(Content::Edit(String::new())))
+            }
+            (
+                Site::Node(address),
+                Operation::ScopedRegex {
+                    pattern,
+                    replacement,
+                },
+            ) => {
+                let regex = compile_scoped_regex(&pattern)
+                    .map_err(|e| e.with_origins([position.origin()]))?;
+                TextEdit::Node(address, NodeOp::ScopedRegex(regex, replacement))
+            }
+            (_, Operation::ScopedRegex { .. }) => {
+                return Err(problem("Scoped regex requires a code node"));
+            }
+        })
     }
 }
 
@@ -365,26 +523,29 @@ impl Input {
             return Err(invalid("A request needs at least one file")
                 .with_origins([Origin::new(ordinal, "/files")]));
         }
-        let mut normalized = Vec::with_capacity(files.len());
-        for (index, file) in files.into_iter().enumerate() {
-            let position = FilePosition {
-                input: ordinal,
-                index,
-            };
-            let edits = file
-                .edits
-                .into_iter()
-                .enumerate()
-                .map(|(j, edit)| edit.normalize(file.base, position.edit(j)))
-                .collect::<Result<_, _>>()?;
-            normalized.push((
-                position,
-                FileRequest {
+        // Route incoming legs while destination indices and bases still belong to this request.
+        let (mut normalized, edits): (Vec<Entry>, Vec<_>) = files
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let position = FilePosition {
+                    input: ordinal,
+                    index,
+                };
+                let entry = FileRequest {
                     file: file.file,
                     base: file.base,
-                    edits,
-                },
-            ));
+                    edits: Vec::new(),
+                };
+                ((position, entry), file.edits)
+            })
+            .unzip();
+        for (index, local) in edits.into_iter().enumerate() {
+            for (j, edit) in local.into_iter().enumerate() {
+                let position = normalized[index].0.edit(j);
+                let edit = edit.normalize(position, &mut normalized)?;
+                normalized[index].1.edits.push((position, edit));
+            }
         }
         Ok(Self {
             id: InputId {
@@ -411,20 +572,57 @@ fn object<'a, T: Deserialize<'a>>(
 pub(super) fn object_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<T, D::Error> {
-    let raw = <&RawValue>::deserialize(d)?;
-    decode_object(raw.get().as_bytes()).map_err(serde::de::Error::custom)
+    // Internally tagged operations buffer nested values. Visit the map directly
+    // so reference fields reject positional arrays and duplicate keys there too.
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Object(std::marker::PhantomData))
 }
 
 pub(super) fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> serde_json::Result<T> {
-    if !bytes.trim_ascii_start().starts_with(b"{") {
-        return Err(serde::de::Error::custom("Expected a JSON object"));
-    }
-    serde_json::from_slice(bytes)
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    let value = object_field(&mut decoder)?;
+    decoder.end()?;
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_require_one_local_destination_and_an_unambiguous_gap() {
+        let valid = r#"{"version":1,"files":[{"file":"a","base":"current","edits":[{"target":{"symbol":"f"},"op":{"type":"move","destination":0,"gap":{"after":{"selector":{"kind":"function","name":"g"}}}}}]}]}"#;
+        Input::decode(0, valid.as_bytes()).unwrap();
+        for (from, to) in [
+            (r#""destination":0,"#, ""),
+            (r#""destination":0"#, r#""destination":0,"prefix":null"#),
+            (r#""after":"#, r#""boundary":"end","after":"#),
+            (r#""name":"g""#, r#""name":"g","name":"h""#),
+            (r#"{"kind":"function","name":"g"}"#, r#"["function","g"]"#),
+            (
+                r#""selector":{"kind":"function","name":"g"}"#,
+                r#""boundary":"end""#,
+            ),
+            (
+                r#""selector":{"kind":"function","name":"g"}"#,
+                r#""anchors":["1:12345678","2:12345678"]"#,
+            ),
+        ] {
+            let json = valid.replace(from, to);
+            assert!(Input::decode(0, json.as_bytes()).is_err(), "{json}");
+        }
+    }
 
     #[test]
     fn malformed_requests_have_no_implicit_defaults() {
@@ -479,5 +677,6 @@ mod tests {
             assert!(Input::decode(0, json.as_bytes()).is_err(), "{json}");
         }
         assert!(Input::decode(0, br#"{"version":1,"files":[["a","current",[]]]}"#).is_err());
+        assert!(Input::decode(0, [valid, valid].concat().as_bytes()).is_err());
     }
 }

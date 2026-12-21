@@ -250,14 +250,6 @@ impl OpKind {
     }
 }
 
-pub(crate) fn compose_move_text(selected_text: String, prefix: &str, suffix: &str) -> String {
-    if prefix.is_empty() && suffix.is_empty() {
-        return selected_text;
-    }
-
-    format!("{prefix}{selected_text}{suffix}")
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct EditOperation {
     target: TransformTarget,

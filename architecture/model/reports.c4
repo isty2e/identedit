@@ -57,7 +57,7 @@ model {
         - `structure_changes: Coverage<NamedDelta>`
         - `diff: { text, file_moves }?`
 
-        Keep bounded entries with totals and omitted counts separate from complete diff text and ordered moves. Suppressing diff leaves counts unchanged. Text-only preview rejects any move instead of hiding it.
+        Keep bounded entries with totals and omitted counts separate from complete diff text and ordered moves. Suppressing diff leaves counts unchanged. Text-only preview includes line and code moves but rejects batches containing whole-file moves.
       """
     }
 
@@ -99,7 +99,7 @@ model {
 
         Identify offending operands by their supplied spelling, not a different alias chosen for display. Report publication separately from the cause. A published inverse does not imply success. Preserve the recovery outcome and write error.
 
-        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check or move. Equality proves neither completion nor authorship.
+        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check or whole-file move. Equality proves neither completion nor authorship.
       """
     }
 

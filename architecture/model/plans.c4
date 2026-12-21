@@ -53,7 +53,7 @@ model {
         - `origins: NonEmpty<Origin>`
         - `action: CheckOnly | Text(TextEffect) | Move(MoveEdge)`
 
-        One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and locations.
+        One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and locations. Line and code moves contribute text splices. Only whole-file moves use a MoveEdge.
       """
     }
 
@@ -87,7 +87,7 @@ model {
 
         Check bounds on half-open input spans. Each end must be at or before the next start. Copy untouched bytes and emit replacements in stored order. Check the result digest. Keep same-value edits and every tie at a gap. An origin can recur anywhere; never use it as an ordering key.
 
-        Derive one inverse splice per contribution. Replace its output interval with the original slice, keeping origin and file order. Swap Source and Destination, including affixes in the reverse source. At a shared gap, X–Y–X must remain X–Y–X even when the inserted bytes match. See [[view:reverse-edit]].
+        Derive one inverse splice per contribution. Replace its output interval with the original slice, keeping origin and file order. Swap Source and Destination. Undo affixes and line-ending adjustments as written, even if restoring a cut replaces a separator rather than inserting at a gap. At a shared gap, X–Y–X must remain X–Y–X even when the inserted bytes match. See [[view:reverse-edit]].
       """
     }
 
@@ -96,7 +96,7 @@ model {
       description """
         - `Plain | Structural(providerFamily, grammarPolicy)`
 
-        Choose once per file, including configuration edits and both fragment legs even at EOF. The policy selects syntax rules for the complete result and the provider's named-node comparison for both buffers. A fallback may lack either capability. Plain alone requests neither.
+        Configuration operations and both ends of a code move request structural reports, even at a file edge. Record each file's syntax policy for the complete result and named-node projection for both buffers. A fallback may lack either capability. Line moves and other plain edits alone request neither.
 
         Keep the observation policy across save and inversion. Store no executable or verdict. Report unavailable capabilities independently. Never substitute the planner's format checks for a result observation.
 

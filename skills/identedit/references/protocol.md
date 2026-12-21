@@ -23,7 +23,7 @@ Each request needs at least one file. Every entry must supply its own base, even
 All edits to that file use the same original bytes. No edit sees the result of an earlier one.
 You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) in the same request.
 
-An entry with `"edits":[]` still checks its base. A file with only checks needs read access and a shared lock.
+An entry with `"edits":[]` still checks its base. If a file has neither local edits nor incoming moves, read access and a shared lock suffice.
 A text commit requires read and write access and an exclusive lock, even if the edits cancel and nothing is written.
 The installed 0.9.0 commands below use a different protocol.
 
@@ -49,7 +49,7 @@ Use `--current` with `--anchors` or `--boundary`. In JSON, `"base":"current"` al
 Matching anchors allow changes between the endpoints before binding.
 Use the token from `guarded read` to reject a different resolved path or any change to the file’s bytes, even outside the displayed lines.
 Missing bases, duplicate or unknown fields, nulls and conflicting inputs are errors.
-Conflicts list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
+Conflicts between edits list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
 The diff and locations use the first spelling of a file. Lock and version errors identify the failing operand.
 
 For [insertions](line-editing.md#guarded-insertions), choose a single original line or a file boundary:
@@ -71,6 +71,25 @@ Check `status` before interpreting the result:
 Recovery lists `restored` and `unresolved` files by resolved path. Paths are strings when possible.
 If a parent link leads to a non-Unicode path, the entry carries the native units instead: `{"Unix":[...]}` for bytes or `{"Windows":[...]}` for UTF-16 code units.
 A missing receipt does not tell you which writes took effect.
+
+### Moving text between files
+
+This request moves lines 2–3 of `a.py` to the end of an existing `b.py`. Replace `<read token>` with the base from reading `a.py`.
+
+```json
+{"version":1,"files":[
+  {"file":"a.py","base":"<read token>","edits":[
+    {"target":{"lines":[2,3]},"op":{"type":"move","destination":1,"gap":{"boundary":"end"}}}
+  ]},
+  {"file":"b.py","base":"current","edits":[]}
+]}
+```
+
+`destination` indexes this request’s `files` from zero. Specify it even for a move within the same entry. Each entry supplies its own base.
+For [whole lines](line-editing.md#moving-whole-lines), use a file edge (`start` or `end`) or a gap `before` or `after` one line, such as `{"after":{"lines":[5,5]}}`. Numbers require the destination’s read token. For an anchor, repeat it in `anchors` instead.
+Only [code fragments](structural-pipeline.md#moving-a-code-fragment) accept a node gap or `prefix` and `suffix`. Omit both fields for lines, even when empty.
+
+A move contributes two locations with one origin and roles `source` and `destination`, even when the final bytes stay the same. If the insertion touches its own cut, the error reports that origin once and gives the gap’s byte offset.
 
 ## Guarded code requests (development builds only)
 

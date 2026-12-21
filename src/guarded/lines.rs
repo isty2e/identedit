@@ -1,10 +1,13 @@
+use std::borrow::Cow;
+
 use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::hashline::{compute_line_hash, source_line_spans};
 
-use super::compose::{ResolvedWrite, conflict};
+use super::compose::{Fragments, ResolvedWrite, conflict};
 use super::invalid;
-use super::request::{Edge, EditPosition, LineEdit, LineRange};
+use super::plan::Role;
+use super::request::{EditPosition, LineEdit, LineGap, LineRange};
 
 struct Claim {
     // Half-open ranges between original line boundaries. An insertion occupies one gap.
@@ -15,9 +18,9 @@ struct Claim {
 
 enum Write {
     Replace(String),
-    Delete,
-    InsertLines(String),
-    InsertLiteral(String),
+    Delete(Role),
+    Insert(String),
+    Paste,
 }
 
 impl Claim {
@@ -35,6 +38,7 @@ struct Survivor<'a> {
 pub(super) struct Lines<'a> {
     text: &'a str,
     spans: Vec<Span>,
+    claims: Vec<Claim>,
 }
 
 impl<'a> Lines<'a> {
@@ -42,6 +46,7 @@ impl<'a> Lines<'a> {
         Self {
             text,
             spans: source_line_spans(text).collect(),
+            claims: Vec::new(),
         }
     }
 
@@ -67,35 +72,50 @@ impl<'a> Lines<'a> {
         Ok(first - 1..last)
     }
 
-    fn claim(&self, edit: LineEdit, position: EditPosition) -> Result<Claim, IdenteditError> {
-        let resolve = |lines: &LineRange| {
-            self.resolve(lines)
-                .map_err(|e| e.with_origins([position.origin()]))
-        };
+    fn gap(&self, gap: LineGap) -> Result<usize, IdenteditError> {
+        Ok(match gap {
+            LineGap::Boundary(edge) => edge.offset(0, self.spans.len()),
+            LineGap::At(lines, edge) => {
+                let row = self.resolve(&lines)?;
+                edge.offset(row.start, row.end)
+            }
+        })
+    }
+
+    fn offset(&self, row: usize) -> usize {
+        self.spans.get(row).map_or(self.text.len(), |s| s.start)
+    }
+
+    pub(super) fn byte_gap(&self, gap: LineGap) -> Result<usize, IdenteditError> {
+        Ok(self.offset(self.gap(gap)?))
+    }
+
+    pub(super) fn claim(
+        &mut self,
+        edit: LineEdit,
+        position: EditPosition,
+        fragments: &mut Fragments<'a>,
+    ) -> Result<(), IdenteditError> {
+        let at = |gap| self.gap(gap).map(|i| i..i);
         let (rows, write) = match edit {
-            LineEdit::Replace(lines, text) => (resolve(&lines)?, Write::Replace(text)),
-            LineEdit::Delete(lines) => (resolve(&lines)?, Write::Delete),
-            LineEdit::InsertLines(lines, edge, text) => {
-                let line = resolve(&lines)?;
-                let gap = match edge {
-                    Edge::Start => line.start,
-                    Edge::End => line.end,
-                };
-                (gap..gap, Write::InsertLines(text))
+            LineEdit::Replace(lines, text) => (self.resolve(&lines)?, Write::Replace(text)),
+            LineEdit::Delete(lines) => (self.resolve(&lines)?, Write::Delete(Role::Edit)),
+            LineEdit::Cut(lines) => {
+                let rows = self.resolve(&lines)?;
+                // Exclude the last terminator and any separator the deletion may consume.
+                let block = &self.text[self.offset(rows.start)..self.content_end(rows.end - 1)];
+                fragments.insert(position, block);
+                (rows, Write::Delete(Role::Source))
             }
-            LineEdit::InsertLiteral(edge, text) => {
-                let gap = match edge {
-                    Edge::Start => 0,
-                    Edge::End => self.spans.len(),
-                };
-                (gap..gap, Write::InsertLiteral(text))
-            }
+            LineEdit::Insert(gap, text) => (at(gap)?, Write::Insert(text)),
+            LineEdit::Paste(gap) => (at(gap)?, Write::Paste),
         };
-        Ok(Claim {
+        self.claims.push(Claim {
             rows,
             position,
             write,
-        })
+        });
+        Ok(())
     }
 
     fn content_end(&self, index: usize) -> usize {
@@ -107,17 +127,18 @@ impl<'a> Lines<'a> {
     }
 
     pub(super) fn compose(
-        &self,
-        edits: Vec<(EditPosition, LineEdit)>,
-    ) -> Result<Vec<ResolvedWrite>, IdenteditError> {
-        let mut claims = edits
-            .into_iter()
-            .map(|(position, edit)| self.claim(edit, position))
-            .collect::<Result<Vec<_>, _>>()?;
+        mut self,
+        fragments: &Fragments<'_>,
+    ) -> Result<Vec<ResolvedWrite<(Role, String)>>, IdenteditError> {
+        let mut claims = std::mem::take(&mut self.claims);
         claims.sort_unstable_by_key(|claim| (claim.rows.start, claim.position));
         for pair in claims.windows(2) {
             if pair[0].conflicts(&pair[1]) {
-                return Err(conflict(pair[0].position, pair[1].position));
+                return Err(conflict(
+                    pair[0].position,
+                    pair[1].position,
+                    self.offset(pair[1].rows.start),
+                ));
             }
         }
 
@@ -125,8 +146,6 @@ impl<'a> Lines<'a> {
         let mut previous = None;
         let mut next = 0;
         let mut splices = Vec::with_capacity(claims.len());
-        let mut prefix = None;
-        let mut tail = None;
         for Claim {
             rows,
             position,
@@ -134,7 +153,7 @@ impl<'a> Lines<'a> {
         } in claims
         {
             let first = rows.start;
-            let offset = self.spans.get(first).map_or(self.text.len(), |s| s.start);
+            let offset = self.offset(first);
             let mut span = offset..offset;
             if next < first {
                 previous = Some(Survivor {
@@ -144,7 +163,7 @@ impl<'a> Lines<'a> {
             }
             next = rows.end;
             let mut logical_end = None;
-            let replacement = match write {
+            let (role, text) = match write {
                 Write::Replace(text) => {
                     let last = rows.end - 1;
                     span.end = self.content_end(last);
@@ -154,7 +173,7 @@ impl<'a> Lines<'a> {
                         "" => fallback,
                         ending => ending,
                     };
-                    let mut replacement = normalize_breaks(text, separator);
+                    let mut replacement = normalize_breaks(text.into(), separator);
                     let ending = self.ending(last);
                     let blank = replacement.is_empty() || replacement.ends_with(['\r', '\n']);
                     if blank && ending.is_empty() {
@@ -165,9 +184,9 @@ impl<'a> Lines<'a> {
                         });
                     }
                     previous = Some(Survivor { ending, blank });
-                    replacement
+                    (Role::Edit, replacement)
                 }
-                Write::Delete => {
+                Write::Delete(role) => {
                     span.end = self.spans[rows.end - 1].end;
                     // Keep a blank survivor's terminator: without it that row disappears.
                     if first == suffix
@@ -178,52 +197,41 @@ impl<'a> Lines<'a> {
                     {
                         span.start -= ending.len();
                     }
-                    String::new()
+                    (role, String::new())
                 }
-                Write::InsertLines(text) => self.insert_lines(first, text),
-                Write::InsertLiteral(replacement) => {
-                    let splice = ResolvedWrite {
-                        span,
-                        replacement,
-                        position,
-                        logical_end,
-                    };
-                    if first == 0 {
-                        prefix = Some(splice);
-                    } else {
-                        tail = Some(splice);
-                    }
-                    continue;
-                }
+                Write::Insert(text) => (Role::Edit, self.insert_lines(first, text.into())),
+                Write::Paste => (
+                    Role::Destination,
+                    self.insert_lines(first, fragments[&position].into()),
+                ),
             };
             splices.push(ResolvedWrite {
                 span,
-                replacement,
+                replacement: (role, text),
                 position,
                 logical_end,
             });
         }
         self.separate_breaks(&mut splices);
-        if let Some(prefix) = prefix {
-            splices.insert(0, prefix);
-        }
-        splices.extend(tail);
         Ok(splices)
     }
 
-    fn insert_lines(&self, gap: usize, text: String) -> String {
-        // A line target guarantees a nonempty source. Only its final line can lack an ending.
+    fn insert_lines(&self, gap: usize, text: Cow<'_, str>) -> String {
         let left = gap.saturating_sub(1);
-        let separator = match self.ending(left) {
-            "" => left.checked_sub(1).map_or("\n", |i| self.ending(i)),
-            ending => ending,
+        let separator = if self.spans.is_empty() {
+            "\n"
+        } else {
+            match self.ending(left) {
+                "" => left.checked_sub(1).map_or("\n", |i| self.ending(i)),
+                ending => ending,
+            }
         };
-        let at_unterminated_end = gap == self.spans.len() && self.ending(left).is_empty();
+        let unterminated = gap == self.spans.len() && !self.text.ends_with(['\r', '\n']);
         let mut payload = normalize_breaks(text, separator);
-        if !at_unterminated_end || payload.ends_with(['\r', '\n']) {
+        if !unterminated || payload.is_empty() || payload.ends_with(['\r', '\n']) {
             payload.push_str(separator);
         }
-        if at_unterminated_end {
+        if unterminated && gap > 0 {
             payload.insert_str(0, separator);
         }
         payload
@@ -233,7 +241,7 @@ impl<'a> Lines<'a> {
         let mut start = self.spans.len();
         if !self.text.ends_with(['\r', '\n']) {
             for claim in claims.iter().rev() {
-                if claim.rows.end != start || !matches!(claim.write, Write::Delete) {
+                if claim.rows.end != start || !matches!(claim.write, Write::Delete(_)) {
                     break;
                 }
                 start = claim.rows.start;
@@ -243,7 +251,7 @@ impl<'a> Lines<'a> {
     }
 
     // CRLF is one break inside a fragment. Across fragments it would swallow a row.
-    fn separate_breaks(&self, splices: &mut [ResolvedWrite]) {
+    fn separate_breaks(&self, splices: &mut [ResolvedWrite<(Role, String)>]) {
         let mut edits = splices.iter_mut().peekable();
         let mut cursor = 0;
         let mut ends_cr = false;
@@ -251,24 +259,25 @@ impl<'a> Lines<'a> {
             if cursor < edit.span.start {
                 ends_cr = self.text[..edit.span.start].ends_with('\r');
             }
-            if ends_cr && edit.replacement.starts_with('\n') {
-                edit.replacement.insert(0, '\r');
+            let (_, text) = &mut edit.replacement;
+            if ends_cr && text.starts_with('\n') {
+                text.insert(0, '\r');
             }
-            if !edit.replacement.is_empty() {
-                ends_cr = edit.replacement.ends_with('\r');
+            if !text.is_empty() {
+                ends_cr = text.ends_with('\r');
             }
             cursor = edit.span.end;
             let next = edits.peek().map_or(self.text.len(), |e| e.span.start);
             if ends_cr && self.text[cursor..next].starts_with('\n') {
-                edit.replacement.push('\r');
+                text.push('\r');
             }
         }
     }
 }
 
-fn normalize_breaks(text: String, separator: &str) -> String {
+fn normalize_breaks(text: Cow<'_, str>, separator: &str) -> String {
     if !text.contains(['\r', '\n']) {
-        return text;
+        return text.into_owned();
     }
     let mut output = String::with_capacity(text.len());
     for span in source_line_spans(&text) {
@@ -280,43 +289,4 @@ fn normalize_breaks(text: String, separator: &str) -> String {
         }
     }
     output
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::guarded::request::Input;
-    use serde_json::json;
-
-    #[test]
-    fn current_accepts_a_changed_interior_but_checks_both_endpoints() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("test");
-        std::fs::write(&file, "one\nold\nthree").unwrap();
-        let old = crate::guarded::source::SourceSnapshot::read(&file).unwrap();
-        let request = |base: &str| {
-            let json = json!({"version":1,"files":[{"file":file,"base":base,"edits":[{
-                "target":{"anchors":[format!("1:{}", compute_line_hash("one")),format!("3:{}",compute_line_hash("three"))]},
-                "op":{"type":"delete"}
-            }]}]});
-            crate::guarded::plan::FixedPlan::bind(vec![
-                Input::decode(0, json.to_string().as_bytes()).unwrap(),
-            ])
-        };
-        std::fs::write(&file, "one\nnew\nthree").unwrap();
-        assert!(request(&old.base.to_string()).is_err());
-        let plan = request("current").unwrap();
-        let source = crate::guarded::source::SourceSnapshot::read(&file).unwrap();
-        assert_eq!(
-            plan.source(&source.binding.resolved)
-                .materialize(&source)
-                .unwrap()
-                .unwrap(),
-            ""
-        );
-        for mismatch in ["x\nnew\nthree", "one\nnew\nx"] {
-            std::fs::write(&file, mismatch).unwrap();
-            assert!(request("current").is_err());
-        }
-    }
 }

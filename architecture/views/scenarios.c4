@@ -98,8 +98,8 @@ views {
   dynamic view structural-reports {
     variant sequence
     title 'E · A finding is not a failed write'
-    description 'The destination has no local edits. The incoming move makes it a structural participant even at a file boundary.'
-    caller -> requests.cli 'Move the last method to the end of another file'
+    description 'The incoming code move requests structural reports even at a file edge with no local edits. A line move alone would not.'
+    caller -> requests.cli 'Move the last method by node to another file’s end'
     requests.cli -> composition.planner 'Bind both files and expand the move'
     composition.planner -> source.reader 'Read both original versions'
     requests.cli <- composition.planner 'Two text effects, both structural'

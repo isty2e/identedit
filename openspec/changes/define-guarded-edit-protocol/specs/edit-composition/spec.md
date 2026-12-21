@@ -51,7 +51,7 @@ Code node replacements, deletions and insertions SHALL affect only the selected 
 - **AND** inserting the same text at a zero-width match at the start of line 2 instead yields `"def f():\r\n    pass\r\n"`
 
 ### Requirement: Distinguish line insertions from literal file boundaries
-A line or file-boundary insertion SHALL supply nonempty text. Before and after SHALL select a single original line. Both spellings of an interior gap SHALL use the preceding line's terminator. At the start, use the first line's ending; at unterminated EOF, use the nearest preceding ending. Use LF if there is no such ending. A file-boundary insertion SHALL use the supplied text literally, without inferring or converting line endings.
+A direct insertion at a line or file boundary SHALL supply nonempty text. For a line insertion, before and after SHALL select a single original line. Both spellings of an interior gap SHALL use the preceding line's terminator. At the start, use the first line's ending; at unterminated EOF, use the nearest preceding ending. Use LF if none exists. A direct file-boundary insertion SHALL use the supplied text literally.
 
 #### Scenario: Insert at the end of an unterminated file
 - **WHEN** the original is `"a\r\nb"` and the payload is `"last"`
@@ -215,10 +215,19 @@ A whole-file move SHALL exclude independent content writes at either endpoint. A
 - **THEN** the original `B` goes to `C` and the original `A` goes to `B`
 - **AND** adding a content edit of `A`, `B` or `C` rejects the batch
 
-### Requirement: Bind both legs of a fragment move
-A fragment destination SHALL identify a file entry in its own request. Before grouping, the planner SHALL check the address form against that entry's base. It SHALL attribute both legs to one move and accept or reject them together. Only after expansion SHALL it classify a source as check-only if it has no local or incoming edits.
+### Requirement: Bind both legs of a text move
+A text move SHALL name an original line range or code node and a gap in an existing UTF-8 file. `destination` SHALL index the same request's `files` from zero. Before grouping, each address SHALL satisfy its own entry's base. The batch SHALL check both writes together, including against each other, and keep one origin with distinct source and destination roles. An incoming insertion SHALL prevent check-only treatment.
 
-#### Scenario: Fragment destination conflicts
+#### Scenario: One file, one command or one request
+- **WHEN** the caller moves lines 8–15 after line 30 with `--lines 8 15 --move-after 30` and an observed base
+- **THEN** the flags and the equivalent request use the original line 30 even though the cut precedes it
+- **AND** using `--move-after 15` instead fails and identifies the move because the gap touches its own removal
+
+#### Scenario: An alias cannot lend its base
+- **WHEN** the gap uses a bare line number in a `current` entry and a second entry supplies a matching token for the same path
+- **THEN** planning rejects the move in either order, without publishing a plan or changing any target
+
+#### Scenario: Another edit occupies the destination
 - **WHEN** another edit claims the insertion gap of a cross-file fragment move
 - **THEN** the conflict rejects the entire move, including its source deletion
 
@@ -231,3 +240,40 @@ A fragment destination SHALL identify a file entry in its own request. Before gr
 - **WHEN** two requests each refer to file entry 1 in their own `files` array
 - **THEN** combining the requests preserves both destinations regardless of input order
 - **AND** a missing entry in one request cannot be supplied by the other
+
+### Requirement: Move complete logical lines
+A line move SHALL delete the selected rows and insert their contents in order at a line gap or file edge, using the ordinary line rules on each original. It SHALL preserve indentation and empty rows, without treating the last selected terminator as an extra row. An empty destination has one gap, LF between rows and no final break unless the last row is empty. Node destinations and literal affixes SHALL be rejected for line moves.
+
+#### Scenario: Move a single blank line
+- **WHEN** line 2 of `"a\n\nz"` moves after line 3
+- **THEN** the file becomes `"a\nz\n\n"`, with one visible blank last line
+- **AND** moving that line to an empty file instead leaves `"a\nz"` and inserts `"\n"`
+
+#### Scenario: Change line endings without moving a separator
+- **WHEN** lines 2–3 of `"a\n  b\nc"` move to the end of `"x\r\n"`
+- **THEN** the files become `"a"` and `"x\r\n  b\r\nc\r\n"`
+- **AND** another edit of the break after `a` conflicts with the removal, even though line 1 was not selected
+
+### Requirement: Move the selected code to an original gap
+A code move SHALL remove exactly one nonempty syntax span. At a code boundary, single-line gap or file edge it SHALL insert the literal prefix, original bytes and suffix, in order, claiming only that gap at the destination. It SHALL NOT infer indentation, separators or surrounding declarations. A zero-width source SHALL fail even with affixes.
+
+#### Scenario: A line locates a gap without changing the payload
+- **WHEN** the source is `"def f(): pass\n"` and the destination is `"x"` with no final break
+- **THEN** moving node `f` after line 1 without affixes leaves `"\n"` and produces `"xdef f(): pass"`
+- **AND** moving source line 1 instead leaves zero bytes and produces `"x\ndef f(): pass"`
+
+#### Scenario: The destination node only locates the gap
+- **WHEN** one request moves `f` from `a.py` before `g` in `b.py` with suffix `"\n"` and another replaces `1` with `2` inside `def g(): return 1`
+- **THEN** either request order inserts `f` at the original start of `g` and leaves `def g(): return 2` after it
+- **AND** replacing all of `g` instead conflicts because the insertion touches the replacement
+
+#### Scenario: The end of a function and the end of its file
+- **WHEN** `a.py` contains `"def f(): pass\n"` and `b.py` contains `"def g(): pass\r\n"`, and the caller moves `f` to the end of `b.py` with suffix `"\n"`
+- **THEN** `a.py` contains `"\n"` and `b.py` contains `"def g(): pass\r\ndef f(): pass\n"`
+- **AND** choosing the end of the node `g` instead puts the same payload before the CRLF, yielding `"def g(): passdef f(): pass\n\r\n"`
+
+#### Scenario: A move can leave identical bytes
+- **WHEN** a Python file contains exactly `f()()` and the caller moves the first argument list `[1,3)` to EOF without affixes
+- **THEN** the bytes stay the same, but the move still claims the removal and the insertion at offset 5
+- **AND** another insertion at offset 5 conflicts with the move
+- **AND** moving the first argument list just before the second instead fails because offset 3 touches the deletion

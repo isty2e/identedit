@@ -2,18 +2,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use super::{patch_json, read, run_identedit, run_identedit_with_stdin};
-
-fn rejected(request: Value) -> Value {
-    let output = run_identedit_with_stdin(
-        &["guarded", "patch", "--request", "-"],
-        &request.to_string(),
-    );
-    assert!(!output.status.success(), "{output:?}");
-    let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(failure["status"], "rejected", "{failure}");
-    failure["error"].clone()
-}
+use super::{patch_json, read, rejected, run_identedit, run_identedit_with_stdin};
 
 #[test]
 fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
@@ -114,6 +103,158 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
             json!({"start":start,"end":start+part.len()})
         );
     }
+}
+
+#[test]
+fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.py");
+    let path = file.to_str().unwrap();
+    let source = "def f():\r\n    pass\r\n  # next\r\nx";
+    fs::write(path, source).unwrap();
+    let page = read(&["--mode", "line", "--anchors", path]);
+    let base = page["files"][0]["base"].as_str().unwrap();
+    let anchors = &page["files"][0]["anchors"];
+    let [first, last, next, eof] = [0, 1, 2, 3].map(|i| anchors[i].as_str().unwrap());
+    for (flags, target, expected) in [
+        (
+            &["--symbol", "f"][..],
+            json!({"symbol":"f"}),
+            "\r\n  # next\r\nxdef f():\r\n    pass",
+        ),
+        (
+            &["--lines", "1", "2"],
+            json!({"lines":[1,2]}),
+            "  # next\r\nx\r\ndef f():\r\n    pass",
+        ),
+    ] {
+        fs::write(path, source).unwrap();
+        let output = run_identedit(
+            &[
+                &["guarded", "patch", path, "--base", base][..],
+                flags,
+                &["--move-after", "4"],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        fs::write(path, source).unwrap();
+        patch_json(
+            &json!({"version":1,"files":[{"file":path,"base":base,"edits":[
+                {"target":target,"op":{"type":"move","destination":0,"gap":{"after":{"lines":[4,4]}}}}
+            ]}]}),
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+    for (flags, expected) in [
+        (
+            &["--symbol", "f", "--move-before", next][..],
+            "\r\ndef f():\r\n    pass  # next\r\nx",
+        ),
+        (
+            &["--anchors", first, last, "--move-before", eof],
+            "  # next\r\ndef f():\r\n    pass\r\nx",
+        ),
+    ] {
+        fs::write(path, source).unwrap();
+        let output = run_identedit(&[&["guarded", "patch", path, "--current"][..], flags].concat());
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn line_moves_reject_code_only_options_and_their_own_edges_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("example.py");
+    let source = "def f(): pass\n# keep\nx";
+    fs::write(&path, source).unwrap();
+    let page = read(&["--mode", "base", path.to_str().unwrap()]);
+    let op = json!({"type":"move","destination":0,"gap":{"boundary":"start"}});
+    let request = |op: &Value| {
+        json!({"version":1,"files":[{"file":path,"base":page["files"][0]["base"],"edits":[
+            {"target":{"lines":[3,3]},"op":op}
+        ]}]})
+    };
+    for (key, value) in [
+        ("prefix", json!("")),
+        ("suffix", json!("")),
+        ("gap", json!({"before":{"symbol":"f"}})),
+    ] {
+        let mut bad = op.clone();
+        bad[key] = value;
+        assert_eq!(rejected(request(&bad))["type"], "invalid_request");
+    }
+    let mut touching = op.clone();
+    touching["gap"] = json!({"after":{"lines":[3,3]}});
+    let error = rejected(request(&touching));
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0/edits/0"}])
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    patch_json(&request(&op));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "x\ndef f(): pass\n# keep"
+    );
+}
+
+#[test]
+fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("empty.sh");
+    let code = dir.path().join("code.py");
+    let source = "cat <<EOF\nEOF\ntrue\n";
+    fs::write(&script, source).unwrap();
+    fs::write(&code, "def f(): pass\n").unwrap();
+    let page = read(&[
+        "--mode",
+        "node",
+        "--kind",
+        "heredoc_body",
+        script.to_str().unwrap(),
+    ]);
+    let file = &page["files"][0];
+    let empty = json!({"reference":file["nodes"][0]["reference"]});
+    let bad = json!({"version":1,"files":[{"file":script,"base":file["base"],"edits":[
+        {"target":empty,"op":{"type":"move","destination":0,"gap":{"boundary":"end"},"prefix":"!"}}
+    ]}]});
+    assert_eq!(rejected(bad)["type"], "invalid_request");
+    assert_eq!(fs::read_to_string(&script).unwrap(), source);
+    let request = json!({"version":1,"files":[
+        {"file":code,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+            "type":"move","destination":1,"gap":{"after":empty},"suffix":"\n"}}]},
+        {"file":script,"base":file["base"],"edits":[]}
+    ]});
+    let receipt = patch_json(&request);
+    assert_eq!(receipt["change_count"], 2);
+    assert_eq!(fs::read(&code).unwrap(), b"\n");
+    assert_eq!(
+        fs::read_to_string(&script).unwrap(),
+        "cat <<EOF\ndef f(): pass\nEOF\ntrue\n"
+    );
+}
+
+#[test]
+fn moving_to_an_alias_of_the_cut_boundary_reports_one_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.py");
+    let alias = dir.path().join("./a.py");
+    let source = "def f(): pass\n";
+    fs::write(&file, source).unwrap();
+    let error = rejected(json!({"version":1,"files":[
+        {"file":file,"base":"current","edits":[]},
+        {"file":alias,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+            "type":"move","destination":0,"gap":{"after":{"symbol":"f"}}}}]}
+    ]}));
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/1/edits/0"}])
+    );
+    assert!(error["message"].as_str().unwrap().contains("13"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
 }
 
 #[test]

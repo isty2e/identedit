@@ -8,7 +8,7 @@ model {
     planner = operation "Bind and compose" {
       summary "Resolve on shared originals. Check claims and operation contracts before freezing effects."
       description """
-        Resolve request-local file indices before grouping. Check every guard on the shared originals. Expand moves before classifying files. Report a failure for the whole batch or emit one [[plans.fixed]]. A syntax finding about the result is not a planning failure.
+        Resolve request-local indices before grouping. Bind each original once and check every guard. Collect incoming text moves before deciding which files need only checks. Resolve both ends before composing either file, even for opposite transfers. Reject the batch or emit one [[plans.fixed]]. A syntax finding about the result is not a planning failure.
       """
     }
 
@@ -19,7 +19,7 @@ model {
         - `moves: Map<ResolvedPath, MoveEdge>`
         - `inputs: NonEmpty<InputId>`
 
-        Conjoin repeated conditions. Reserve both ends of each whole-file move. Allow a destination occupied by the next source of an acyclic chain, but not an independent content edit, duplicate endpoint or cycle.
+        Conjoin repeated conditions. Only whole-file moves enter the graph. Reserve both paths of each edge. Allow a destination occupied by the next source of an acyclic chain, but not an independent content edit, duplicate endpoint or cycle.
       """
     }
 
@@ -32,7 +32,7 @@ model {
         - `writes: ResolvedWrite[]`
         - `reporting: ReportScope`
 
-        Resolve every address on this snapshot. Include incoming legs and same-value assignments. Only a source with no text operations or outgoing whole-file move becomes check-only. A byte check requires no parsing.
+        Share a line index and any node catalog across local edits and incoming sites on this snapshot. Record [[plans.policy]] for both ends of a code move, even if the gap needs no parser. A line move alone is plain. Only a source with no text operations or outgoing whole-file move becomes check-only.
       """
     }
 
@@ -48,7 +48,7 @@ model {
 
         Resolve queries and [[source.node]] to the same occurrence in the bound document. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup. Only explicit creation of a missing suffix can yield a CreationSite.
 
-        In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each structural source once. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
+        In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
 
         The provider derives the value to replace, entry parts to delete or sequence tail to extend from the occurrence and operation. A root has no parent entry. Reject edits the source cannot express while preserving other entries. Never retry a configuration edit as Syntax.
       """
@@ -59,10 +59,14 @@ model {
       description """
         - `origin: Origin`
         - `claims: NonEmpty<Claim>`
-        - `effect: LiteralEdit | FormatEdit(subject, renderScope, operation) | MoveLeg`
-        - `MoveLeg = Source(removal) | Destination(insertion)`
+        - `role: Edit | Source | Destination`
+        - `effect: LogicalLineEdit | LiteralEdit | FormatEdit(subject, renderScope, operation)`
 
-        Keep same-value claims. Retain the original line range and payload until the other line claims are known. A deletion supplies no lines; an empty replacement supplies one. Regex writes use original match spans. Both move legs share an origin. Derive each format write from the resolved occurrence. Its source ranges, the context needed to render it and the bytes it claims can all differ.
+        Keep same-value claims. Retain the original line range and payload until the other line claims are known. A deletion supplies no lines; an empty replacement supplies one. Regex writes use original match spans.
+
+        Expand a text move into a removal and insertion with one origin. A line move transfers row contents, not the separators consumed by deletion. A code move emits literal edits at the span and gap. Check both against all writes on their originals, including each other in one file. Carry each role into [[plans.text]].
+
+        Derive each format write from the resolved occurrence. Its source ranges, the context needed to render it and the bytes it claims can all differ.
       """
     }
 
@@ -90,9 +94,9 @@ model {
 
         Check format writes alone. Require one value per replacement, append or created leaf. Preserve surviving entries, their parents, order and multiplicity. On child deletion in TOML, keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
-        In `src/guarded/lines.rs`, `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+        In `src/guarded/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 
-        In `src/guarded/compose.rs`, `expand` emits a write per regex match. `combine` checks code writes against one another and against the resolved line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
+        In `src/guarded/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `check_conflicts` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
 
         When two nonempty matches meet at an empty line, place the line replacement between them, even if it emits no bytes.
 

@@ -90,8 +90,16 @@ impl Options {
 #[derive(Serialize)]
 pub(super) struct Hit {
     #[serde(flatten)]
-    node: Node,
+    header: Header,
     windows: Vec<LineWindow>,
+}
+
+#[derive(Serialize)]
+struct Header {
+    #[serde(flatten)]
+    node: Node,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    covering_lines: Option<[usize; 2]>,
 }
 
 impl Reader {
@@ -105,11 +113,12 @@ impl Reader {
         let inventory = matches!(self.selection, Selection::Inventory { .. });
         let paged = *page != (0..usize::MAX);
         let show_source = !inventory || self.context.is_some() || anchors;
-        let lines: Vec<_> = if paged || show_source {
-            source_line_spans(text).collect()
-        } else {
-            Vec::new()
-        };
+        let lines: Vec<_> =
+            if paged || show_source || nodes.iter().any(|n| n.reference.has_code_bytes()) {
+                source_line_spans(text).collect()
+            } else {
+                Vec::new()
+            };
         let line_start = |index| {
             lines
                 .get(index)
@@ -131,47 +140,56 @@ impl Reader {
             if inventory && paged && !node.reference.spans.iter().any(on_page) {
                 continue;
             }
-            if !show_source {
-                hits.push(Hit {
-                    node,
-                    windows: Vec::new(),
-                });
-                continue;
-            }
-            let ranges = context_ranges(
-                &lines,
-                &node.reference.spans,
-                page,
-                self.context.unwrap_or(0),
-            );
-            let windows = ranges
-                .into_iter()
-                .map(|range| {
-                    let mut window = LineWindow::new(lines.len(), anchors);
-                    for index in range {
-                        window.push(text, lines[index], index);
-                    }
-                    window
+            let mut rows = node
+                .reference
+                .spans
+                .iter()
+                .map(|span| {
+                    let first = lines.partition_point(|line| line.end <= span.start);
+                    let end = lines.partition_point(|line| line.start < span.end);
+                    first..end
                 })
-                .collect();
-            hits.push(Hit { node, windows });
+                .peekable();
+            let covering_lines = node.reference.has_code_bytes().then(|| {
+                let range = rows.peek().unwrap();
+                [range.start + 1, range.end]
+            });
+            let windows = if show_source {
+                context_ranges(rows, page, self.context.unwrap_or(0), lines.len())
+                    .into_iter()
+                    .map(|range| {
+                        let mut window = LineWindow::new(lines.len(), anchors);
+                        for index in range {
+                            window.push(text, lines[index], index);
+                        }
+                        window
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            hits.push(Hit {
+                header: Header {
+                    node,
+                    covering_lines,
+                },
+                windows,
+            });
         }
         Ok(hits)
     }
 }
 
 fn context_ranges(
-    lines: &[Span],
-    spans: &[Span],
+    rows: impl Iterator<Item = Range<usize>>,
     page: &Range<usize>,
     context: usize,
+    total: usize,
 ) -> Vec<Range<usize>> {
     let mut windows: Vec<Range<usize>> = Vec::new();
-    for span in spans {
-        let first = lines.partition_point(|line| line.end <= span.start);
-        let end = lines.partition_point(|line| line.start < span.end);
-        let start = first.saturating_sub(context).max(page.start);
-        let stop = end.saturating_add(context).min(page.end).min(lines.len());
+    for range in rows {
+        let start = range.start.saturating_sub(context).max(page.start);
+        let stop = range.end.saturating_add(context).min(page.end).min(total);
         if start >= stop {
             continue;
         }
@@ -188,7 +206,7 @@ fn context_ranges(
 
 impl Hit {
     pub(super) fn write_text(self, output: &mut String) -> Result<(), IdenteditError> {
-        let node = serde_json::to_string(&self.node)
+        let node = serde_json::to_string(&self.header)
             .map_err(|source| IdenteditError::ResponseSerialization { source })?;
         writeln!(output, "# node {node}").unwrap();
         for window in self.windows {

@@ -2,7 +2,6 @@ use std::cell::OnceCell;
 
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use super::invalid;
 use super::request::{decode_object, object_field};
@@ -24,13 +23,20 @@ pub(crate) struct NodeRef {
 }
 
 fn span_objects<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Span>, D::Error> {
-    Vec::<&RawValue>::deserialize(d)?
+    #[derive(Deserialize)]
+    struct ObjectSpan(#[serde(deserialize_with = "object_field")] Span);
+    Ok(Vec::<ObjectSpan>::deserialize(d)?
         .into_iter()
-        .map(|v| decode_object(v.get().as_bytes()).map_err(serde::de::Error::custom))
-        .collect()
+        .map(|s| s.0)
+        .collect())
 }
 
 impl NodeRef {
+    pub(crate) fn has_code_bytes(&self) -> bool {
+        matches!(self.subject, Subject::Syntax { .. })
+            && matches!(self.spans.as_slice(), [span] if span.start < span.end)
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdenteditError> {
         decode_object(bytes).map_err(|e| invalid(format!("Invalid node reference: {e}")))
     }
@@ -86,7 +92,8 @@ impl Selection {
             return Err(invalid("A node reference requires its observed base"));
         }
         let text = source.text()?;
-        let mut catalog = Catalog::parse(source, registry)?;
+        let provider = registry.occurrence_provider(&source.binding.resolved)?;
+        let mut catalog = Catalog::parse(source, provider)?;
         let nodes = match self {
             Self::One(address) => {
                 let index = catalog.resolver().index(address)?;
@@ -117,16 +124,14 @@ pub(super) struct Catalog<'a> {
     source: &'a SourceSnapshot,
     scope: OccurrenceScope,
     nodes: Vec<Occurrence>,
-    pub(super) provider: &'a dyn StructureProvider,
 }
 
 impl<'a> Catalog<'a> {
     pub(super) fn parse(
         source: &'a SourceSnapshot,
-        registry: &'a ProviderRegistry,
+        provider: &dyn StructureProvider,
     ) -> Result<Self, IdenteditError> {
         let path = &source.binding.resolved;
-        let provider = registry.occurrence_provider(path)?;
         let nodes = provider
             .parse_source(path, &source.bytes)?
             .into_occurrences()?;
@@ -134,7 +139,6 @@ impl<'a> Catalog<'a> {
             source,
             scope: OccurrenceScope::new(source.base, provider.name()),
             nodes,
-            provider,
         })
     }
 

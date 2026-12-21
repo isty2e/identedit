@@ -8,7 +8,7 @@ model {
     cli = operation "Decode command" {
       summary "Read · Plan · Patch · Preview · Apply"
       description """
-        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact; only apply accepts an expected digest. Output flags cannot turn a preview into a write.
+        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact; only apply accepts an expected digest. Output flags cannot turn a preview into a write. Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
       """
     }
 
@@ -39,7 +39,7 @@ model {
         - `base: Observed(BaseToken) | Current`
         - `edits: Edit[]`
 
-        An empty list contributes a check but permits an incoming fragment. Reject numeric coordinates and [[source.node]] with `current` before grouping. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
+        An empty list contributes a check but permits an incoming text move. Reject numeric coordinates and [[source.node]] with `current` before grouping. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
       """
     }
 
@@ -49,7 +49,7 @@ model {
         - `input: InputOrdinal`
         - `pointer: JsonPointer`
 
-        The ordinal indexes the batch's digest table. Use original positions, not normalized buckets. One fragment move yields two legs with the same origin; a scoped edit or distributed member may contribute multiple splices interleaved with other origins. Retain the contributing file pointer for a check-only entry.
+        The ordinal indexes the batch's digest table. Use original positions, not normalized buckets. One text move yields two legs with the same origin; a scoped edit or distributed member may contribute multiple splices interleaved with other origins. Retain the contributing file pointer for a check-only entry.
       """
     }
 
@@ -69,11 +69,11 @@ model {
       summary "numbers or anchors · inclusive range or single line"
       description """
         - `LineAddress = Numbers(first, last) | Anchors(start, end)`
-        - `LineOp = Replace(text) | Delete | Before(text) | After(text)`
+        - `LineOp = Replace(text) | Delete | Before(text) | After(text) | Move(LineDestination)`
 
         Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
 
-        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Before/after take one line and nonempty text. `Lines::compose` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. It fixes logical line endings before adding literal file-boundary text.
+        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::gap` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
       """
     }
 
@@ -81,9 +81,9 @@ model {
       summary "Resolve one occurrence. Check the operation against its role, shape and source representation."
       description """
         - `StructuralAddress = NodeRef | Symbol(Name | ConfigPath) | Selector(kind, name)`
-        - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(FragmentTarget) | Append(value) | ReplaceOrCreate(value)`
+        - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(value) | ReplaceOrCreate(value)`
 
-        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors use roles and only members have names. Reject raw syntax handles and selectors there. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path. It becomes Replace on a match and can bind a missing suffix on a miss. Regex works on code syntax, including comments and strings.
+        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors use roles and only members have names. Reject raw syntax handles and selectors there. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path. It becomes Replace on a match and can bind a missing suffix on a miss. Regex and move operate on code syntax, including comments and strings.
       """
     }
 
@@ -98,16 +98,17 @@ model {
       """
     }
 
-    fragment = local "FragmentTarget" {
-      summary "destination file · insertion site · literal affixes"
+    fragment = local "Move destination" {
+      summary "One file and gap · source selects whole lines or literal code"
       description """
-        - `destination: FileRequestRef = Index`
-        - `site: Before(Address) | After(Address) | Start | End`
-        - `Address = StructuralAddress selecting a code syntax node | SingleLine`
-        - `prefix: Text`
-        - `suffix: Text`
+        - `LineDestination = { destination: Index, gap: LineGap }`
+        - `CodeDestination = { destination: Index, gap: LineGap | Before(CodeNode) | After(CodeNode), prefix: Text, suffix: Text }`
+        - `LineGap = Before(SingleLine) | After(SingleLine) | Start | End`
+        - `CodeNode = StructuralAddress selecting one syntax node`
 
-        Index the original request's files from zero, never a combined batch or resolved path table. Check the site under that entry's own binding before grouping. Empty affixes add nothing. Do not infer whitespace or drop the deletion if the insertion fails.
+        Index the original request's files from zero, even for a move within one entry. In the guarded build, `Edit::normalize` in `src/guarded/request.rs` checks the gap against the receiving entry’s base and routes the insertion there before grouping. The removal and insertion retain the same edit position.
+
+        A line begins before indentation and ends after its terminator, if any. Transfer rows using destination line endings. A node gap uses the exact start or end offset. Move nonempty code bytes literally at any permitted gap, with optional affixes defaulting to empty. Never infer whole lines from a node.
       """
     }
 
@@ -119,6 +120,7 @@ model {
     edit -> lineEdit "line"
     edit -> structural "structural"
     structural -> config "path symbol"
-    structural -> fragment "move only"
+    lineEdit -> fragment "move lines"
+    structural -> fragment "move code"
   }
 }

@@ -52,15 +52,17 @@ For example, `read --mode line --offset 104 --limit 3 --json task.go` returns a 
 
 Use the same `files` array for one file or many. For a node list, [select occurrences by page](specs/source-references/spec.md#requirement-page-the-occurrences-before-adding-context) before adding context. A gap has a place in the list even if it contributes no text. A trailing terminator does not create an extra line. Merge overlapping windows within one hit only. Keep the entire reference even when another hit shows some of the same lines.
 
+For each nonempty code hit, show `covering_lines: [first, last]` beside `reference`. Use the paging index to find the one-based lines of bytes `s` and `e-1` for `[s,e)`, counting CRLF once. Build the index once even for a compact code inventory without windows. Context and truncation do not change the range. Omit it for gaps and configuration entries: a single enclosing range can include unrelated settings.
+
 `read` and the binder share one source observation: resolved path, raw bytes and a versioned, domain-separated BLAKE3 token over the length-delimited path and full bytes. Derive displayed text, line boundaries, provider input and the token from that buffer. Do not hash normalized newlines or re-open the path to populate a reference. A page from another version cannot extend this observation.
 
-Require `base` (`--base TOKEN` or `--current`) for every source, including fragment destinations. A token can accompany a query as well as a reference. `current` explicitly chooses the source at binding; it cannot qualify bare coordinates or an observed node. Resolve references by the exact ordered span list, subject and identity on the matching version. Check queries for uniqueness and every provided anchor at its original line. `LINE:HASH` uses the existing eight hex digits excluding the terminator; it cannot attest to earlier interior text. Never infer `current` from a missing or failed guard.
+Require `base` (`--base TOKEN` or `--current`) for every source, including text move destinations. A token can accompany a query as well as a reference. `current` explicitly chooses the source at binding; it cannot qualify bare coordinates or an observed node. Resolve references by the exact ordered span list, subject and identity on the matching version. Check queries for uniqueness and every provided anchor at its original line. `LINE:HASH` uses the existing eight hex digits excluding the terminator; it cannot attest to earlier interior text. Never infer `current` from a missing or failed guard.
 
 ### 3. Compose before lowering to effects
 
-Use [edit composition](specs/edit-composition/spec.md). Combine inputs by concatenation, preserving order, duplicates and origins. A fragment destination is a zero-based index into its own request's `files` array. Resolve that reference and check the address form against the referenced entry's base before grouping. Keep the input ordinal with the index. An alias in another entry cannot supply a missing base or authorize a numeric address under `current`.
+Use [edit composition](specs/edit-composition/spec.md). Combine inputs by concatenation, preserving order, duplicates and origins. A text move's `destination` is a zero-based index into its own request's `files` array. Resolve that reference and check the address form against the referenced entry's base before grouping. Keep the input ordinal with the index. An alias in another entry cannot supply a missing base or authorize a numeric address under `current`.
 
-Group by resolved path, conjoin all conditions and bind one snapshot per file. Expand both legs of each move on those originals. An empty edits list contributes a check. Only after expansion can a file with no edits be classified as check-only and skip decoding. A text operation with no net change still has claims, locations and reporting scope. Reject an empty batch. Regrouping inputs cannot change acceptance; permuting independent edits can change provenance but not effect. Do not deduplicate repeated writes.
+Group by resolved path, conjoin all conditions and bind one snapshot per file. Expand both ends of each text move on those originals. An empty edits list contributes a check. Only after expansion can a file with no edits be classified as check-only and skip decoding. A text operation with no net change still has claims, locations and reporting scope. Reject an empty batch. Regrouping inputs cannot change acceptance; permuting independent edits can change provenance but not effect. Do not deduplicate repeated writes.
 
 Separate **what was read** from **what is claimed** and **what changed**. For example, the class name helps locate `A.f`, but changing just that name does not write the method. Conversely an assignment of the existing value has a write claim but no net effect. Preserve the claim until all conflicts have been decided. Report a real witness, or the file for a combined failure with no attributable pair.
 
@@ -101,15 +103,63 @@ Role and shape determine the meaning of the operation. The provider must also be
 
 | Original subject | Permitted effects |
 | --- | --- |
-| Inclusive lines or anchors | Replace or delete a range; insert before or after a single line. Numbered coordinates are one-based. |
+| Inclusive lines or anchors | Replace, delete or move a range; insert before or after a single line. Numbered coordinates are one-based. |
 | Code syntax node | Raw replace, delete, insert before/after, scoped regex, or move with literal affixes. These operations act on the selected syntax, not its parent. |
 | Mapping member or sequence element | Replace one value or delete the whole entry with the required separators. |
 | Sequence, whether at the root or held by an entry | Append one element. A scalar or mapping has no sequence tail. |
 | Creation site | Create the missing suffix in a supported mapping or empty document. |
-| File start/end | Insert literal bytes. Both boundaries name one gap in an empty file. |
+| File start/end | Insert literal bytes or locate a move destination. Both boundaries name one gap in an empty file. |
 | Whole file | Move without decoding the source as text. Reserve both paths. |
 
 In `{"plugins":["a"]}`, `plugins` is one member with a sequence value. Replacing it changes only `["a"]`, deleting it removes the member, and appending adds to the sequence. The string inside is a separate, unnamed element. A root can supply a traversal or creation context, or a tail if it is a sequence. It has no parent entry to replace or delete.
+
+#### Move lines or code
+
+The source selects the unit. `--lines` and `--anchors` move whole rows. A symbol, selector or code reference moves one exact syntax span. The destination only says where. Neither operation reindents code or decides which comments and decorators belong to a declaration.
+
+Two functions on one line have distinct references but the same `covering_lines`. An edit-time switch to widen a symbol to lines could take the other function too. Instead, expose the range at read time. Callers can inspect and adjust it before using it with any line operation.
+
+Proposed shorthand for both `plan` and `patch`: `identedit patch a.py --base "$base" --lines 8 15 --move-after 30`. This puts the block after original line 30, without renumbering anything in the request. The equivalent JSON is:
+
+```json
+{"version":1,"files":[{"file":"a.py","base":"<read token>","edits":[
+  {"target":{"lines":[8,15]},"op":{"type":"move","destination":0,"gap":{"after":{"lines":[30,30]}}}}
+]}]}
+```
+
+Use `--move-before` or `--move-after` with one line number or `LINE:HASH` in the same file. Accept either source unit. Lower these flags to entry 0, repeating the destination number or anchor to denote one line. Use `--request` for a different file, a file edge, a node gap or literal affixes. JSON always names a `destination`, even for the source entry itself.
+
+Choose one `gap`: `before` or `after` a single line, `{"boundary":"start"}` or `{"boundary":"end"}`. A line runs from before its indentation through its terminator, or to EOF. These gaps work in any existing UTF-8 file, including configuration files. A code move can also name `before` or `after` a code node. Failed selection never falls back to another address.
+
+**Line range.** Take the ordered contents of the selected rows, preserving indentation and empty rows. Omit the last terminator: it does not create another row. Delete the range under the source's line rules and insert the rows under the destination's. Never use the bytes consumed by deletion as the payload: cutting an unterminated suffix can also consume the preceding break. Reject a node gap or any `prefix` or `suffix` field, even an empty one.
+
+One blank row is a nonempty block. Enforce nonempty input text at the direct insertion boundary, not on the contents of a moved row. In an empty file, start and end name one gap: use LF between rows, no leading separator and a final break only for a blank last row. Otherwise the edges mean before the first or after the last line.
+
+#### Move a code fragment
+
+Cut a nonempty code span `[s,e)` and insert `prefix + original bytes + suffix` literally. Each affix defaults to `""`. A node gap is the target node's start or end offset. A zero-width node can locate a gap but cannot supply the moved text, even with affixes. A configuration occurrence cannot serve as a code node.
+
+To append `f` from `a.py` after line 1 of `b.py`, supplying a literal LF:
+
+```json
+{"version":1,"files":[
+  {"file":"a.py","base":"<a token>","edits":[
+    {"target":{"symbol":"f"},"op":{"type":"move","destination":1,
+      "gap":{"after":{"lines":[1,1]}},"suffix":"\n"}}
+  ]},
+  {"file":"b.py","base":"<b token>","edits":[]}
+]}
+```
+
+In `"def g(): pass\r\n"` the gap after `g` is 13 and the gap after line 1 is 15. Neither converts the LF. After an unterminated `"x"`, the example would concatenate `x` and `def`. Supply a prefix to separate them, or move the whole line instead. A decorator outside `f` stays behind and could attach to the next function.
+
+#### Plan both ends together
+
+In `src/guarded/plan.rs`, split source binding from finalizing `PlannedSource`. A destination can sort first, have no local edits or send another block back. Bind the originals involved before composing either file. Resolve each local or incoming address once. Share the line index and any node catalog within a file. Retain source slices rather than a copy of the file per move.
+
+Expand each text move into an ordinary removal and insertion with the same original edit position and distinct `Source` and `Destination` roles. Send line operations through `Lines::compose`. Include literal writes in the common conflict check in `compose.rs` even at a destination with no node lookup. Carry the role through `ResolvedWrite::freeze`; ordinary writes use `Edit`. No separate text-move record or interpreter survives in the plan.
+
+Check both ends against all claims, including each other. Only the destination gap is claimed, not the node or line used to find it. Moving two functions just before each other fails: the insertions touch the deletions. Opposite transfers to disjoint gaps can succeed. Only whole-file moves need a vacancy graph. Report a self-conflict once with the offending gap, or both origins for competing edits. Freeze both contributions or neither, even when the bytes stay the same.
 
 #### Combine claims on the original
 
@@ -124,9 +174,7 @@ Order accepted forward contributions by `(start, end)` in the original. A write 
 
 An empty byte span alone cannot identify an insertion. In `"\ny"`, replacing line 1 with `"x\n"` and inserting `"x"` before line 1 both emit `"x\n"` at offset 0. Only the replacement blocks an insertion at offset 1, just after the original LF.
 
-A fragment move deletes the original code node and inserts its bytes at a code node, single-line or file boundary without inferred spacing. Check both legs against other claims and each other. Keep one origin with distinct source and destination roles.
-
-Resolve all logical line ranges on the original before choosing separators. A replacement supplies one or more lines: split on CRLF, CR or LF, retaining empty pieces including the last. Deletion supplies none. Inserting before `i+1` and after `i` names one gap; use the preceding terminator there, the first line's style at the start, or the nearest preceding style at unterminated EOF, defaulting to LF. Reject empty insertion.
+Resolve all logical line ranges on the original before choosing separators. A replacement supplies one or more lines: split on CRLF, CR or LF, retaining empty pieces including the last. Deletion supplies none. Inserting before `i+1` and after `i` names one gap; use the preceding terminator there, the first line's style at the start, or the nearest preceding style at unterminated EOF, defaulting to LF. Reject empty text for a direct insertion. A moved blank row already supplies one logical line.
 
 Use the first selected line's terminator between replacement lines. If it has none, use the preceding surviving line's ending or LF at the start. Keep the last selected line's terminator after the replacement.
 
@@ -166,7 +214,7 @@ A text effect contains a nonempty sequence of literal splices: `{span, replaceme
 
 The conflict rules in §3 govern independent requests. A fixed plan already orders its edits, including several insertions at one gap or an insertion touching a replacement. Preserve that sequence through saving, loading, preview, execution and inversion. The origin identifies the contributing request, not the execution order. Do not group by origin, merge adjacent edits or check request conflicts again.
 
-Before lowering, mark each file touched by a structural operation, including both legs of a fragment move and creation on an empty file. A move to EOF and a plain insertion can insert the same bytes at the same offset but require different reports. Record the file's provider family and grammar policy for both observations, including a fallback with no parser. The syntax check and named-node comparison use that choice independently (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
+Before lowering, mark each file touched by a structural operation, including both ends of a code move and creation on an empty file. A line move alone requests no structural reports, even if it inserts exactly the same bytes. Choose the provider family and grammar policy per file, independently of whether locating a gap required parsing. Record that choice even for a fallback with no parser. The syntax check and named-node comparison use it independently (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
 
 Resolve existing parents through the filesystem before joining the final component. Reject final links and unresolvable parents. Bind relative operands to the physical invocation directory, not the plan directory. Recheck every spelling, including aliases grouped together, and compare resolved paths without lossy display conversion. Distinct paths identified as the same underlying file by the platform's duplicate check conflict within a batch. Between commands an inode change alone is harmless. Treat a vacant destination as a separate state, never the hash of empty bytes.
 
@@ -180,11 +228,11 @@ Hash the exact serialized plan bytes for `plan_digest`. Read the artifact once f
 
 For a fixed plan `P` that takes verified state `A` to `B`, the planner can derive another fixed plan `inverse(P, A)` that takes `B` back to `A`. Compare exact bytes and presence or absence at each bound path. Reversing twice reproduces the forward effect, with the original attribution, though plan digests can differ. Admit a new edit kind only when its effects support this round trip. A hash can check the original but cannot supply deleted text.
 
-- **Text:** Undo each file's edits from the last splice to the first. This reverses the order of contributions in the plan, which can differ from request order. Compute the entire restored buffer before writing.
-- **Moves:** Reverse each edge, carry all operand spellings with their paths, and recompute base tokens at the new source paths. Derive the order from the new vacancies. After `B→C` then `A→B`, undo with `B→A` then `C→B`.
+- **Text:** Use the ordinary renderer in stored file order. The result must match undoing the forward splices last to first. Compute the entire restored buffer before writing.
+- **Whole-file moves:** Reverse each edge, carry all operand spellings with their paths, and recompute base tokens at the new source paths. Derive the order from the new vacancies. After `B→C` then `A→B`, undo with `B→A` then `C→B`.
 - **Checks and unchanged files:** Retain their conditions without scheduling writes. Keep an unchanged text edit distinct from a check so its observations remain in scope. An all-check batch is its own inverse.
 
-Derive one inverse splice per forward splice. After copying the preceding untouched bytes, let `a` be the current output byte offset. Emitting a replacement of byte length `n` gives the span `[a, a+n)` in the result. The inverse replaces that span with the verified original bytes of the forward splice. Keep its origin, including the input ordinal and pointer. Exchange fragment source and destination roles; the reverse source includes any inserted affixes. Other roles stay unchanged.
+Derive one inverse splice per forward splice. After copying the preceding untouched bytes, let `a` be the current output byte offset. Emitting a replacement of byte length `n` gives the span `[a, a+n)` in the result. The inverse replaces that span with the verified original bytes of the forward splice. Keep its origin, including the input ordinal and pointer. For a text move, swap `Source` and `Destination`. The reverse source includes any inserted affixes. A [line break adjustment](specs/reviewed-plans/spec.md#scenario-undo-a-line-move-across-mixed-endings) can make the reverse destination a replacement rather than a gap. Other roles stay unchanged.
 
 Keep inverse splices in file order. Between any two replacements the inverse sees exactly the same untouched bytes as the forward plan. Its spans therefore remain ordered and disjoint, even when several are empty at one position. Reversing again exchanges the slices back and recovers every original offset, replacement, origin and role. This argument needs the verified input and the ordered splices, not the subject's ranges or a reverse lookup.
 
@@ -212,7 +260,7 @@ On failure stop forward work. Roll back only the steps that became visible, in r
 
 ### 7. Derive the answer before discarding the buffers
 
-Use [edit execution](specs/edit-execution/spec.md). Return JSON on stdout by default for edit commands. Top-level `status` distinguishes `planned` (an artifact), `preview` (with `would_change`) and `committed` (with `changed`). Preview and commit include `checked_files` and `change_count`. Count each distinct source once after composition. A check contributes zero changes, text contributes one if the final bytes differ, and a move contributes one. Neither filesystem calls nor changed directory entries measure this effect.
+Use [edit execution](specs/edit-execution/spec.md). Return JSON on stdout by default for edit commands. Top-level `status` distinguishes `planned` (an artifact), `preview` (with `would_change`) and `committed` (with `changed`). Preview and commit include `checked_files` and `change_count`. Count each distinct source once in `checked_files`, including checks. For `change_count`, count each text file whose bytes differ and each whole-file move once. Line and code moves count only through their changed files. Neither filesystem calls nor changed directory entries measure this effect.
 
 Callers can test `jq -e '.status == "committed"'` for completion. Read `.changed` only within that branch. A false value means success without a net edit, not a reason to retry. The same two operations can restore the input or change it depending on the replacement text; calculate the effect before projecting optional detail.
 
@@ -230,7 +278,7 @@ Record coverage independently. A syntax finding survives a failed structure comp
 
 Use the [existing provider checks](../../../skills/identedit/references/protocol.md#node-result-parsing) as evidence, not write gates. Report a bundled Python empty block on the assembled file. For headers, acceptance by either C or C++ suffices to avoid a joint syntax finding; if neither accepts and one could not run, report unavailable rather than joint rejection. No checker establishes language-wide validity. Losing a provider needed for selection blocks planning. Losing it after planning affects reporting, not the ability to apply exact bytes.
 
-Render default `diff: {text, file_moves}` from the same buffers and ordered moves. `--no-diff` removes only this view. Report splice input locations in each file's stored order, including repeated origins and gaps, before limiting the list. Keep them separate from subject spans and proposed diagnostic positions. `preview --diff` alone selects text output; allow `--color` only there. Reject contradictory output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
+Render default `diff: {text, file_moves}` from the same buffers and ordered moves. `--no-diff` removes only this view. Report splice input locations in each file's stored order, including repeated origins and gaps, before limiting the list. Keep them separate from subject spans and proposed diagnostic positions. `preview --diff` alone selects text output. Include text moves, reject batches with whole-file moves, and allow `--color` only here. Reject contradictory output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
 
 Return zero on success, nonzero on failure. Emit a typed JSON failure on stdout for command failures, and usage diagnostics on stderr for argument errors. Use `rejected`, `rolled_back` or `rollback_failed` for target outcomes. Publication and receipt delivery are separate from target mutation. If the process stops or the caller loses stdout, missing success evidence does not establish rejection. Inspect current files before retrying. A stale same-path comparison can show `matches_proposed`; it cannot recover the original receipt or justify retrying a fresh append.
 
@@ -245,10 +293,40 @@ After a successful inverse, the original plan can match again. The sequence `A �
 
 ## Migration Plan
 
-Deliver the protocol as one breaking cutover after the common engine and cross-command tests are ready. Update CLI help, README, the project skill and its references together. Replace line-object adapters with `first` plus an index and one `base`; use `plan -o` instead of redirecting `edit`, combine request inputs instead of `merge`, and use `preview` instead of a dry-run flag. Remove automatic repair and legacy aliases that could turn a preview into a write. Re-read stale inputs explicitly.
+Ship one editing protocol in 0.10.0. The `guarded` command and Cargo feature separate development from the published 0.9.0 interface only until the switch. New operations go through request binding, `FixedPlan` and one transaction. Do not translate them into changesets or keep a second executor for old artifacts.
+
+### Replace each path at its last caller
+
+Move the shared behavior first. Remove each obsolete consumer, its private types, error mappings and superseded fixtures in the change that switches its last caller. While the old CLI is live, keep its dependencies on its side of the boundary. The paths below are relative to `src/`.
+
+| Step | Keep or adapt once | Retire |
+| --- | --- | --- |
+| Read and locate | Use `guarded/source` and `guarded/nodes` for both read and bind. Keep `hashline` line spans, hashes and anchors. Return read-only `failed_diff` candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based `selector`, old read selectors and `hashline` apply, check and repair paths. |
+| Plan text edits | Move `compile_scoped_regex` out of `patch/scoped_regex`. Use `guarded/request`, `lines` and `compose` for flags and JSON, including both ends of a text move. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
+| Select and edit settings | Keep `patch/config_path` syntax, format rendering and confinement. Bind paths and references to provider occurrences. Use common write claims. Preserve code spans and independent named-node reporting, including fallback capability limits. | `EditOperation` and handle conversions, `transform` parsing and conflict checks, and `SelectionHandle` once fallback providers and `named_structure` no longer consume it. |
+| Execute and report | Extend `apply/preflight/guarded` with whole-file moves. Share locks, identity checks, staged writes and guarded recovery. Separate vacancy ordering and no-replace rename in `apply/move_ops` from `FileChange`. Feed effects directly to `cli/diff`. | Changeset preflight, `apply/replacements`, parallel commit and rollback loops, old receipts and the `CommittedChanges` bridge. |
+| Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, development feature and nested dispatch. |
+
+Trace each path from `main.rs` through `cli/mod.rs`, including failures and tests. In particular, `error.rs` and failed-diff discovery must stop importing old edit types before the wire model can go. Run the migrated CLI cases in the default build before removing the feature-specific CI jobs. Drop dependencies with no remaining consumer.
+
+### Keep tests for distinct failures
+
+Ask what wrong result would go undetected if a test disappeared. Keep the simplest case that exposes it. A different caller, platform or failure point can justify another case. A different helper or flag spelling alone does not. Remove unused fixtures, wrappers and test-only entry points with the tests that needed them. Apply this to the guarded path too.
+
+- **CLI.** Exercise accepted input and the output callers consume. Check that conflicting stdin options fail before reading and rejected requests leave targets untouched. Drop duplicate flag lists scraped from help and assertions about manifest text or the absence of `src/lib.rs`. Check packaging through the actual build targets.
+- **Planning.** Keep the paged read → edit workflow at the CLI. For conflict and inverse tests, bind requests directly with `FixedPlan::bind`. Drop the two-line CLI read in the shared `plan` fixture and the test-only identity resolver and changeset builders in `transform/build.rs`. A wrong edit can still round-trip. Compare the first result with expected bytes, then check restoration, order, attribution and reporting scope where relevant. Avoid blanket equality checks on private plan structs.
+- **Recovery.** Check files and reported outcomes instead of counting hook calls or manufacturing dangling snapshot indices. Fail the second replacement just before and just after rename: only the first write needs undo in one case, both in the other. Also check that recovery leaves a competing write intact. Where real filesystem failures are hard to trigger, inject the failure locally at the actual I/O step. Remove chains of no-op callbacks rather than maintaining a second execution path for tests.
+
+### Migrate callers
+
+Update CLI help, README, the project skill and its references together. Replace line-object adapters with `first` plus an index and one `base`; use `plan -o` instead of redirecting `edit`, combine request inputs instead of `merge`, and use `preview` instead of a dry-run flag. Reject legacy preview invocations before writing. Re-read stale inputs explicitly rather than repairing them.
 
 Read new structural references before migrating a saved address. Pass the whole `spans` list, even for a single code range. Do not wrap a legacy `span` hint in a list or infer an entry from a former literal value handle. Use a member reference for entry operations and a line edit for a raw change such as renaming a key.
+
+Use one `move` operation within or across files. Keep literal affixes for code. Check `file_start`: 0.9.0 skips a UTF-8 byte order mark, while the guarded start is offset zero. For a block, reuse or adjust `covering_lines` under the same base. Callers with coordinates from another tool can get just the token with `read --mode base FILE`. They must use coordinates for that version; a fresh token cannot validate an earlier search.
 
 Callers that treated a proposed-result parse error as proof that nothing changed must branch on transaction status first. Inspect `diagnostics` in JSON preview before applying if findings should stop a write. After a commit, correct the result or apply a previously requested inverse. Do not repeat a committed edit because of a finding.
 
 Old changesets lack the necessary path and version evidence. Finish them with the matching old CLI or regenerate from original intent. On rollback restore the previous binary and matching caller guidance together, discard incompatible artifacts and inspect any uncertain effects before issuing new writes. Switching binaries never undoes edits.
+
+Retire `apply --inject-failure-after-writes` and its `IDENTEDIT_EXPERIMENTAL=1` gate at the 0.10.0 cutover. The [0.9.0 staging drill](../../../skills/identedit/references/transactions.md#staging-only-rollback-drill) stays with that binary. Exercise recovery in tests at the write boundary rather than shipping a command to manufacture failures.

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use regex::Regex;
 
+use super::compile_scoped_regex;
 use crate::changeset::TransformTarget;
 use crate::error::IdenteditError;
 use crate::execution_context::ExecutionContext;
@@ -26,12 +27,6 @@ pub(crate) fn rewrite_node_target_with_scoped_regex(
     let resolved = resolve_target_in_handles(file, observation.handles(), target)?;
 
     rewrite_scoped_node_text(&resolved.text, &regex, replacement)
-}
-
-pub(crate) fn compile_scoped_regex(pattern: &str) -> Result<Regex, IdenteditError> {
-    Regex::new(pattern).map_err(|error| IdenteditError::InvalidRequest {
-        message: format!("Invalid scoped regex pattern: {error}"),
-    })
 }
 
 pub(crate) fn rewrite_scoped_node_text(

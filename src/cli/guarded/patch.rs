@@ -5,7 +5,7 @@ use super::read_input;
 use crate::error::IdenteditError;
 use crate::guarded::invalid;
 use crate::guarded::nodes::NodeRef;
-use crate::guarded::request::{Base, Edit, FileRequest, Input, Operation, Selector, Target};
+use crate::guarded::request::{Base, Edit, FileRequest, Gap, Input, Operation, Selector, Target};
 use crate::guarded::source::BaseToken;
 use crate::hashline::LineAnchor;
 
@@ -79,12 +79,36 @@ struct Inline {
     /// Insert literal text at --boundary.
     #[arg(long, group = "operation", requires = "boundary", value_name = "TEXT")]
     insert: Option<String>,
+    /// Move whole lines or an exact code node before one original line. Numbers require --base.
+    #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
+    move_before: Option<String>,
+    /// Move whole lines or an exact code node after one original line. Numbers require --base.
+    #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
+    move_after: Option<String>,
     /// Match a regular expression within one code node. Requires --scoped-replacement.
     #[arg(long, group = "operation", value_name = "PATTERN")]
     scoped_regex: Option<String>,
     /// Expand captures ($1 or $name) for each --scoped-regex match. Use '' to remove matches.
     #[arg(long, value_name = "TEXT")]
     scoped_replacement: Option<String>,
+}
+
+fn move_to_line(value: &str, side: fn(Target) -> Gap) -> Result<Operation, IdenteditError> {
+    let line = if value.contains(':') {
+        let anchor = LineAnchor::parse(value).map_err(|e| invalid(e.to_string()))?;
+        Target::Anchors([anchor.clone(), anchor])
+    } else {
+        let number = value
+            .parse()
+            .map_err(|_| invalid("Expected a positive line number or LINE:HASH"))?;
+        Target::Lines([number; 2])
+    };
+    Ok(Operation::Move {
+        destination: 0,
+        gap: side(line),
+        prefix: None,
+        suffix: None,
+    })
 }
 
 impl Args {
@@ -154,6 +178,10 @@ impl Args {
             Operation::InsertBefore { text }
         } else if let Some(text) = args.insert_after {
             Operation::InsertAfter { text }
+        } else if let Some(line) = args.move_before {
+            move_to_line(&line, Gap::Before)?
+        } else if let Some(line) = args.move_after {
+            move_to_line(&line, Gap::After)?
         } else if args.delete {
             Operation::Delete {}
         } else if let Some(text) = args.replace {
@@ -171,7 +199,7 @@ impl Args {
             }
         } else {
             return Err(invalid(
-                "Choose a replacement, deletion, insertion or scoped regex",
+                "Choose a replacement, deletion, insertion, move or scoped regex",
             ));
         };
         Ok(vec![Input::flags(FileRequest {

@@ -19,6 +19,8 @@ jq -c '.files[0].nodes[0].reference' <<<"$page" |
 
 The second read shows the same method without the extra context. It fails if the resolved path or any file byte has changed. Keep the entire `reference` object, including the ordered byte ranges in `spans`. A name or a displayed window alone cannot identify the occurrence.
 
+For a nonempty code node, the text header and JSON hit include `covering_lines`: the first and last original lines touched by the full span, numbered from 1. The range stays the same when a page shows only part of the node or a list omits source. Gaps and configuration entries have no such range. Two functions on one line share the range but have distinct references. Use the reference for one function or the range and base to [move the whole line](line-editing.md#moving-whole-lines).
+
 To list configuration entries, filter by role (`root`, `member`, `element`) and optionally by a key name glob. For example, to see members named `plugins` that intersect the first 20 lines:
 
 ```bash
@@ -49,6 +51,30 @@ If the parser rejects the original file, the whole batch fails. Use a [line edit
 `--replace`, `--replace-file` and `--delete` affect exactly the selected node. `--insert-before` and `--insert-after` insert nonempty text at its byte boundaries. Supply any indentation and line breaks yourself. A successful commit can leave invalid syntax. This build does not yet report diagnostics for the result.
 
 For multiple edits to one method, see the [guarded code request](protocol.md#guarded-code-requests-development-builds-only). To keep a blank line when removing text, [replace the line instead](protocol.md#choosing-between-line-and-code-edits).
+
+### Moving a code fragment
+
+Use `--move-before LINE` or `--move-after LINE` to move a code node within a file. Give one original line number with `--base`, or a `LINE:HASH` anchor with `--base` or `--current`. The gap is before the line’s indentation or after its line break. If the last line has no break, moving after it appends the fragment directly to its text.
+
+For a different file, a node or file boundary, or extra text around the fragment, use `--request`. Suppose `a.py` contains `def f(): pass` and `b.py` contains `def g(): pass`, each with a final newline. This command immediately moves `f` before `g` and adds one LF after `f`:
+
+```bash
+cargo run --quiet --features guarded -- guarded patch --request - <<'JSON'
+{"version":1,"files":[
+  {"file":"a.py","base":"current","edits":[
+    {"target":{"symbol":"f"},"op":{"type":"move","destination":1,
+      "gap":{"before":{"symbol":"g"}},"suffix":"\n"}}
+  ]},
+  {"file":"b.py","base":"current","edits":[]}
+]}
+JSON
+```
+
+Only the selected bytes move. The original newline stays in `a.py`, leaving one blank line. Indentation, decorators and comments outside the span stay behind too. Inspect the span first if they matter.
+
+The destination must already exist and contain UTF-8 text. In addition to the [line gaps and file edges](protocol.md#moving-text-between-files), you can use `before` or `after` a [code target](protocol.md#guarded-code-requests-development-builds-only). The end of a function can come **before** its line break. A zero-width node can locate a gap but cannot supply a fragment.
+
+Optional `prefix` and `suffix` are literal text. Both default to `""`. The move reserves the cut span and the insertion gap. You can edit inside `g` in the same request, but replacing all of `g` would touch the gap and reject the batch.
 
 ## Flow
 
