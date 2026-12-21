@@ -37,12 +37,37 @@ pub(crate) fn normalize_extension(value: &str) -> Option<String> {
 }
 
 #[cfg(any(test, feature = "guarded"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum GrammarPolicy {
     Bundled,
     Installed,
     COrCpp,
     NoParser,
+}
+
+#[cfg(any(test, feature = "guarded"))]
+impl GrammarPolicy {
+    pub(crate) fn validate(self, provider: &str) -> Result<(), IdenteditError> {
+        let mismatch = || IdenteditError::InvalidRequest {
+            message: format!("Inconsistent grammar policy for provider '{provider}'"),
+        };
+        match self {
+            Self::Installed => crate::grammar::validate_language_name(
+                provider
+                    .strip_prefix(tree_sitter::INSTALLED_PREFIX)
+                    .ok_or_else(mismatch)?,
+            ),
+            Self::Bundled
+                if provider == JsonProvider.name() || tree_sitter::is_bundled(provider) =>
+            {
+                Ok(())
+            }
+            Self::COrCpp if provider == HeaderTreeSitterProvider.name() => Ok(()),
+            Self::NoParser if provider == FallbackProvider.name() => Ok(()),
+            _ => Err(mismatch()),
+        }
+    }
 }
 
 pub trait StructureProvider {

@@ -10,7 +10,7 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 `preview` SHALL report the checked proposal without changing targets or reserving a write. `patch` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. Only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
 
 #### Scenario: One predicate for every target
-- **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, move or mixed batch
+- **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, text move or mixed batch
 - **THEN** it is true for every completed commit including no-ops, and false for planning, preview, discovery and failure
 
 #### Scenario: Files changed since preview
@@ -18,7 +18,7 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 - **THEN** apply rejects the stale plan and reports no committed effect
 
 ### Requirement: Match lock access to the requested action
-Preview and check-only sources SHALL use shared locks without requiring write access. A text commit SHALL acquire an exclusive lock before checking the effect, even when all edits cancel out. Contention SHALL fail preflight without writing. No lock SHALL carry over from preview to commit.
+Preview and check-only sources SHALL use shared locks without requiring write access. A text commit SHALL acquire an exclusive lock before checking the effect, even when all edits cancel out. Contention SHALL fail preflight without writing. The transaction SHALL hold all source locks, including check-only locks, until commit or recovery finishes and then release them. No lock SHALL carry over from preview to commit.
 
 #### Scenario: Another reader holds a shared lock
 - **WHEN** a cooperating reader holds a shared lock on a source the caller can read and write
@@ -26,18 +26,18 @@ Preview and check-only sources SHALL use shared locks without requiring write ac
 - **AND** a text commit reports contention until the reader releases its lock
 
 ### Requirement: Count net effects by input file
-The effect count SHALL include one per text file whose final bytes differ from its original, plus one per whole-file move. The phase's effect flag SHALL be true exactly when this count is positive. Each distinct checked source SHALL count once toward coverage even if it has no edits. Operation and location counts SHALL NOT determine the effect.
+The effect count SHALL include one per text file whose final bytes differ from its original. The phase's effect flag SHALL be true exactly when this count is positive. Each distinct checked source SHALL count once toward coverage even if it has no edits. Operation and location counts SHALL NOT determine the effect.
 
 #### Scenario: Edits cancel out
 - **WHEN** a caller replaces the first line of `a\nb\nc\n` with `a\nb` and deletes the original second line
 - **THEN** preview and commit both count zero changes, while replacing it with `a\nz` instead counts one
 
-#### Scenario: Move chain with a guard
-- **WHEN** two whole-file moves form a chain of identical contents and a third file is only checked
-- **THEN** the batch counts three checked sources and two changes regardless of how many directory entries differ
+#### Scenario: A text move with a binary guard
+- **WHEN** a batch moves a function between two files and checks a third, binary file
+- **THEN** preview and commit count three checked sources and two changed files
 
 ### Requirement: Preserve reporting scope across execution paths
-JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request both reports even on a no-op. Line edits (including moves), boundary inserts, checks and whole-file moves alone SHALL request neither. Saved and inverse plans SHALL preserve this scope and policy.
+JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request both reports even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request neither. Saved and inverse plans SHALL preserve this scope and policy.
 
 #### Scenario: Same inserted bytes, different operation
 - **WHEN** moving a one-line function to an empty file by reference or by line number would insert the same bytes
@@ -70,18 +70,19 @@ Each report SHALL distinguish checked results (including no findings), unavailab
 - **THEN** the affected observations report unavailability without reselecting targets or blocking the write
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full text diff and ordered whole-file moves unless suppressed. Suppressing the diff SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. A text-only preview SHALL include line and code moves as text edits and SHALL refuse any batch with a whole-file move.
+JSON preview and commit SHALL include the full text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. Suppressing `diff` SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. `diff.text` and text-only preview SHALL show the net changes from line and code moves.
 
-#### Scenario: Mixed batch
-- **WHEN** a batch edits text and moves a binary file
-- **THEN** JSON includes a text diff and a separate move, `--no-diff` preserves counts, and a text-only preview refuses rather than hiding the move
+#### Scenario: A cross-file move in both views
+- **WHEN** a batch moves a block of lines between files and checks a binary file
+- **THEN** `diff.text` and text-only preview show the removal and insertion
+- **AND** `--no-diff` omits `diff` but still reports three checked sources and two changes
 
 #### Scenario: Observation unavailable
 - **WHEN** a checker finds an empty block but structure extraction fails
 - **THEN** the report retains that finding and marks the structure comparison unavailable rather than reporting zero changes
 
 ### Requirement: Distinguish displayed and bound paths
-Diff headers, move entries, locations and observations SHALL use the first supplied spelling of each bound path. Saving and reversing a plan SHALL preserve that choice at each path. An operand failure SHALL identify the offending spelling. Recovery SHALL identify restored and unresolved entries by bound path.
+Diff headers, locations and observations SHALL use the first supplied spelling of each bound path. Saving and reversing a plan SHALL preserve that choice at each path. An operand failure SHALL identify the offending spelling. Recovery SHALL identify restored and unresolved entries by bound path.
 
 #### Scenario: Two spellings of one path
 - **WHEN** a batch addresses `src/a.py` and then `alias/a.py` through a link to the `src` directory

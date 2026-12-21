@@ -47,7 +47,7 @@ impl<T> ResolvedWrite<T> {
                 end: self.span.end,
             },
             replacement,
-            origin: self.position.origin(),
+            position: self.position,
             role,
         }
     }
@@ -77,7 +77,7 @@ pub(super) type Fragments<'a> = BTreeMap<EditPosition, &'a str>;
 
 pub(super) struct BoundEdits<'a> {
     pub text: &'a str,
-    pub reporting: ReportScope,
+    reporting: ReportScope,
     lines: Option<Lines<'a>>,
     literal: Vec<ResolvedWrite>,
 }
@@ -129,10 +129,13 @@ impl<'a> BoundEdits<'a> {
         }
 
         let reporting = if let Some(first) = structural {
+            let locate = |e: IdenteditError| e.with_origins([first.origin()]);
             let provider = registry
                 .get_or_init(ProviderRegistry::default)
                 .occurrence_provider(&source.binding.resolved)
-                .map_err(|e| e.with_origins([first.origin()]))?;
+                .map_err(locate)?;
+            let grammar = provider.grammar_policy();
+            grammar.validate(provider.name()).map_err(locate)?;
             if let Some((first_node, ..)) = nodes.first() {
                 let locate = |e: IdenteditError| e.with_origins([first_node.origin()]);
                 let parsed = provider
@@ -169,8 +172,8 @@ impl<'a> BoundEdits<'a> {
                 }
             }
             ReportScope::Structural {
-                provider: provider.name(),
-                grammar: provider.grammar_policy(),
+                provider: provider.name().to_owned(),
+                grammar,
             }
         } else {
             ReportScope::Plain
@@ -183,7 +186,10 @@ impl<'a> BoundEdits<'a> {
         }))
     }
 
-    pub(super) fn compose(self, fragments: &Fragments<'_>) -> Result<Vec<Splice>, IdenteditError> {
+    pub(super) fn compose(
+        self,
+        fragments: &Fragments<'_>,
+    ) -> Result<(Vec<Splice>, ReportScope), IdenteditError> {
         let mut raw = self.literal;
         let lines = match self.lines {
             Some(index) => index.compose(fragments)?,
@@ -210,7 +216,7 @@ impl<'a> BoundEdits<'a> {
         if mixed {
             splices.sort_by_key(|w| (w.span.start, w.span.end));
         }
-        Ok(splices)
+        Ok((splices, self.reporting))
     }
 }
 

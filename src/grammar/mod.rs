@@ -12,6 +12,20 @@ mod source;
 
 pub use manifest::installed_grammars_for_runtime;
 
+pub(crate) fn validate_language_name(name: &str) -> Result<(), IdenteditError> {
+    if name.is_empty() {
+        return Err(IdenteditError::InvalidRequest {
+            message: "language name must not be empty".to_string(),
+        });
+    }
+    if name.trim() != name || name.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return Err(IdenteditError::InvalidRequest {
+            message: format!("language name '{name}' must not contain whitespace"),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledGrammar {

@@ -3,18 +3,23 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::compose::{BoundEdits, Fragments};
 use super::invalid;
 pub(crate) use super::request::Origin;
-use super::request::{Base, EditPosition, FilePosition, Input, InputId, TextEdit};
+use super::request::{Base, EditPosition, FilePosition, Input, InputSummary, TextEdit};
 use super::source::{BaseToken, Binding, FileIdentity, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::provider::GrammarPolicy;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+mod artifact;
+mod publish;
+
+pub(crate) use publish::PublishedPlan;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Role {
     Edit,
@@ -32,24 +37,33 @@ impl Role {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Splice {
     pub span: Span,
     pub replacement: String,
-    pub origin: Origin,
+    pub(super) position: EditPosition,
     pub role: Role,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl Splice {
+    pub(crate) fn origin(&self) -> Origin {
+        self.position.origin()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ReportScope {
     Plain,
     Structural {
-        provider: &'static str,
+        provider: String,
         grammar: GrammarPolicy,
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Check,
     Text {
@@ -68,8 +82,7 @@ impl Action {
             return Ok(Self::Check);
         };
         let text = edits.text;
-        let reporting = edits.reporting;
-        let splices = edits.compose(fragments)?;
+        let (splices, reporting) = edits.compose(fragments)?;
         let result = blake3::hash(render(text, &splices, None)?.as_bytes());
         Ok(Self::Text {
             splices,
@@ -81,17 +94,19 @@ impl Action {
 
 #[derive(Debug)]
 pub(crate) struct FixedPlan {
-    inputs: Vec<InputId>,
+    inputs: Vec<InputSummary>,
     sources: BTreeMap<PathBuf, PlannedSource>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Operand {
     binding: Binding,
     position: FilePosition,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PlannedSource {
     first: Operand,
     aliases: Vec<Operand>,
@@ -132,15 +147,15 @@ impl SeenSources {
 impl FixedPlan {
     pub(crate) fn bind(inputs: Vec<Input>) -> Result<Self, IdenteditError> {
         if inputs.is_empty() {
-            return Err(invalid("A patch needs at least one request"));
+            return Err(invalid("Expected at least one edit request"));
         }
         let mut groups = BTreeMap::<PathBuf, Group>::new();
-        let mut ids = Vec::with_capacity(inputs.len());
+        let mut summaries = Vec::with_capacity(inputs.len());
         for (ordinal, input) in inputs.into_iter().enumerate() {
-            if ordinal != input.id.ordinal {
+            if ordinal != input.summary.ordinal {
                 return Err(invalid("Request ordinal does not match its input position"));
             }
-            ids.push(input.id);
+            summaries.push(input.summary);
             for (position, file) in input.files {
                 let binding = Binding::resolve(&file.file)
                     .map_err(|e| e.with_origins([position.origin()]))?;
@@ -201,7 +216,7 @@ impl FixedPlan {
             );
         }
         let plan = Self {
-            inputs: ids,
+            inputs: summaries,
             sources,
         };
         let mut seen = SeenSources::default();
@@ -272,9 +287,9 @@ impl PlannedSource {
     }
 
     pub(super) fn reporting(&self) -> ReportScope {
-        match self.action {
+        match &self.action {
             Action::Check => ReportScope::Plain,
-            Action::Text { reporting, .. } => reporting,
+            Action::Text { reporting, .. } => reporting.clone(),
         }
     }
 
@@ -363,7 +378,7 @@ fn render(
                 undo.push(Splice {
                     span,
                     replacement: removed.to_owned(),
-                    origin: splice.origin.clone(),
+                    position: splice.position,
                     role: splice.role.inverse(),
                 });
             }

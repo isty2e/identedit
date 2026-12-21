@@ -26,7 +26,8 @@ impl Origin {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct FilePosition {
     pub input: usize,
     pub index: usize,
@@ -42,9 +43,10 @@ impl FilePosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct EditPosition {
-    file: FilePosition,
+    pub file: FilePosition,
     index: usize,
 }
 
@@ -63,17 +65,19 @@ impl EditPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InputId {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InputSummary {
     pub ordinal: usize,
     pub digest: blake3::Hash,
+    pub edit_counts: Vec<usize>,
 }
 
 type Entry = (FilePosition, FileRequest<(EditPosition, TextEdit)>);
 
 #[derive(Debug)]
 pub(crate) struct Input {
-    pub id: InputId,
+    pub summary: InputSummary,
     pub(super) files: Vec<Entry>,
 }
 
@@ -547,7 +551,8 @@ impl Input {
             return Err(invalid("A request needs at least one file")
                 .with_origins([Origin::new(ordinal, "/files")]));
         }
-        // Route incoming legs while destination indices and bases still belong to this request.
+        // Count original edits before routing a move's second leg to its destination.
+        let edit_counts = files.iter().map(|file| file.edits.len()).collect();
         let (mut normalized, edits): (Vec<Entry>, Vec<_>) = files
             .into_iter()
             .enumerate()
@@ -572,9 +577,10 @@ impl Input {
             }
         }
         Ok(Self {
-            id: InputId {
+            summary: InputSummary {
                 ordinal,
                 digest: blake3::hash(bytes),
+                edit_counts,
             },
             files: normalized,
         })

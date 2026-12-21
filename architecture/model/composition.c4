@@ -13,13 +13,12 @@ model {
     }
 
     bound = local "BoundBatch" {
-      summary "sources by resolved path · move graph · input identities"
+      summary "sources by resolved path · input identities"
       description """
         - `sources: NonEmptyMap<ResolvedPath, BoundSource>`
-        - `moves: Map<ResolvedPath, MoveEdge>`
         - `inputs: NonEmpty<InputId>`
 
-        Conjoin repeated conditions. Only whole-file moves enter the graph. Reserve both paths of each edge. Allow a destination occupied by the next source of an acyclic chain, but not an independent content edit, duplicate endpoint or cycle.
+        Combine all conditions at each resolved path. An empty local edit list can still receive a text insertion from another file.
       """
     }
 
@@ -32,7 +31,7 @@ model {
         - `writes: ResolvedWrite[]`
         - `reporting: ReportScope`
 
-        Share a line index and any node catalog across local edits and incoming sites on this snapshot. Record [[plans.policy]] for both ends of a code move, even if the gap needs no parser. A line move alone is plain. Only a source with no text operations or outgoing whole-file move becomes check-only.
+        Share a line index and any node catalog across local edits and incoming sites on this snapshot. Record [[plans.policy]] for both ends of a code move, even if the gap needs no parser. A line move alone is plain. A source with neither local nor incoming writes becomes check-only.
       """
     }
 
@@ -73,10 +72,10 @@ model {
     }
 
     claim = local "Claim" {
-      summary "Spans and gaps · line boundaries · logical targets · paths"
+      summary "Spans and gaps · line boundaries · logical targets"
       description """
         - `Span(start, endExclusive) | Gap(offset) | LineRange(first, last)`
-        - `Entry(occurrence) | Tail(occurrence) | Missing(CreationSite) | Path(resolved)`
+        - `Entry(occurrence) | Tail(occurrence) | Missing(CreationSite)`
 
         Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
 

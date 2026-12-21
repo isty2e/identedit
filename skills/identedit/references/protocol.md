@@ -18,7 +18,13 @@ Run `identedit <command> --help` for the complete flag surface. Identedit does n
 ## Guarded line requests (development builds only)
 
 In this checkout, `cargo run --features guarded -- guarded patch --request request.json` commits immediately.
-Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
+To save the edits without changing targets, run `cargo run --features guarded -- guarded plan --request request.json -o change.plan`.
+Choose a new path outside the target list. The private file contains paths and replacement text.
+On success, stdout carries a JSON receipt with `status: "planned"`, `output` and `plan_digest` (BLAKE3 of the exact saved bytes).
+If publication reports an error, `error.publication.published` tells you whether this invocation created the file.
+Use the plan only after a successful `planned` receipt.
+
+Both commands accept the same edits. Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
 Each request needs at least one file. Every entry must supply its own base, even if another entry names the same file.
 All edits to that file use the same original bytes. No edit sees the result of an earlier one.
 You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) or [configuration edits](config-path-patching.md#combining-edits) in the same request.

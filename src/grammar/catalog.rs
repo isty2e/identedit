@@ -402,18 +402,7 @@ pub(super) fn resolve_install_request(
 
 fn normalize_language_name(value: &str) -> Result<String, IdenteditError> {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: "language name must not be empty".to_string(),
-        });
-    }
-
-    if trimmed.bytes().any(|byte| byte.is_ascii_whitespace()) {
-        return Err(IdenteditError::InvalidRequest {
-            message: format!("language name '{}' must not contain whitespace", trimmed),
-        });
-    }
-
+    super::validate_language_name(trimmed)?;
     Ok(trimmed.to_ascii_lowercase())
 }
 

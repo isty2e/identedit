@@ -7,7 +7,7 @@ Let a caller review fixed edits, hand them to another process and reject executi
 ## ADDED Requirements
 
 ### Requirement: Publish one fixed plan
-`plan` SHALL publish a complete versioned plan at a new output path separate from the targets, without editing them. It SHALL retain concrete conditions, fixed effects, reporting scope and request provenance (input ordinal, digest and attributable positions). Only requests compose. A saved plan SHALL NOT be a request, require the original request to execute, or rerun a selection or repair.
+`plan` SHALL publish a complete, private, versioned plan at a new, non-target path without replacing any entry or editing targets. Each source SHALL have exactly one action: a check or a fixed text effect. The plan SHALL retain concrete conditions, reporting scope and request provenance (input ordinal, digest and attributable positions). Only requests compose. A saved plan SHALL NOT be a request, require the original request to execute, or rerun a selection or repair.
 
 #### Scenario: Hand off without the original request
 - **WHEN** a caller saves a plan from two requests, then removes the request files
@@ -15,8 +15,8 @@ Let a caller review fixed edits, hand them to another process and reject executi
 - **AND** submitting the plan as another input to `plan` fails
 
 #### Scenario: Publication conflict
-- **WHEN** the output already exists or names a planned move destination
-- **THEN** planning fails without overwriting the output or occupying the destination
+- **WHEN** the requested output names a target or an existing entry, including an empty file or a dangling symlink
+- **THEN** planning fails without replacing that entry or changing any target
 
 ### Requirement: Check the location and complete version
 Preview and apply SHALL recheck every spelling against its planned resolved path, the original working directory for relative operands and the exact bytes of each source. They SHALL reject platform-detected duplicate files across distinct source paths and final-component symlinks, including dangling ones. They SHALL distinguish absence from an empty file and SHALL NOT silently redirect a path or refresh a condition.
@@ -34,9 +34,9 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 - **WHEN** two planned source paths with identical bytes become hard links to the same file before apply on a platform that detects the alias
 - **THEN** apply rejects the batch even though both individual versions still match
 
-#### Scenario: Destination acquired after review
-- **WHEN** a previously absent move destination now contains an empty file or dangling symlink
-- **THEN** the move fails and leaves the entry intact
+#### Scenario: An empty source disappears
+- **WHEN** an empty source is moved to another path after review
+- **THEN** apply rejects the entire plan without recreating the source or following it to the new path
 
 ### Requirement: Identify the reviewed artifact
 `plan` and `preview` SHALL return `plan_digest` in JSON for the exact serialized plan bytes. `apply --expect DIGEST` SHALL require a match against the bytes actually consumed. Without `--expect`, apply SHALL check the supplied plan without asserting a prior review. Unsupported, malformed or inconsistent plans SHALL fail before target mutation.
@@ -46,8 +46,8 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 - **THEN** applying with the reviewed digest rejects it, even if all source versions match
 
 #### Scenario: Old changeset
-- **WHEN** a caller submits an unversioned legacy changeset to preview or apply
-- **THEN** the command rejects it and directs the caller to plan from a request
+- **WHEN** a caller submits an unversioned legacy changeset to preview or apply, including one that combines a whole-file move with text edits
+- **THEN** the command rejects it without writing and directs the caller to plan supported edits from a request
 
 ### Requirement: Preserve the order of fixed text edits
 Each text effect SHALL retain a nonempty sequence of literal edits with their origins, roles and half-open input byte spans. Each span SHALL be in bounds and end at or before the next start. Preview and apply SHALL reconstruct the file in stored order, preserving untouched bytes. Loading SHALL NOT regroup edits by origin, reorder or collapse ties, or reapply request conflict rules.
@@ -62,7 +62,7 @@ Each text effect SHALL retain a nonempty sequence of literal edits with their or
 - **AND** preview and apply both reconstruct `abc` even though these would conflict as independent requests
 
 ### Requirement: Derive a guarded inverse for every plan
-Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL pair each text edit with one inverse edit in file order, retaining its origin. Execution SHALL match undoing the edits last to first. It SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the original bytes and path occupancy. Checks and unchanged text SHALL require no reverse writes.
+Given verified inputs, every fixed plan, including an immediate edit or an inverse, SHALL have an inverse in the same format. It SHALL pair each text edit with one inverse edit in file order, retaining its origin. Execution SHALL match undoing the edits last to first. It SHALL check the entire expected result before writing and SHALL NOT rerun requests. Success SHALL restore the original bytes at each bound path. Checks and unchanged text SHALL require no reverse writes.
 
 #### Scenario: Invert a structural no-op
 - **WHEN** a structural edit replaces a value with identical bytes
@@ -83,16 +83,12 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **WHEN** a plan removes a fragment from `a.py` and inserts it with literal affixes into `b.py`
 - **THEN** the inverse attributes both legs to the same original request, with `b.py` as source and `a.py` as destination
 - **AND** its source covers the inserted bytes including affixes and its destination names the gap left in `a.py`
+- **AND** if either file changes before inverse preflight, the inverse rejects the entire batch without writing either file
 
 #### Scenario: Undo a line move across mixed endings
 - **WHEN** moving line 2 of `"A\rM\n\nZ"` to the end of `"X\r\n"` leaves `"A\r\r\nZ"` and `"X\r\nM\r\n"`
 - **THEN** the inverse removes `"M\r\n"` from the second file and replaces `[2,3)` in the first with `"M\n"`
 - **AND** these edits share the original move’s origin, with the second file as source and the first as destination
-
-#### Scenario: Move chain with an intervening change
-- **WHEN** `A` moves to `B` and `B` moves to a previously absent `C`
-- **THEN** the inverse restores both original files and leaves `C` absent on matching inputs
-- **AND** if `A` is occupied again or `C` has changed before inverse preflight, the entire inverse fails without moving either file
 
 #### Scenario: Undo a repair
 - **WHEN** an edit repairs a file with a syntax error and the matching result is later reversed
@@ -107,7 +103,7 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **AND** substituting another valid plan for the same inputs makes `apply` with that expected digest reject the substitute without writes
 
 #### Scenario: Cannot save the requested inverse
-- **WHEN** the requested inverse path already exists or names a target
+- **WHEN** the requested inverse path names a target or an existing entry, including a dangling symlink
 - **THEN** the command refuses the edit without overwriting the output or changing any target
 
 #### Scenario: Commit fails after saving the inverse
@@ -116,7 +112,7 @@ Given verified inputs, every fixed plan, including an immediate edit or an inver
 - **AND** recovery uses only the effects that became visible, not the inverse of the complete batch
 
 ### Requirement: Diagnose stale input without claiming prior success
-A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, whole-file moves, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
+A version mismatch SHALL invalidate the plan even if the target already equals the proposed result. For a text edit with a complete current read at the verified path, a stale result SHALL report `matches_proposed` against the planned result. The field SHALL be absent for check-only entries, unverified locations and incomplete reads. Equality SHALL NOT establish who wrote the file.
 
 #### Scenario: Lost receipt
 - **WHEN** a text edit took effect but the caller never received the receipt and tries the same plan again

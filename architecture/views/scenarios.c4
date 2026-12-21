@@ -31,22 +31,24 @@ views {
 
   dynamic view failed-commit {
     variant sequence
-    title 'B · Failure after a visible rename'
-    description 'The original B moves to C before A can occupy B. The second step fails; another writer has since replaced C.'
-    caller -> requests.cli 'A to B, B to C, C absent'
-    requests.cli -> execution.preflight 'Check both sources and endpoints'
-    requests.cli <- execution.preflight 'Admitted batch, tail first'
+    title 'B · A competing write during recovery'
+    description 'Both replacements became visible. A late failure triggers recovery, but another writer changed B.'
+    caller -> requests.cli 'Edit A and B'
+    requests.cli -> execution.preflight 'Check both sources and proposed bytes'
+    requests.cli <- execution.preflight 'Admitted batch under lock'
     requests.cli -> execution.writer 'Consume batch'
-    execution.writer -> workspace 'Recheck B and vacant C; rename B to C'
-    execution.writer <- workspace 'Visible: record rollback entry and installed guard'
-    execution.writer -> workspace 'Recheck A and now vacant B; rename A to B'
-    execution.writer <- workspace 'Rejected before second rename'
-    execution.writer -> workspace 'Check installed C and vacancy of B before undo'
-    execution.writer <- workspace 'C changed: leave it intact' {
-      notes 'If C still matched, restore C to B without replacement and verify original occupancy and bytes before reporting rolled_back.'
-    }
-    execution.writer -> reports.render 'Recovery incomplete for B and C'
-    caller <- reports.render 'rollback_failed + unresolved paths'
+    execution.writer -> workspace 'Recheck and replace A'
+    execution.writer <- workspace 'A visible: record installed identity'
+    execution.writer -> workspace 'Recheck and replace B'
+    execution.writer <- workspace 'B visible: record installed identity'
+    execution.writer -> workspace 'Sync parent directory'
+    execution.writer <- workspace 'Sync failed: stop forward writes'
+    execution.writer -> workspace 'Check B before restoration'
+    execution.writer <- workspace 'B changed: leave it intact'
+    execution.writer -> workspace 'Check A, restore and verify original bytes'
+    execution.writer <- workspace 'A restored'
+    execution.writer -> reports.render 'Restored A, unresolved B'
+    caller <- reports.render 'rollback_failed + restored and unresolved paths'
   }
 
   dynamic view stale-retry {

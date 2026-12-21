@@ -7,6 +7,8 @@ mod common;
 mod config;
 #[path = "guarded/nodes.rs"]
 mod nodes;
+#[path = "guarded/plan.rs"]
+mod plan;
 
 use std::fs;
 
