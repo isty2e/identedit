@@ -116,7 +116,7 @@ fn render_missing_json_member(
     Ok(member)
 }
 
-fn insert_json_member(
+pub(in crate::patch::config_path) fn insert_json_member(
     source: &str,
     root: Node<'_>,
     object: Node<'_>,

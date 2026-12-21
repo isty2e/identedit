@@ -1,20 +1,29 @@
 use std::collections::HashMap;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
-use super::{Layout, Occurrences, Role, Shape, children, span, unsupported};
+use super::{ConfigFormat, Definition, Occurrences, Role, Shape, children, span, unsupported};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 
-pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
+pub(super) fn collect<'t>(
+    tree: &'t Tree,
+    source: &[u8],
+) -> Result<Occurrences<'t>, IdenteditError> {
+    let root = tree.root_node();
     let mut doc = Document {
         source,
-        entries: Occurrences::new(Layout::SingleDocument),
+        entries: Occurrences::new(ConfigFormat::Toml, tree),
         tables: HashMap::new(),
     };
-    let root_id = doc
-        .entries
-        .add(None, Role::Root, Shape::Mapping, None, Vec::new());
+    let root_id = doc.entries.add(
+        None,
+        Role::Root,
+        Shape::Mapping,
+        None,
+        Vec::new(),
+        Definition::Table(root),
+    );
     for item in children(root) {
         match item.kind() {
             "pair" => doc.assignment(&[root_id], item)?,
@@ -38,6 +47,8 @@ pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Occurrences, Iden
                     Use::Append
                 };
                 doc.descend(&mut owners, last, header);
+                let owner = *owners.last().unwrap();
+                doc.entries.settings[owner].definition = Definition::Table(item);
                 doc.record(
                     &owners,
                     Span {
@@ -63,9 +74,9 @@ pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Occurrences, Iden
     Ok(doc.entries)
 }
 
-struct Document<'a> {
+struct Document<'a, 't> {
     source: &'a [u8],
-    entries: Occurrences,
+    entries: Occurrences<'t>,
     // Resolve a child relative to its actual parent, including the current
     // element of an array of tables. Never group by dotted spelling alone.
     tables: HashMap<(usize, String), Table>,
@@ -84,7 +95,7 @@ enum Use {
     Append,
 }
 
-impl Document<'_> {
+impl<'t> Document<'_, 't> {
     fn descend(&mut self, owners: &mut Vec<usize>, key: String, usage: Use) {
         let parent = *owners.last().unwrap();
         let address = (parent, key);
@@ -110,11 +121,17 @@ impl Document<'_> {
                         Shape::Sequence,
                         Some(address.1.clone()),
                         Vec::new(),
+                        Definition::Tables,
                     ),
                 };
-                let latest =
-                    self.entries
-                        .add(Some(node), Role::Element, Shape::Mapping, None, Vec::new());
+                let latest = self.entries.add(
+                    Some(node),
+                    Role::Element,
+                    Shape::Mapping,
+                    None,
+                    Vec::new(),
+                    Definition::Implicit,
+                );
                 Table::Array { node, latest }
             }
             _ => {
@@ -124,6 +141,7 @@ impl Document<'_> {
                     Shape::Mapping,
                     Some(address.1.clone()),
                     Vec::new(),
+                    Definition::Implicit,
                 );
                 Table::Mapping {
                     node,
@@ -144,7 +162,7 @@ impl Document<'_> {
         }
     }
 
-    fn assignment(&mut self, owners: &[usize], pair: Node<'_>) -> Result<(), IdenteditError> {
+    fn assignment(&mut self, owners: &[usize], pair: Node<'t>) -> Result<(), IdenteditError> {
         let mut pending = vec![(*owners.last().unwrap(), pair)];
         while let Some((parent, entry)) = pending.pop() {
             let (parent, role, name, value, range) = if entry.kind() == "pair" {
@@ -182,9 +200,17 @@ impl Document<'_> {
                 "inline_table" => Shape::Mapping,
                 _ => Shape::Scalar,
             };
-            let id = self
-                .entries
-                .add(Some(parent), role, shape, name, vec![range]);
+            let id = self.entries.add(
+                Some(parent),
+                role,
+                shape,
+                name,
+                vec![range],
+                Definition::Entry {
+                    node: entry,
+                    value: Some(value),
+                },
+            );
             if shape != Shape::Scalar {
                 pending.extend(children(value).into_iter().rev().map(|n| (id, n)));
             }

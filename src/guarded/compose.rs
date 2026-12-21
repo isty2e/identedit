@@ -52,7 +52,7 @@ impl<T> ResolvedWrite<T> {
         }
     }
 
-    fn literal(position: EditPosition, span: Range<usize>, replacement: T) -> Self {
+    pub(super) fn literal(position: EditPosition, span: Range<usize>, replacement: T) -> Self {
         Self {
             position,
             span,
@@ -134,14 +134,38 @@ impl<'a> BoundEdits<'a> {
                 .occurrence_provider(&source.binding.resolved)
                 .map_err(|e| e.with_origins([first.origin()]))?;
             if let Some((first_node, ..)) = nodes.first() {
-                let catalog = Catalog::parse(source, provider)
-                    .map_err(|e| e.with_origins([first_node.origin()]))?;
-                let resolver = catalog.resolver();
-                for (position, address, op) in nodes {
-                    resolver
-                        .code_span(&address)
-                        .and_then(|span| expand(text, position, span, op, &mut literal, fragments))
-                        .map_err(|e| e.with_origins([position.origin()]))?;
+                let locate = |e: IdenteditError| e.with_origins([first_node.origin()]);
+                let parsed = provider
+                    .parse_source(&source.binding.resolved, &source.bytes)
+                    .map_err(locate)?;
+                let catalog = Catalog::new(source, provider.name(), &parsed).map_err(locate)?;
+                if let Some((format, tree)) = catalog.occurrences.config {
+                    let writes = super::config::resolve(text, &catalog, format, tree, nodes)
+                        .map_err(|e| match e {
+                            IdenteditError::GuardedInput { .. } => e,
+                            _ => invalid(format!(
+                                "Cannot combine settings in '{}': {e}",
+                                source.binding.file.display()
+                            )),
+                        })?;
+                    literal.extend(writes);
+                } else {
+                    let resolver = catalog.resolver();
+                    for (position, address, op) in nodes {
+                        resolver
+                            .index(&address)
+                            .and_then(|id| {
+                                expand(
+                                    text,
+                                    position,
+                                    catalog.occurrences.nodes[id].spans[0],
+                                    op,
+                                    &mut literal,
+                                    fragments,
+                                )
+                            })
+                            .map_err(|e| e.with_origins([position.origin()]))?;
+                    }
                 }
             }
             ReportScope::Structural {
@@ -203,14 +227,17 @@ fn expand<'a>(
         .ok_or_else(|| invalid("Invalid source range for code node"))?;
     let mut emit = |span, content| writes.push(ResolvedWrite::literal(position, span, content));
     match op {
-        NodeOp::Replace(content) => {
-            if matches!(content, Content::Cut) {
-                if selected.is_empty() {
-                    return Err(invalid("Cannot move an empty code span"));
-                }
-                fragments.insert(position, selected);
+        NodeOp::Replace(text) => emit(span.start..span.end, Content::Edit(text)),
+        NodeOp::Delete => emit(span.start..span.end, Content::Edit(String::new())),
+        NodeOp::Append(_) | NodeOp::ReplaceOrCreate(_) => {
+            return Err(invalid("This operation requires a configuration target"));
+        }
+        NodeOp::Cut => {
+            if selected.is_empty() {
+                return Err(invalid("Cannot move an empty code span"));
             }
-            emit(span.start..span.end, content);
+            fragments.insert(position, selected);
+            emit(span.start..span.end, Content::Cut);
         }
         NodeOp::Insert(edge, content) => {
             let gap = edge.offset(span.start, span.end);
@@ -235,13 +262,7 @@ fn expand<'a>(
     Ok(())
 }
 
-fn check_conflicts(
-    raw: &mut [ResolvedWrite],
-    lines: &[ResolvedWrite<(Role, String)>],
-) -> Result<(), IdenteditError> {
-    if raw.is_empty() {
-        return Ok(());
-    }
+pub(super) fn order_writes<T>(raw: &mut [ResolvedWrite<T>]) -> Result<(), IdenteditError> {
     raw.sort_unstable_by_key(|w| (w.span.start, w.position));
     for pair in raw.windows(2) {
         if !pair[0].precedes(&pair[1]) {
@@ -253,6 +274,14 @@ fn check_conflicts(
         }
     }
 
+    Ok(())
+}
+
+fn check_conflicts(
+    raw: &mut [ResolvedWrite],
+    lines: &[ResolvedWrite<(Role, String)>],
+) -> Result<(), IdenteditError> {
+    order_writes(raw)?;
     // Line contributions already compose in row order. Only compare them
     // with independent writes, not with one another a second time.
     for line in lines {

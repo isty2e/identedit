@@ -21,7 +21,7 @@ In this checkout, `cargo run --features guarded -- guarded patch --request reque
 Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
 Each request needs at least one file. Every entry must supply its own base, even if another entry names the same file.
 All edits to that file use the same original bytes. No edit sees the result of an earlier one.
-You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) in the same request.
+You can mix line and boundary edits with [code edits](#guarded-code-requests-development-builds-only) or [configuration edits](config-path-patching.md#combining-edits) in the same request.
 
 An entry with `"edits":[]` still checks its base. If a file has neither local edits nor incoming moves, read access and a shared lock suffice.
 A text commit requires read and write access and an exclusive lock, even if the edits cancel and nothing is written.

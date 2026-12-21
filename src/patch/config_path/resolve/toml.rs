@@ -96,34 +96,42 @@ pub(in crate::patch::config_path) fn rewrite_toml_with_comment_preserving_create
     parse_toml_value_fragment(new_text)?;
 
     let (leaf_key, parent_path) = toml_create_missing_leaf_and_parent(path_tokens, raw_path)?;
-    let entry = format!("{} = {new_text}", toml_render_key_segment(leaf_key));
-
-    let insertion = if parent_path.is_empty() {
-        TomlInsertion {
-            offset: toml_root_leaf_insertion_offset(tree.root_node(), source_text, leaf_key),
-            preserve_following_separator: true,
-        }
-    } else {
-        if let Some(table) =
-            find_toml_table_for_path(tree.root_node(), source_text.as_bytes(), parent_path)
-        {
-            let offset = toml_table_leaf_insertion_offset(table, source_text, leaf_key);
-            return insert_toml_entry_line(
-                source_text,
-                TomlInsertion {
-                    offset,
-                    preserve_following_separator: true,
-                },
-                &entry,
-            );
-        }
-
+    let table = find_toml_table_for_path(tree.root_node(), source_text.as_bytes(), parent_path);
+    if !parent_path.is_empty() && table.is_none() {
         reject_toml_missing_table_conflict(
             tree.root_node(),
             source_text.as_bytes(),
             parent_path,
             raw_path,
         )?;
+    }
+    insert_toml_member(
+        tree,
+        source_text,
+        table,
+        leaf_key,
+        parent_path,
+        raw_path,
+        new_text,
+    )
+}
+
+pub(in crate::patch::config_path) fn insert_toml_member(
+    tree: &Tree,
+    source_text: &str,
+    table: Option<Node<'_>>,
+    leaf_key: &str,
+    parent_path: &[PathToken],
+    raw_path: &str,
+    new_text: &str,
+) -> Result<String, IdenteditError> {
+    let entry = format!("{} = {new_text}", toml_render_key_segment(leaf_key));
+
+    let offset = if parent_path.is_empty() {
+        toml_root_leaf_insertion_offset(tree.root_node(), source_text, leaf_key)
+    } else if let Some(table) = table {
+        toml_table_leaf_insertion_offset(table, source_text, leaf_key)
+    } else {
         let block = toml_missing_table_block(
             parent_path,
             raw_path,
@@ -139,7 +147,14 @@ pub(in crate::patch::config_path) fn rewrite_toml_with_comment_preserving_create
         return insert_toml_table_block(source_text, insertion, &block);
     };
 
-    insert_toml_entry_line(source_text, insertion, &entry)
+    insert_toml_entry_line(
+        source_text,
+        TomlInsertion {
+            offset,
+            preserve_following_separator: true,
+        },
+        &entry,
+    )
 }
 
 fn collect_toml_candidates<'tree>(
@@ -185,7 +200,7 @@ fn collect_toml_candidates<'tree>(
     }
 }
 
-fn toml_create_missing_leaf_and_parent<'a>(
+pub(in crate::patch::config_path) fn toml_create_missing_leaf_and_parent<'a>(
     path_tokens: &'a [PathToken],
     raw_path: &str,
 ) -> Result<(&'a str, &'a [PathToken]), IdenteditError> {
@@ -266,7 +281,7 @@ fn reject_toml_missing_table_conflict(
     Ok(())
 }
 
-fn toml_missing_table_block(
+pub(in crate::patch::config_path) fn toml_missing_table_block(
     table_path: &[PathToken],
     raw_path: &str,
     entry: &str,
@@ -301,7 +316,7 @@ fn toml_table_header_for_path(
     Ok(format!("[{}]", segments.join(".")))
 }
 
-fn toml_render_key_segment(key: &str) -> String {
+pub(in crate::patch::config_path) fn toml_render_key_segment(key: &str) -> String {
     if is_toml_bare_key(key) {
         key.to_string()
     } else {

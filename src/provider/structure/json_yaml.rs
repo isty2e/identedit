@@ -1,14 +1,18 @@
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
-use super::{Layout, Occurrences, Role, Shape, children, span, unsupported};
+use super::{ConfigFormat, Definition, Occurrences, Role, Shape, children, span, unsupported};
 use crate::error::IdenteditError;
 
-pub(super) fn json(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
-    collect(Layout::SingleDocument, children(root), source)
+pub(super) fn json<'t>(tree: &'t Tree, source: &[u8]) -> Result<Occurrences<'t>, IdenteditError> {
+    collect(
+        Occurrences::new(ConfigFormat::Json, tree),
+        children(tree.root_node()),
+        source,
+    )
 }
 
-pub(super) fn yaml(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
-    let documents = children(root)
+pub(super) fn yaml<'t>(tree: &'t Tree, source: &[u8]) -> Result<Occurrences<'t>, IdenteditError> {
+    let documents = children(tree.root_node())
         .into_iter()
         .filter(|n| n.kind() == "document")
         .filter_map(|doc| {
@@ -24,21 +28,24 @@ pub(super) fn yaml(root: Node<'_>, source: &[u8]) -> Result<Occurrences, Idented
                 })
         })
         .collect();
-    collect(Layout::YamlStream, documents, source)
+    collect(
+        Occurrences::new(ConfigFormat::Yaml, tree),
+        documents,
+        source,
+    )
 }
 
 // The entry owns the range; its value determines the shape and direct children.
-fn collect(
-    layout: Layout,
-    roots: Vec<Node<'_>>,
+fn collect<'t>(
+    mut result: Occurrences<'t>,
+    roots: Vec<Node<'t>>,
     source: &[u8],
-) -> Result<Occurrences, IdenteditError> {
+) -> Result<Occurrences<'t>, IdenteditError> {
     let mut pending: Vec<_> = roots
         .into_iter()
         .rev()
         .map(|n| (None, Role::Root, n))
         .collect();
-    let mut result = Occurrences::new(layout);
     while let Some((parent, role, entry)) = pending.pop() {
         let (name, value) = match role {
             Role::Member => (
@@ -50,7 +57,8 @@ fn collect(
             }
             _ => (None, Some(entry)),
         };
-        let (shape, entries) = match value.and_then(unwrap_yaml) {
+        let value = value.and_then(unwrap_yaml);
+        let (shape, entries) = match value {
             Some(n) if matches!(n.kind(), "object" | "block_mapping" | "flow_mapping") => {
                 (Shape::Mapping, children(n))
             }
@@ -61,7 +69,14 @@ fn collect(
             }
             _ => (Shape::Scalar, Vec::new()),
         };
-        let id = result.add(parent, role, shape, name, vec![span(entry)]);
+        let id = result.add(
+            parent,
+            role,
+            shape,
+            name,
+            vec![span(entry)],
+            Definition::Entry { node: entry, value },
+        );
         let child_role = match shape {
             Shape::Mapping => Role::Member,
             Shape::Sequence => Role::Element,

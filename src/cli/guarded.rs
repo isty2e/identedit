@@ -16,7 +16,7 @@ mod read;
 pub(super) enum Command {
     /// Read one version per file, with optional line windows or structural references.
     Read(Box<read::Args>),
-    /// Commit line, boundary and code edits against the original files.
+    /// Commit line, boundary, code and configuration edits against the original files.
     Patch(Box<patch::Args>),
 }
 

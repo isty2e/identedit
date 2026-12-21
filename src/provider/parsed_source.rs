@@ -75,14 +75,14 @@ impl<'source> ParsedSource<'source> {
     }
 
     #[cfg(any(test, feature = "guarded"))]
-    pub(crate) fn into_occurrences(
-        self,
-    ) -> Result<super::structure::Occurrences, crate::error::IdenteditError> {
+    pub(crate) fn occurrences(
+        &self,
+    ) -> Result<super::structure::Occurrences<'_>, crate::error::IdenteditError> {
         use super::structure::{self, Occurrence};
 
-        match self.representation {
+        match &self.representation {
             Representation::TreeSitter { tree, source, .. }
-            | Representation::Json { tree, source, .. } => structure::from_tree(&tree, source),
+            | Representation::Json { tree, source, .. } => structure::from_tree(tree, source),
             Representation::Fallback { source, .. } => {
                 let nodes = super::fallback::collect_nodes(source, |span, kind, name, _| {
                     Occurrence::syntax(kind.into(), Some(name), span)

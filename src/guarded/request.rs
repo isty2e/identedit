@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::invalid;
-use super::nodes::{Address, NodeRef};
+use super::nodes::{Address, ConfigPath, NodeRef};
 use super::source::BaseToken;
 use crate::error::IdenteditError;
 use crate::hashline::LineAnchor;
@@ -136,6 +136,7 @@ pub(crate) enum Target {
     Reference(#[serde(deserialize_with = "object_field")] NodeRef),
     Symbol(String),
     Selector(#[serde(deserialize_with = "object_field")] Selector),
+    ConfigPath(#[serde(deserialize_with = "object_field")] ConfigPath),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,6 +153,12 @@ pub(crate) enum Operation {
         text: String,
     },
     Delete {},
+    Append {
+        text: String,
+    },
+    ReplaceOrCreate {
+        text: String,
+    },
     InsertBefore {
         text: String,
     },
@@ -166,13 +173,13 @@ pub(crate) enum Operation {
         gap: Gap,
         #[serde(
             default,
-            deserialize_with = "affix",
+            deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
         prefix: Option<String>,
         #[serde(
             default,
-            deserialize_with = "affix",
+            deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
         suffix: Option<String>,
@@ -191,9 +198,11 @@ pub(crate) enum Gap {
     Boundary(String),
 }
 
-// A line move must omit both fields. Explicit null is never a string.
-fn affix<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+// Only omission means None. An explicit null must fail like any other wrong type.
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -253,7 +262,11 @@ pub(super) enum Content {
 
 #[derive(Debug)]
 pub(super) enum NodeOp {
-    Replace(Content),
+    Replace(String),
+    Delete,
+    Append(String),
+    ReplaceOrCreate(String),
+    Cut,
     Insert(Edge, Content),
     ScopedRegex(regex::Regex, String),
 }
@@ -304,6 +317,7 @@ impl Target {
                 return Err(problem("A node reference requires its observed base"));
             }
             Self::Reference(reference) => return Ok(Site::Node(Address::Reference(reference))),
+            Self::ConfigPath(path) => return Ok(Site::Node(Address::ConfigPath(path))),
             Self::Symbol(symbol) => {
                 let address =
                     Address::symbol(&symbol).map_err(|e| e.with_origins([position.origin()]))?;
@@ -429,7 +443,7 @@ impl Edit {
                         (TextEdit::Line(LineEdit::Cut(lines)), Insertion::Lines)
                     }
                     Site::Node(address) => (
-                        TextEdit::Node(address, NodeOp::Replace(Content::Cut)),
+                        TextEdit::Node(address, NodeOp::Cut),
                         Insertion::Code {
                             prefix: prefix.unwrap_or_default(),
                             suffix: suffix.unwrap_or_default(),
@@ -452,10 +466,20 @@ impl Edit {
             }
             (Site::Line(lines), Operation::Delete {}) => TextEdit::Line(LineEdit::Delete(lines)),
             (Site::Node(address), Operation::Replace { text }) => {
-                TextEdit::Node(address, NodeOp::Replace(Content::Edit(text)))
+                TextEdit::Node(address, NodeOp::Replace(text))
             }
-            (Site::Node(address), Operation::Delete {}) => {
-                TextEdit::Node(address, NodeOp::Replace(Content::Edit(String::new())))
+            (Site::Node(address), Operation::Delete {}) => TextEdit::Node(address, NodeOp::Delete),
+            (Site::Node(address), Operation::Append { text }) => {
+                TextEdit::Node(address, NodeOp::Append(text))
+            }
+            (Site::Node(address @ Address::ConfigPath(_)), Operation::ReplaceOrCreate { text }) => {
+                TextEdit::Node(address, NodeOp::ReplaceOrCreate(text))
+            }
+            (_, Operation::ReplaceOrCreate { .. }) => {
+                return Err(problem("Replace-or-create requires a configuration path"));
+            }
+            (_, Operation::Append { .. }) => {
+                return Err(problem("Append requires a configuration sequence"));
             }
             (
                 Site::Node(address),

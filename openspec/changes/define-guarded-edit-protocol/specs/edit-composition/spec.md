@@ -116,6 +116,14 @@ In a multi-document YAML stream, `replace_or_create` SHALL require a document in
 - **WHEN** descent reaches a scalar, an absent sequence element or a missing suffix containing an index
 - **THEN** creation fails without replacing the scalar or inventing sequence elements
 
+### Requirement: Add keys to YAML block and flow mappings
+`replace_or_create` SHALL support missing key suffixes in block and flow mappings, including empty mappings and mappings inside sequences. Creation SHALL preserve the surrounding collection style and reject a value that cannot be written in that context. Restrictions on anchors, aliases, merge keys and tags apply to both styles.
+
+#### Scenario: Extend a mapping inside a flow sequence
+- **WHEN** the original is `[a: 1]` and the caller creates `[0].b` with value `2`
+- **THEN** the result is `[{a: 1, b: 2}]`, one mapping in one sequence, not two sequence elements
+- **AND** supplying a block scalar instead of `2` fails rather than converting the value
+
 ### Requirement: Address the document root explicitly
 A configuration path with zero segments (`[]`) SHALL select the document root under either `current` or an observed base. The document selection SHALL be unambiguous before operation checks. A missing or blank path SHALL NOT select the root. Creation SHALL require a nonempty missing suffix.
 
@@ -140,6 +148,11 @@ Every step of a configuration path SHALL resolve uniquely up to any missing suff
 ### Requirement: Confine format-aware writes to the requested changes
 Each member or element replacement, new leaf or append SHALL supply one value. Deletion SHALL remove the entry and necessary separators. The provider SHALL check each payload in context and the combined format edits on the original. It SHALL preserve the parent, order and multiplicity of surviving occurrences and all content outside requested changes. If it cannot establish this, the batch SHALL fail. Independent raw edits are outside this check and can change the final path or role.
 
+#### Scenario: Preserve the value of a YAML block scalar
+- **WHEN** a caller replaces `x` with `|+\n  abc\n` in either `x: 1` or `x: 1\n\ny: 2\n`
+- **THEN** the new `x` decodes to `abc` followed by exactly one newline in both files
+- **AND** the blank line and `y: 2` in the second file survive
+
 #### Scenario: An extra entry hidden by a repeated key
 - **WHEN** a caller replaces the first value in `{"a":1,"a":2}` with `10, "a":99`
 - **THEN** the provider rejects the extra member even though a last-key-wins lookup would still return `2`
@@ -158,6 +171,39 @@ Each member or element replacement, new leaf or append SHALL supply one value. D
 - **WHEN** `[[items]]` with `name = "a"` is followed by `[other]` and then `[items.meta]`, and a caller appends a table named `b`
 - **THEN** a successful append leaves `meta` on the original element
 - **AND** the provider rejects a rendering that attaches `meta` to `b` even if every original byte survives
+- **AND** if the caller supplies `{ name = "b" } # note`, the provider rejects the append rather than dropping the comment
+
+### Requirement: Preserve empty YAML collections
+Deleting YAML children SHALL preserve their parent collection and the number and order of documents. If no children remain after combining the configuration edits, including any append, the parent SHALL be an empty mapping (`{}`) or sequence (`[]`) of the original kind. This applies to nested collections and document roots.
+
+#### Scenario: Delete a member or its enclosing element
+- **WHEN** the original is `[a: 1]`
+- **THEN** deleting `[0].a` leaves `[{}]`, whereas deleting `[0]` leaves `[]`
+
+#### Scenario: Empty a document and reuse it
+- **WHEN** a batch deletes both keys from document 0 of `a: 1\nb: 2\n---\nc: 3\n`
+- **THEN** either order leaves an empty mapping in document 0 and `c: 3` in document 1
+- **AND** two subsequent commands with `--document-index 0` can create `a` and then `b` without changing document 1
+
+#### Scenario: Refill a nested sequence
+- **WHEN** the caller deletes `items[0]` from `items:\n- a\n`
+- **THEN** `items` remains an empty sequence and a subsequent append of `b` makes it the only element
+
+### Requirement: Assign separators once per container
+The planner SHALL consider all sibling deletions together and assign each removed separator to one deletion. Deleting distinct siblings SHALL NOT conflict solely because the deletions would use the same comma in isolation. Independent raw edits SHALL NOT change that assignment and SHALL conflict if they overwrite a claimed separator.
+
+#### Scenario: Delete a prefix, a suffix or every element
+- **WHEN** the original JSON array is `[1,2,3]`
+- **THEN** deleting indices 0 and 1 leaves `[3]`, deleting 1 and 2 leaves `[1]`, and deleting all three leaves `[]` in any request order
+- **AND** requesting deletion of the same index twice still conflicts
+
+#### Scenario: A trailing comma and a comment
+- **WHEN** both elements of the TOML array in `items = [1,\n  # keep\n  2,]` are deleted
+- **THEN** the array is empty, neither comma remains and the standalone comment survives
+
+#### Scenario: A line edit overlaps a separator
+- **WHEN** a batch deletes indices 1 and 2 from `[1,\n2,\n3]` and replaces the first line with `[9,`
+- **THEN** in any order the line edit conflicts with the deletion of `2` because both claim the comma after `1`
 
 ### Requirement: Preserve explicit TOML containers on child deletion
 After combining format edits, the provider SHALL retain a TOML container with its own surviving declaration, even when empty. An implicit ancestor SHALL disappear exactly when the edits remove its last defining declaration and leave none in its place. This rule applies recursively, including to arrays of tables. The provider SHALL NOT synthesize an empty container for such an ancestor.

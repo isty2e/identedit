@@ -274,38 +274,75 @@ pub(in crate::patch::config_path) fn rewrite_yaml_with_comment_preserving_create
         raw_path,
     )?;
 
-    let indent = yaml_child_indent(source_text, parent_mapping);
-    let leaf_key = yaml_create_missing_leaf_key(create_tokens, raw_path)?;
-    let insertion_offset =
-        yaml_create_missing_insertion_offset(source_text, parent_mapping, indent.len(), leaf_key);
-    if insertion_offset < root_span.start || insertion_offset > root_span.end {
-        return Err(IdenteditError::InvalidRequest {
-            message: format!(
-                "Config path create-missing for YAML comments produced insertion offset {insertion_offset} outside root span [{}, {})",
-                root_span.start, root_span.end
-            ),
-        });
-    }
-
-    let line_ending = line_ending_literal(source_text);
-    let entry =
-        yaml_create_missing_entry_text(create_tokens, &indent, new_text, raw_path, line_ending)?;
-    insert_yaml_entry_line(
-        &source_text[root_span.start..root_span.end],
-        insertion_offset - root_span.start,
-        &entry,
-        line_ending,
-        &source_text[root_span.end..],
+    insert_yaml_member(
+        source_text,
+        root_span,
+        parent_mapping,
+        create_tokens,
+        raw_path,
+        YamlValue::Legacy(new_text),
     )
+}
+
+pub(in crate::patch::config_path) fn insert_yaml_member(
+    source_text: &str,
+    root_span: Span,
+    parent_mapping: Node<'_>,
+    create_tokens: &[PathToken],
+    raw_path: &str,
+    value: YamlValue<'_>,
+) -> Result<String, IdenteditError> {
+    let leaf_key = yaml_create_missing_leaf_key(create_tokens, raw_path)?;
+    let indent = " ".repeat(yaml_column(source_text, parent_mapping));
+    let offset =
+        yaml_create_missing_insertion_offset(source_text, parent_mapping, indent.len(), leaf_key);
+    let newline = line_ending_literal(source_text);
+    let mut root = source_text[root_span.start..root_span.end].to_owned();
+    let first = parent_mapping.start_byte();
+    let compact = offset < root_span.start
+        || (offset < first
+            && source_text[line_start_before_offset(source_text, first)..first].contains('-'));
+    if compact {
+        // Keep the dash and give the displaced key its own indented line.
+        let entry =
+            yaml_create_missing_entry_text(create_tokens, &indent, value, raw_path, newline, 1)?;
+        root.insert_str(
+            first - root_span.start,
+            &format!("{}{newline}{indent}", &entry[indent.len()..]),
+        );
+        return Ok(root);
+    }
+    let before =
+        root.get(..offset - root_span.start)
+            .ok_or_else(|| IdenteditError::InvalidRequest {
+                message: format!(
+                    "YAML insertion for '{raw_path}' falls outside the selected document"
+                ),
+            })?;
+    let after = &source_text[offset..];
+    let prefix = !before.is_empty() && !ends_with_line_ending(before);
+    let suffix = !starts_with_line_ending(after)
+        || (offset < root_span.end && ends_with_line_ending(before));
+    let breaks = usize::from(suffix) + following_breaks(after);
+    let mut entry =
+        yaml_create_missing_entry_text(create_tokens, &indent, value, raw_path, newline, breaks)?;
+    if prefix {
+        entry.insert_str(0, newline);
+    }
+    if suffix {
+        entry.push_str(newline);
+    }
+    root.insert_str(offset - root_span.start, &entry);
+    Ok(root)
 }
 
 pub(in crate::patch::config_path) fn render_yaml_comment_only_create_missing_insertion(
     source_text: &str,
     path_tokens: &[PathToken],
     raw_path: &str,
-    new_text: &str,
+    value: YamlValue<'_>,
 ) -> Result<String, IdenteditError> {
-    parse_yaml_value_fragment(new_text)?;
+    parse_yaml_value_fragment(value.text())?;
     if path_tokens
         .iter()
         .any(|token| matches!(token, PathToken::Index(_)))
@@ -318,7 +355,7 @@ pub(in crate::patch::config_path) fn render_yaml_comment_only_create_missing_ins
     }
 
     let line_ending = line_ending_literal(source_text);
-    let entry = yaml_create_missing_entry_text(path_tokens, "", new_text, raw_path, line_ending)?;
+    let entry = yaml_create_missing_entry_text(path_tokens, "", value, raw_path, line_ending, 1)?;
     let mut insertion = String::new();
     if !source_text.is_empty() && !ends_with_line_ending(source_text) {
         insertion.push_str(line_ending);
@@ -415,18 +452,6 @@ pub(in crate::patch::config_path) fn yaml_set_value_replacement_text(
     new_text: &str,
     raw_path: &str,
 ) -> Result<String, IdenteditError> {
-    reject_yaml_non_ascii_line_separators(new_text, raw_path)?;
-    if !new_text.contains('\n') && !new_text.contains('\r') {
-        reject_yaml_implicit_null_single_line_value(new_text, raw_path)?;
-        return Ok(new_text.to_string());
-    }
-    if let Some(single_line_value) = yaml_single_line_value_with_trailing_line_endings(new_text) {
-        reject_yaml_implicit_null_single_line_value(single_line_value, raw_path)?;
-        return Ok(single_line_value.to_string());
-    }
-
-    reject_yaml_block_scalar_before_trailing_line_content(source_text, replace_span, raw_path)?;
-
     let line_start = line_start_before_offset(source_text, replace_span.start);
     let line_prefix = &source_text[line_start..replace_span.start];
     let value_indent = line_prefix
@@ -435,8 +460,10 @@ pub(in crate::patch::config_path) fn yaml_set_value_replacement_text(
         .collect::<String>();
     let line_ending = line_ending_literal(source_text);
     let mut replacement =
-        yaml_multiline_value_text(new_text, &value_indent, raw_path, line_ending)?;
-    if yaml_existing_replacement_needs_block_scalar_terminator(new_text) {
+        YamlValue::Legacy(new_text).render(&value_indent, raw_path, line_ending, 0)?;
+    if new_text.ends_with(['\r', '\n'])
+        && matches!(replacement.split(['\r', '\n']).next(), Some("|" | ">"))
+    {
         replacement.push_str(line_ending);
     }
     Ok(replacement)
@@ -503,37 +530,9 @@ pub(in crate::patch::config_path) fn yaml_single_line_value_with_trailing_line_e
     Some(trimmed)
 }
 
-fn yaml_existing_replacement_needs_block_scalar_terminator(text: &str) -> bool {
-    let normalized = normalize_yaml_fragment_line_endings(text);
-    if !normalized.ends_with('\n') {
-        return false;
-    }
-    let Some((header_line, _)) = normalized.split_once('\n') else {
-        return false;
-    };
-    let header = header_line.trim_end_matches(' ');
-    matches!(header, "|" | ">")
-}
-
-fn reject_yaml_block_scalar_before_trailing_line_content(
-    source_text: &str,
-    replace_span: Span,
-    raw_path: &str,
-) -> Result<(), IdenteditError> {
-    let line_end = line_end_after_offset(source_text, replace_span.end);
-    let trailing = &source_text[replace_span.end..line_end];
-    if trailing.trim().is_empty() {
-        return Ok(());
-    }
-
-    Err(IdenteditError::InvalidRequest {
-        message: format!(
-            "Config path '{raw_path}' cannot replace a YAML value with a block scalar while trailing content remains on the same line; use line mode to rewrite the full line"
-        ),
-    })
-}
-
-fn parse_yaml_value_fragment(fragment: &str) -> Result<serde_yaml::Value, IdenteditError> {
+pub(crate) fn parse_yaml_value_fragment(
+    fragment: &str,
+) -> Result<serde_yaml::Value, IdenteditError> {
     serde_yaml::from_str(fragment).map_err(|error| IdenteditError::InvalidRequest {
         message: format!("Config path set value is not valid YAML value text: {error}"),
     })
@@ -627,35 +626,31 @@ fn find_yaml_create_missing_insertion_parent<'a>(
 fn yaml_create_missing_entry_text(
     create_tokens: &[PathToken],
     base_indent: &str,
-    new_text: &str,
+    value: YamlValue<'_>,
     raw_path: &str,
     line_ending: &str,
+    breaks: usize,
 ) -> Result<String, IdenteditError> {
-    if create_tokens.is_empty() {
-        return Err(IdenteditError::InvalidRequest {
-            message: format!("Config path '{raw_path}' was not found in YAML document"),
-        });
-    }
-
     let mut entry = String::new();
+    let mut indent = base_indent.to_owned();
     for (index, token) in create_tokens.iter().enumerate() {
         let PathToken::Key(key) = token else {
             unreachable!("index tokens were rejected before YAML entry rendering");
         };
-        let entry_indent = format!("{base_indent}{}", "  ".repeat(index));
-        entry.push_str(&entry_indent);
+        entry.push_str(&indent);
         entry.push_str(&yaml_render_key_segment(key));
         entry.push(':');
         if index + 1 == create_tokens.len() {
-            let value_text =
-                yaml_create_missing_value_text(new_text, &entry_indent, raw_path, line_ending)?;
-            entry.push_str(&value_text);
+            entry.push(' ');
+            entry.push_str(&value.render(&indent, raw_path, line_ending, breaks)?);
+            return Ok(entry);
         }
-        if index + 1 < create_tokens.len() {
-            entry.push_str(line_ending);
-        }
+        entry.push_str(line_ending);
+        indent.push_str("  ");
     }
-    Ok(entry)
+    Err(IdenteditError::InvalidRequest {
+        message: format!("Config path '{raw_path}' was not found in YAML document"),
+    })
 }
 
 fn yaml_create_missing_leaf_key<'a>(
@@ -670,7 +665,7 @@ fn yaml_create_missing_leaf_key<'a>(
     Ok(key)
 }
 
-fn yaml_render_key_segment(key: &str) -> String {
+pub(in crate::patch::config_path) fn yaml_render_key_segment(key: &str) -> String {
     if is_yaml_plain_key_safe(key) {
         key.to_string()
     } else {
@@ -729,58 +724,111 @@ fn plain_yaml_scalar_round_trips_as_string(key: &str) -> bool {
     )
 }
 
-fn yaml_create_missing_value_text(
-    new_text: &str,
-    leaf_indent: &str,
-    raw_path: &str,
-    line_ending: &str,
-) -> Result<String, IdenteditError> {
-    reject_yaml_non_ascii_line_separators(new_text, raw_path)?;
-    if !new_text.contains('\n') && !new_text.contains('\r') {
-        reject_yaml_implicit_null_single_line_value(new_text, raw_path)?;
-        return Ok(format!(" {new_text}"));
+pub(in crate::patch::config_path) fn following_breaks(mut tail: &str) -> usize {
+    let mut count = 0;
+    loop {
+        tail = tail.trim_start_matches([' ', '\t']);
+        let Some(rest) = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix(['\r', '\n']))
+        else {
+            return count;
+        };
+        count += 1;
+        tail = rest;
     }
-    if let Some(single_line_value) = yaml_single_line_value_with_trailing_line_endings(new_text) {
-        reject_yaml_implicit_null_single_line_value(single_line_value, raw_path)?;
-        return Ok(format!(" {single_line_value}"));
-    }
-
-    Ok(format!(
-        " {}",
-        yaml_multiline_value_text(new_text, leaf_indent, raw_path, line_ending)?
-    ))
 }
 
-fn yaml_multiline_value_text(
-    new_text: &str,
-    leaf_indent: &str,
-    raw_path: &str,
-    line_ending: &str,
-) -> Result<String, IdenteditError> {
-    let normalized = normalize_yaml_fragment_line_endings(new_text);
-    let Some((header_line, body_text)) = normalized.split_once('\n') else {
-        return Err(yaml_multiline_value_policy_error(raw_path));
-    };
-    let header = yaml_block_scalar_header(header_line, raw_path)?;
-    let body_lines = yaml_block_scalar_body_lines(body_text);
-    let strip_indent = yaml_block_scalar_body_indent(&body_lines, raw_path)?;
-    let body_indent = format!("{leaf_indent}  ");
+pub(in crate::patch::config_path) enum YamlValue<'a> {
+    Legacy(&'a str),
+    #[cfg(any(test, feature = "guarded"))]
+    Guarded(&'a str),
+}
 
-    let mut rendered = header.to_string();
-    for line in body_lines {
-        rendered.push_str(line_ending);
-        rendered.push_str(&body_indent);
-        if !line.is_empty() {
-            rendered.push_str(
-                line.get(strip_indent..)
-                    .ok_or_else(|| yaml_block_scalar_indent_error(raw_path))?,
-            );
+impl<'a> YamlValue<'a> {
+    fn text(&self) -> &'a str {
+        match self {
+            Self::Legacy(text) => text,
+            #[cfg(any(test, feature = "guarded"))]
+            Self::Guarded(text) => text,
         }
     }
-    Ok(rendered)
+
+    pub(in crate::patch::config_path) fn render(
+        self,
+        indent: &str,
+        raw_path: &str,
+        newline: &str,
+        breaks: usize,
+    ) -> Result<String, IdenteditError> {
+        let legacy = matches!(self, Self::Legacy(_));
+        let mut text = self.text();
+        if legacy {
+            reject_yaml_non_ascii_line_separators(text, raw_path)?;
+            text = yaml_single_line_value_with_trailing_line_endings(text).unwrap_or(text);
+        }
+        if !text.contains(['\n', '\r']) && (legacy || !text.starts_with(['|', '>'])) {
+            reject_yaml_implicit_null_single_line_value(text, raw_path)?;
+            return Ok(text.to_owned());
+        }
+        let normalized = normalize_yaml_fragment_line_endings(text);
+        let (header, body) = normalized.split_once('\n').unwrap_or((&normalized, ""));
+        let header = yaml_block_scalar_header(header, raw_path)?;
+        let mut lines = yaml_block_scalar_body_lines(body);
+        let mut rendered = header.to_owned();
+        let mut extra = 0;
+        if !legacy {
+            // The header line is not part of an empty scalar's value. Strip and clip
+            // can absorb spare breaks; keep must account for each one at the site.
+            let decoded = parse_yaml_value_fragment(text)?;
+            let Some(scalar) = decoded.as_str() else {
+                return Err(yaml_multiline_value_policy_error(raw_path));
+            };
+            let content = scalar.trim_end_matches('\n');
+            let wanted = scalar.len() - content.len();
+            rendered.truncate(1);
+            match wanted {
+                0 => rendered.push('-'),
+                1 if !content.is_empty() => (),
+                _ => rendered.push('+'),
+            }
+            // Spaces beyond the scalar's indentation are content even on an
+            // otherwise blank line.
+            let cut = lines
+                .iter()
+                .find(|line| !line.trim_matches(' ').is_empty())
+                .map_or(usize::MAX, |line| {
+                    line.len() - line.trim_start_matches(' ').len()
+                });
+            while lines
+                .last()
+                .is_some_and(|s| s.len() <= cut && s.trim_matches(' ').is_empty())
+            {
+                lines.pop();
+            }
+            extra = (wanted + usize::from(lines.is_empty())).saturating_sub(breaks);
+        }
+        let strip_indent = yaml_block_scalar_body_indent(&lines, raw_path)?;
+        for line in lines {
+            rendered.push_str(newline);
+            if !legacy && line.is_empty() {
+                continue;
+            }
+            rendered.push_str(indent);
+            rendered.push_str("  ");
+            if !line.is_empty() {
+                rendered.push_str(
+                    line.get(strip_indent..)
+                        .ok_or_else(|| yaml_block_scalar_indent_error(raw_path))?,
+                );
+            }
+        }
+        rendered.push_str(&newline.repeat(extra));
+        Ok(rendered)
+    }
 }
 
-fn normalize_yaml_fragment_line_endings(text: &str) -> String {
+pub(in crate::patch::config_path) fn normalize_yaml_fragment_line_endings(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -839,7 +887,10 @@ fn yaml_multiline_value_policy_error(raw_path: &str) -> IdenteditError {
     }
 }
 
-fn reject_yaml_non_ascii_line_separators(text: &str, raw_path: &str) -> Result<(), IdenteditError> {
+pub(in crate::patch::config_path) fn reject_yaml_non_ascii_line_separators(
+    text: &str,
+    raw_path: &str,
+) -> Result<(), IdenteditError> {
     if text.contains('\0') {
         return Err(IdenteditError::InvalidRequest {
             message: format!(
@@ -915,14 +966,10 @@ fn reject_yaml_create_missing_sequence_auto_create(
     Ok(())
 }
 
-fn yaml_child_indent(source_text: &str, mapping: Node<'_>) -> String {
-    let line_start = line_start_before_offset(source_text, mapping.start_byte());
-    let prefix = &source_text[line_start..mapping.start_byte()];
-    let trimmed = prefix.trim_start();
-    if trimmed.starts_with('-') && trimmed[1..].trim().is_empty() {
-        return prefix.replacen('-', " ", 1);
-    }
-    prefix.to_string()
+pub(in crate::patch::config_path) fn yaml_column(source: &str, node: Node<'_>) -> usize {
+    let start = node.start_byte();
+    let prefix = &source[line_start_before_offset(source, start)..start];
+    prefix.strip_prefix('\u{feff}').unwrap_or(prefix).len()
 }
 
 fn yaml_create_missing_insertion_offset(
@@ -985,50 +1032,11 @@ fn yaml_sibling_entries(
                 key_line_start,
                 child_indent_len,
             ),
-            end: line_end_with_ending_after_offset(source_text, pair.end_byte()),
+            end: line_end_with_ending_after_offset(source_text, pair.end_byte())
+                .min(mapping.end_byte()),
         });
     }
     Some(entries)
-}
-
-fn insert_yaml_entry_line(
-    root_text: &str,
-    offset: usize,
-    entry: &str,
-    line_ending: &str,
-    following_source_text: &str,
-) -> Result<String, IdenteditError> {
-    if offset > root_text.len() {
-        return Err(IdenteditError::InvalidRequest {
-            message: format!(
-                "Invalid YAML insertion offset {offset} for root length {}",
-                root_text.len()
-            ),
-        });
-    }
-
-    let before = &root_text[..offset];
-    let after = &root_text[offset..];
-    let needs_prefix = !before.is_empty() && !ends_with_line_ending(before);
-    let needs_suffix = if after.is_empty() {
-        !starts_with_line_ending(following_source_text)
-    } else if starts_with_line_ending(after) {
-        ends_with_line_ending(before)
-    } else {
-        true
-    };
-
-    let mut updated = root_text.to_string();
-    let mut text = String::new();
-    if needs_prefix {
-        text.push_str(line_ending);
-    }
-    text.push_str(entry);
-    if needs_suffix {
-        text.push_str(line_ending);
-    }
-    updated.insert_str(offset, &text);
-    Ok(updated)
 }
 
 fn yaml_unwrap_node(mut node: Node<'_>) -> Option<Node<'_>> {
