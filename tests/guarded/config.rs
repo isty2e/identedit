@@ -9,6 +9,37 @@ fn request(file: &str, base: &Value, edits: Value) -> Value {
 }
 
 #[test]
+fn equal_json_values_can_still_change_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cfg.json");
+    fs::write(&file, r#"{"n":1}"#).unwrap();
+    let plan = dir.path().join("change");
+    let name = plan.to_str().unwrap();
+    super::plan::receipt(run_identedit(&[
+        "guarded",
+        "plan",
+        file.to_str().unwrap(),
+        "--current",
+        "--config-path",
+        "n",
+        "--replace",
+        " 1 ",
+        "-o",
+        name,
+    ]));
+    for (command, flag) in [("preview", "would_change"), ("apply", "changed")] {
+        let result = super::plan::receipt(run_identedit(&["guarded", command, name]));
+        assert_eq!(
+            result["file_effects"],
+            json!([{"file":file,"effect":"different_bytes"}])
+        );
+        assert_eq!(result["change_count"], 1);
+        assert_eq!(result[flag], true);
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), r#"{"n": 1 }"#);
+}
+
+#[test]
 fn only_the_selected_entry_and_operation_determine_the_effect() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a.json");

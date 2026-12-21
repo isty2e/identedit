@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::compose::{BoundEdits, Fragments};
 use super::invalid;
 pub(crate) use super::request::Origin;
-use super::request::{Base, EditPosition, FilePosition, Input, InputSummary, TextEdit};
+use super::request::{Base, EditPosition, FilePosition, FileScope, Input, InputSummary, TextEdit};
 use super::source::{BaseToken, Binding, DuplicateKey, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
@@ -106,6 +106,25 @@ struct Operand {
     position: FilePosition,
 }
 
+impl Operand {
+    fn origin(&self, scope: FileScope) -> Origin {
+        self.position.origin(&self.binding.file, scope)
+    }
+
+    fn source_error(&self, cause: IdenteditError) -> IdenteditError {
+        match cause {
+            IdenteditError::GuardedInput { .. } => cause,
+            _ => cause.with_origins([self.origin(FileScope::Source)]),
+        }
+    }
+
+    fn recheck(&self) -> Result<(), IdenteditError> {
+        self.binding
+            .recheck()
+            .map_err(|e| e.with_origins([self.origin(FileScope::Entry)]))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlannedSource {
@@ -122,24 +141,21 @@ struct Group {
 }
 
 #[derive(Default)]
-pub(crate) struct SeenSources(HashMap<DuplicateKey, FilePosition>);
+pub(crate) struct SeenSources<'a>(HashMap<DuplicateKey, &'a Operand>);
 
-impl SeenSources {
+impl<'a> SeenSources<'a> {
     pub(crate) fn check(
         &mut self,
-        source: &PlannedSource,
+        source: &'a PlannedSource,
         opened: Option<&std::fs::File>,
     ) -> Result<(), IdenteditError> {
         let first = &source.first;
-        let key = first
-            .binding
-            .duplicate_key(opened)
-            .map_err(|e| e.with_origins([first.position.origin()]))?;
-        if let Some(other) = self.0.insert(key, first.position) {
-            let mut positions = [other, first.position];
-            positions.sort_unstable();
+        let key = source.with_source_origin(|| first.binding.duplicate_key(opened))?;
+        if let Some(other) = self.0.insert(key, first) {
+            let mut operands = [other, first];
+            operands.sort_unstable_by_key(|o| o.position);
             return Err(invalid("Distinct paths refer to the same file")
-                .with_origins(positions.map(FilePosition::origin)));
+                .with_origins(operands.map(|o| o.origin(FileScope::Source))));
         }
         Ok(())
     }
@@ -159,12 +175,17 @@ impl FixedPlan {
             summaries.push(input.summary);
             for (position, file) in input.files {
                 let binding = Binding::resolve(&file.file)
-                    .map_err(|e| e.with_origins([position.origin()]))?;
-                let group = match groups.entry(binding.resolved.clone()) {
+                    .map_err(|e| e.with_origins([position.origin(&file.file, FileScope::Entry)]))?;
+                let operand = Operand { binding, position };
+                let group = match groups.entry(operand.binding.resolved.clone()) {
                     Entry::Occupied(slot) => slot.into_mut(),
                     Entry::Vacant(slot) => {
-                        let original = SourceSnapshot::read_bound(binding.clone())
-                            .map_err(|e| e.with_origins([position.origin()]))?;
+                        let bytes = operand
+                            .binding
+                            .read_bytes()
+                            .map_err(|e| operand.source_error(e))?;
+                        operand.recheck()?;
+                        let original = SourceSnapshot::from_bytes(operand.binding.clone(), bytes);
                         slot.insert(Group {
                             original,
                             operands: Vec::new(),
@@ -175,11 +196,12 @@ impl FixedPlan {
                 if let Base::Observed(expected) = file.base
                     && group.original.base != expected
                 {
-                    return Err(binding
+                    return Err(operand
+                        .binding
                         .version_mismatch(expected, group.original.base)
-                        .with_origins([position.origin()]));
+                        .with_origins([operand.origin(FileScope::Entry)]));
                 }
-                group.operands.push(Operand { binding, position });
+                group.operands.push(operand);
                 group.edits.extend(file.edits);
             }
         }
@@ -189,13 +211,17 @@ impl FixedPlan {
         let mut fragments = Fragments::new();
         let mut bound = Vec::with_capacity(groups.len());
         for group in groups.values_mut() {
+            // The first edit can be an incoming move requested in a different file.
+            let first = group.operands.remove(0);
             let edits = BoundEdits::resolve(
                 &group.original,
                 std::mem::take(&mut group.edits),
                 &registry,
                 &mut fragments,
-            )?;
+            )
+            .map_err(|e| first.source_error(e))?;
             bound.push((
+                first,
                 std::mem::take(&mut group.operands),
                 group.original.base,
                 edits,
@@ -203,14 +229,13 @@ impl FixedPlan {
         }
 
         let mut sources = BTreeMap::new();
-        for (mut operands, base, edits) in bound {
-            let first = operands.remove(0);
-            let action = Action::compose(edits, &fragments)?;
+        for (first, aliases, base, edits) in bound {
+            let action = Action::compose(edits, &fragments).map_err(|e| first.source_error(e))?;
             sources.insert(
                 first.binding.resolved.clone(),
                 PlannedSource {
                     first,
-                    aliases: operands,
+                    aliases,
                     base,
                     action,
                 },
@@ -274,14 +299,15 @@ impl PlannedSource {
     }
 
     pub(crate) fn recheck(&self) -> Result<(), IdenteditError> {
-        self.binding().recheck()?;
-        for alias in &self.aliases {
-            alias
-                .binding
-                .recheck()
-                .map_err(|e| e.with_origins([alias.position.origin()]))?;
-        }
-        Ok(())
+        self.first.recheck()?;
+        self.aliases.iter().try_for_each(Operand::recheck)
+    }
+
+    pub(crate) fn with_source_origin<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, IdenteditError>,
+    ) -> Result<T, IdenteditError> {
+        operation().map_err(|e| self.first.source_error(e))
     }
 
     pub(crate) fn is_check_only(&self) -> bool {

@@ -26,15 +26,26 @@ Preview and check-only sources SHALL use shared locks without requiring write ac
 - **AND** a text commit reports contention until the reader releases its lock
 
 ### Requirement: Count net effects by input file
-The effect count SHALL include one per text file whose final bytes differ from its original. The phase's effect flag SHALL be true exactly when this count is positive. Each distinct checked source SHALL count once toward coverage even if it has no edits. Operation and location counts SHALL NOT determine the effect.
+JSON preview and commit SHALL list every distinct checked source once in `file_effects`. Each `{file, effect}` reports `check_only` for a check without text edits, `same_bytes` for edits that reproduce the input bytes, or `different_bytes` for edits that change them. `checked_files` SHALL count all rows, `change_count` only `different_bytes`. The phase's flag SHALL be true exactly when `change_count` is positive.
 
 #### Scenario: Edits cancel out
 - **WHEN** a caller replaces the first line of `a\nb\nc\n` with `a\nb` and deletes the original second line
-- **THEN** preview and commit both count zero changes, while replacing it with `a\nz` instead counts one
+- **THEN** preview and commit report `same_bytes`, two locations and zero changes
+- **AND** replacing it with `a\nz` instead yields `different_bytes` and one change
+
+#### Scenario: A location limit hides an entire file
+- **WHEN** A fills the location list, B replaces a line with identical bytes and C contributes only a check
+- **THEN** B reports `same_bytes` and C reports `check_only` even with `--no-diff`
+- **AND** exchanging the roles of B and C exchanges their effects without changing either count
+
+#### Scenario: The value stays the same but the bytes change
+- **WHEN** a JSON edit changes `{"n":1}` to `{"n": 1 }` without changing the numeric value
+- **THEN** preview and commit report `different_bytes` and count one change
 
 #### Scenario: A text move with a binary guard
 - **WHEN** a batch moves a function between two files and checks a third, binary file
 - **THEN** preview and commit count three checked sources and two changed files
+- **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Preserve reporting scope across execution paths
 JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request both reports even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request neither. Saved and inverse plans SHALL preserve this scope and policy.
@@ -70,31 +81,52 @@ Each report SHALL distinguish checked results (including no findings), unavailab
 - **THEN** the affected observations report unavailability without reselecting targets or blocking the write
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. Suppressing `diff` SHALL preserve all other fields, including any inverse receipt. Bounded summaries SHALL report totals and omissions. `diff.text` and text-only preview SHALL show the net changes from line and code moves.
+JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. `--no-diff` on `preview`, `patch` or `apply` SHALL omit `diff` and preserve every other field, including any inverse receipt. Only `preview --diff` selects text output on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
 
 #### Scenario: A cross-file move in both views
 - **WHEN** a batch moves a block of lines between files and checks a binary file
 - **THEN** `diff.text` and text-only preview show the removal and insertion
 - **AND** `--no-diff` omits `diff` but still reports three checked sources and two changes
 
+#### Scenario: A move reproduces the original file
+- **WHEN** the only edit moves the first line of `x\nx\nx\n` after the third
+- **THEN** the two contributions to that file yield `same_bytes` and `diff.text` is the empty string
+- **AND** text-only preview succeeds with empty stdout, while commit reports `committed` with `changed: false`
+
 #### Scenario: Observation unavailable
 - **WHEN** a checker finds an empty block but structure extraction fails
 - **THEN** the report retains that finding and marks the structure comparison unavailable rather than reporting zero changes
 
 ### Requirement: Distinguish displayed and bound paths
-Diff headers, locations and observations SHALL use the first supplied spelling of each bound path. Saving and reversing a plan SHALL preserve that choice at each path. An operand failure SHALL identify the offending spelling. Recovery SHALL identify restored and unresolved entries by bound path.
+`file_effects` SHALL use the first spelling supplied for each bound path, even if that entry only contributed a check. Diff headers, locations and per-file observations SHALL follow the same order and use those names for the files they include. Preview, immediate and saved commits and inverses SHALL agree on names and order for the same bindings. Recovery SHALL identify restored and unresolved entries by bound path.
 
 #### Scenario: Two spellings of one path
-- **WHEN** a batch addresses `src/a.py` and then `alias/a.py` through a link to the `src` directory
+- **WHEN** a batch checks `src/a.py` and then edits `alias/a.py` through a link to the `src` directory
 - **THEN** both preview and commit use `src/a.py` for the one file, including after loading a saved plan
-- **AND** if the link is redirected between preview and apply, the command rejects the plan and identifies `alias/a.py`
+- **AND** the edit location still points to the request that supplied the edit
+
+### Requirement: Identify the file entry behind a source error
+For target file errors, `error.origins` SHALL give `{input, pointer, file, scope}`: zero-based request ordinal, `/files/i`, supplied spelling and scope. Use `entry` for a failed spelling or its supplied base. Use `source` with the first entry for a source-wide failure. A duplicate-file conflict SHALL report both representatives in input order. Request shape and edit errors SHALL retain their own positions. Errors without a known target SHALL NOT invent one.
+
+#### Scenario: The redirected spelling comes first or last
+- **WHEN** two requests name `src/a.py` and `alias/a.py` at `/files/0` and the alias points elsewhere after preview
+- **THEN** apply rejects the plan and identifies `alias/a.py` with `scope: "entry"` and its own input and pointer in either order, even without the requests
+
+#### Scenario: The first spelling also represents the source
+- **WHEN** rechecking the first spelling finds a different resolved path, or verifying the locked file at the unchanged path finds a different identity
+- **THEN** both failures report `path_changed` at the same position, with `entry` for the failed spelling and `source` for the failed identity check
+
+#### Scenario: A check and an edit share a file
+- **WHEN** request 0 checks `src/a.py` with `current` and request 1 appends `!` through an alias with an explicit base
+- **THEN** a stale base during binding identifies request 1 with `entry`
+- **AND** if the plan was saved while the base matched and another writer installs the proposed bytes at that path, apply reports `source` at request 0 with `matches_proposed: true`
 
 #### Scenario: A guarded source fails a late check
-- **WHEN** a caller supplies `alias/a.py` and the resolved source is busy or has changed during execution
-- **THEN** the error identifies `alias/a.py` and any reported source versions use the same token format as the read
+- **WHEN** `alias/a.py` is the only spelling and the source lock is busy or its verified bytes no longer match the plan
+- **THEN** the error identifies `alias/a.py` with `source` and any reported source versions use the same token format as the read
 
 ### Requirement: Report physical contributions in plan order
-For each text file, preview and commit reports with locations SHALL project one input span, origin and role per splice in the current plan's order before bounding the list. Repeated origins and equal spans SHALL remain distinct. Location bounds SHALL NOT limit execution or inversion.
+JSON preview and commit SHALL list splice locations in `file_effects` order and each file's stored splice order. Each splice contributes its file, half-open input byte span, origin and role, preserving repeats and ties. `locations.entries` SHALL contain the first 16 contributions across the batch or all if fewer. `total` SHALL count all contributions and `omitted` the remainder. This bound SHALL NOT limit execution or inversion.
 
 #### Scenario: Repeated inverse locations
 - **WHEN** a saved inverse inserts three contributions from X, Y and X at the same offset and all three fit in the report
@@ -149,6 +181,19 @@ On transaction failure the executor SHALL stop forward writes and report the cau
 - **WHEN** A and then B have been replaced and syncing B’s directory fails
 - **THEN** recovery covers B and then A
 - **AND** if both restorations succeed and verify, the executor reports `rolled_back` with the sync error
+
+### Requirement: Keep the cause separate from recovery
+Edit failures SHALL preserve the cause, including its type and attribution, through publication and recovery. A failure SHALL include `error.publication: {output, published}` if and only if this invocation started saving a plan. Failures SHALL NOT include a successful effect report or advise retrying on the strength of the cause alone. A missing receipt does not establish rejection.
+
+#### Scenario: A spelling changes while saving a plan
+- **WHEN** the publisher rechecks a target spelling before saving `change.plan` and it resolves to a different path
+- **THEN** `plan` reports `rejected` with `path_changed` at that entry, not an output I/O error
+- **AND** `error.publication` identifies `change.plan` with `published: false`
+
+#### Scenario: The same cause after a visible write
+- **WHEN** a path check fails on B after replacing A and A cannot be safely restored
+- **THEN** the failure identifies B as the cause and reports `rollback_failed` with A's bound path in `unresolved`
+- **AND** the caller receives no instruction to repeat the edit
 
 ### Requirement: Preserve intervening changes during recovery
 Immediately before restoring a bound path the executor SHALL verify both the identity of the file it installed there and the exact proposed bytes. A mismatch or missing proof SHALL leave that path untouched and unresolved. A failed restoration or inability to verify the original bytes afterward SHALL also leave the path unresolved. Recovery SHALL continue for other paths where safe.

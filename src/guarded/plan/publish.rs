@@ -37,11 +37,21 @@ impl FixedPlan {
         let failure = |published, source| IdenteditError::PlanPublication {
             output: output.to_owned(),
             published,
-            source,
+            source: Box::new(source),
         };
-        let before = |e| failure(false, e);
+        let output_error = |e: io::Error| match e.kind() {
+            io::ErrorKind::InvalidInput => {
+                crate::guarded::invalid(format!("Plan output '{}': {e}", output.display()))
+            }
+            _ => IdenteditError::io(output, e),
+        };
+        let before = |e| failure(false, output_error(e));
         let resolved = self.publication_path(output).map_err(before)?;
-        let bytes = self.encode()?;
+        // Recheck targets after checking absence: a different spelling may name a vanished target.
+        for source in self.sources() {
+            source.recheck().map_err(|e| failure(false, e))?;
+        }
+        let bytes = self.encode().map_err(|e| failure(false, e))?;
         let parent = resolved.parent().expect("resolved entry has a parent");
         let mut staged = private_file(parent, &resolved).map_err(before)?;
         staged.write_all(&bytes).map_err(before)?;
@@ -56,7 +66,7 @@ impl FixedPlan {
         #[cfg(unix)]
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
-            .map_err(|e| failure(true, e))?;
+            .map_err(|e| failure(true, output_error(e)))?;
 
         Ok(PublishedPlan {
             output,
@@ -75,16 +85,12 @@ impl FixedPlan {
             ));
         }
 
-        // A different spelling can name the same entry. Check absence first:
-        // if a target disappeared before this lookup, its recheck must fail.
         match fs::symlink_metadata(&resolved) {
             Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        for source in self.sources() {
-            source.recheck().map_err(io::Error::other)?;
-        }
+
         Ok(resolved)
     }
 }

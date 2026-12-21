@@ -32,6 +32,20 @@ enum Outcome {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Effect {
+    CheckOnly,
+    SameBytes,
+    DifferentBytes,
+}
+
+#[derive(Debug, Serialize)]
+struct FileEffect<'a> {
+    file: &'a Path,
+    effect: Effect,
+}
+
+#[derive(Debug, Serialize)]
 struct Location<'a> {
     file: &'a Path,
     origin: Origin,
@@ -51,6 +65,7 @@ pub(crate) struct Receipt<'a> {
     #[serde(flatten)]
     outcome: Outcome,
     checked_files: usize,
+    file_effects: Vec<FileEffect<'a>>,
     change_count: usize,
     locations: Locations<'a>,
     #[serde(skip)]
@@ -74,6 +89,7 @@ struct CheckedSource<'a> {
 
 struct CheckedText {
     preview: TextPreview,
+    changed: bool,
     permissions: fs::Permissions,
 }
 
@@ -83,6 +99,7 @@ impl<'a> CheckedSource<'a> {
         plan.recheck()?;
         let snapshot = SourceSnapshot::from_bytes(plan.binding().clone(), original.bytes);
         let text = plan.materialize(&snapshot)?.map(|after| CheckedText {
+            changed: snapshot.bytes != after.as_bytes(),
             preview: TextPreview {
                 file: snapshot.binding.file,
                 before: String::from_utf8(snapshot.bytes).expect("Materialization checked UTF-8"),
@@ -98,10 +115,20 @@ impl<'a> CheckedSource<'a> {
         })
     }
 
+    fn file_effect(&self) -> FileEffect<'a> {
+        let effect = match &self.text {
+            None => Effect::CheckOnly,
+            Some(text) if text.changed => Effect::DifferentBytes,
+            Some(_) => Effect::SameBytes,
+        };
+        FileEffect {
+            file: &self.plan.binding().file,
+            effect,
+        }
+    }
+
     fn replacement(&self) -> Option<&CheckedText> {
-        self.text
-            .as_ref()
-            .filter(|t| t.preview.before != t.preview.after)
+        self.text.as_ref().filter(|text| text.changed)
     }
 
     fn identity(&self) -> Result<LiveIdentity, IdenteditError> {
@@ -138,13 +165,15 @@ fn preflight(plan: &FixedPlan, mode: Mode) -> Result<Vec<CheckedSource<'_>>, Ide
                 LockMode::Exclusive
             };
             // A second lock on a hard link can contend with the batch's own first lock.
-            let lock = target(source).lock_checked(mode, |file| seen.check(source, Some(file)))?;
+            let lock = source.with_source_origin(|| {
+                target(source).lock_checked(mode, |file| seen.check(source, Some(file)))
+            })?;
             Ok((source, lock))
         })
         .collect::<Result<Vec<_>, IdenteditError>>()?;
     locks
         .into_iter()
-        .map(|(source, lock)| CheckedSource::read(source, lock))
+        .map(|(source, lock)| source.with_source_origin(|| CheckedSource::read(source, lock)))
         .collect()
 }
 
@@ -167,10 +196,14 @@ fn execute_with_hook(
     let checked = preflight(plan, mode)?;
     let change_count = apply_checked(&checked, mode, &mut hook)?;
     let changed = change_count != 0;
-    let text = checked
-        .into_iter()
-        .filter_map(|source| source.text.map(|t| t.preview))
-        .collect();
+    let mut file_effects = Vec::with_capacity(checked.len());
+    let mut text = Vec::new();
+    for source in checked {
+        file_effects.push(source.file_effect());
+        if let Some(edit) = source.text {
+            text.push(edit.preview);
+        }
+    }
     let total = plan.sources().map(|s| s.splices().len()).sum::<usize>();
     let entries = plan
         .sources()
@@ -191,7 +224,8 @@ fn execute_with_hook(
             },
             Mode::Commit => Outcome::Committed { changed },
         },
-        checked_files: plan.sources().len(),
+        checked_files: file_effects.len(),
+        file_effects,
         change_count,
         locations: Locations {
             total,
@@ -224,18 +258,20 @@ fn apply_checked(
         return Ok(0);
     };
     for source in checked {
-        source.identity()?;
+        source.plan.with_source_origin(|| source.identity())?;
     }
 
     let mut prepared = Vec::new();
     for (source, text) in writes {
-        let target = target(source.plan);
-        source.plan.recheck()?;
-        target
-            .fingerprint()?
-            .verify_identity(target.operand, source.identity()?)?;
-        let staged = StagedText::prepare(target, &text.preview.after, &text.permissions, || {
-            hook(Step::SyncTemp, target.path)
+        let staged = source.plan.with_source_origin(|| {
+            let target = target(source.plan);
+            source.plan.recheck()?;
+            target
+                .fingerprint()?
+                .verify_identity(target.operand, source.identity()?)?;
+            StagedText::prepare(target, &text.preview.after, &text.permissions, || {
+                hook(Step::SyncTemp, target.path)
+            })
         })?;
         prepared.push((source, text, staged));
     }
@@ -243,31 +279,35 @@ fn apply_checked(
     // Probe with every lock and staged file open. Sync still follows each rename.
     #[cfg(unix)]
     for (source, _, _) in &prepared {
-        crate::apply::io::open_parent_directory(&source.plan.binding().resolved)?;
+        source.plan.with_source_origin(|| {
+            crate::apply::io::open_parent_directory(&source.plan.binding().resolved)
+        })?;
     }
 
     // The first install finishes the batch recheck. Later installs recheck only their target.
     for source in checked {
         if source.plan.binding().resolved != first.plan.binding().resolved {
-            source.verify()?;
+            source.plan.with_source_origin(|| source.verify())?;
         }
     }
 
     let mut installed = Vec::with_capacity(prepared.len());
     let result = prepared.into_iter().try_for_each(|(source, text, staged)| {
-        let target = target(source.plan);
-        let error = |e| IdenteditError::io(target.operand, e);
-        source.verify()?;
-        hook(Step::Install, target.path).map_err(error)?;
-        let visible = staged.install(target, || hook(Step::ConfirmInstall, target.path))?;
-        installed.push(Installed {
-            binding: source.plan.binding(),
-            text,
-            held: visible.held,
-        });
-        visible.rename?;
-        hook(Step::SyncInstall, target.path).map_err(error)?;
-        sync_parent_directory(target.path)
+        source.plan.with_source_origin(|| {
+            let target = target(source.plan);
+            let error = |e| IdenteditError::io(target.operand, e);
+            source.verify()?;
+            hook(Step::Install, target.path).map_err(error)?;
+            let visible = staged.install(target, || hook(Step::ConfirmInstall, target.path))?;
+            installed.push(Installed {
+                binding: source.plan.binding(),
+                text,
+                held: visible.held,
+            });
+            visible.rename?;
+            hook(Step::SyncInstall, target.path).map_err(error)?;
+            sync_parent_directory(target.path)
+        })
     });
     result.map_err(|e| recover(e, &installed, hook))?;
     Ok(installed.len())

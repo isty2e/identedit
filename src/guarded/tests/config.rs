@@ -40,7 +40,7 @@ fn saved_inverse_restores_only_the_selected_identical_member() {
         .unwrap();
     let edit = json!({"target":{"reference":second.reference},"op":{"type":"replace","text":"20"}});
     let plan = plan_requests(&input, &[edit]).unwrap();
-    preview_reversed_edits(&plan, &input, r#"{"a":1,"a":20}"#, &[(11..13, "1", 0)]);
+    check_reversed_edits(&plan, &input, r#"{"a":1,"a":20}"#, &[(11..13, "1", 0)]);
 }
 
 #[test]
@@ -151,7 +151,17 @@ fn a_second_edit_cannot_mask_a_yaml_reference_change() {
     let dir = tempfile::tempdir().unwrap();
     let input = original(&dir, "a.yml", "source: &x 1\nold: *x\nnew: 2\n");
     let edits = [remove(json!(["old"])), set(json!(["new"]), "*x")];
-    assert!(plan_requests(&input, &edits).is_err());
+    let error = error_body(plan_requests(&input, &edits).unwrap_err());
+    assert_eq!(error["type"], "invalid_request");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":input.binding.file,"scope":"source"}])
+    );
+    let single = error_body(plan_requests(&input, &edits[1..]).unwrap_err());
+    assert_eq!(
+        single["origins"],
+        json!([{"input":0,"pointer":"/files/0/edits/0"}])
+    );
     check(
         &input,
         &[set(json!(["new"]), "3")],

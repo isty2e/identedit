@@ -1,5 +1,5 @@
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -15,6 +15,21 @@ use crate::patch::compile_scoped_regex;
 pub(crate) struct Origin {
     pub input: usize,
     pub pointer: String,
+    #[serde(flatten)]
+    target: Option<FileOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct FileOrigin {
+    file: PathBuf,
+    scope: FileScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FileScope {
+    Entry,
+    Source,
 }
 
 impl Origin {
@@ -22,6 +37,7 @@ impl Origin {
         Self {
             input,
             pointer: pointer.into(),
+            target: None,
         }
     }
 }
@@ -34,8 +50,15 @@ pub(super) struct FilePosition {
 }
 
 impl FilePosition {
-    pub(super) fn origin(self) -> Origin {
-        Origin::new(self.input, format!("/files/{}", self.index))
+    pub(super) fn origin(self, file: &Path, scope: FileScope) -> Origin {
+        Origin {
+            input: self.input,
+            pointer: format!("/files/{}", self.index),
+            target: Some(FileOrigin {
+                file: file.to_owned(),
+                scope,
+            }),
+        }
     }
 
     pub(super) fn edit(self, index: usize) -> EditPosition {

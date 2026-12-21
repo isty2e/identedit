@@ -80,6 +80,17 @@ fn base_only_does_not_decode_binary_input() {
     let receipt = patch_json(&request);
     assert_eq!(receipt["changed"], false);
     assert_eq!(receipt["locations"]["total"], 0);
+
+    let error = rejected(
+        json!({"version":1,"files":[{"file":name,"base":"current","edits":[
+            {"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}
+        ]}]}),
+    );
+    assert_eq!(error["type"], "invalid_request");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":name,"scope":"source"}])
+    );
     assert_eq!(fs::read(&file).unwrap(), [0xff, 0]);
     assert!(
         !run_identedit(&["guarded", "read", "--mode", "line", name])
@@ -167,6 +178,14 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         let receipt = run("patch", &[]);
         assert_eq!(receipt["status"], "committed");
         assert_eq!(receipt["checked_files"], 3);
+        assert_eq!(
+            receipt["file_effects"],
+            json!([
+                {"file":a,"effect":"different_bytes"},
+                {"file":b,"effect":"different_bytes"},
+                {"file":check,"effect":"check_only"}
+            ])
+        );
         assert_eq!(receipt["change_count"], 2);
         let locations = &receipt["locations"]["entries"];
         let first = usize::from(swapped);
@@ -205,6 +224,66 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
 }
 
 #[test]
+fn the_location_limit_does_not_hide_file_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = (0..17)
+        .map(|i| dir.path().join(format!("{i:02}")))
+        .collect();
+    let original = "x\n".repeat(16);
+    for file in &files {
+        fs::write(file, &original).unwrap();
+    }
+    let mut args = vec!["--mode", "base"];
+    args.extend(files.iter().map(|p| p.to_str().unwrap()));
+    let page = read(&args);
+    let replace = |n: usize| json!({"target":{"lines":[n,n]},"op":{"type":"replace","text":"x"}});
+    for edited in [1, 2] {
+        let mut requests = Vec::new();
+        let mut effects = Vec::new();
+        for (i, file) in files.iter().enumerate() {
+            let edits: Vec<_> = if i == 0 {
+                (1..=16).rev().map(replace).collect()
+            } else if i == edited {
+                vec![replace(1)]
+            } else {
+                vec![]
+            };
+            let effect = if edits.is_empty() {
+                "check_only"
+            } else {
+                "same_bytes"
+            };
+            effects.push(json!({"file":file,"effect":effect}));
+            requests.push(json!({"file":file,"base":page["files"][i]["base"],"edits":edits}));
+        }
+        let receipt = plan::receipt(run_identedit_with_stdin(
+            &["guarded", "patch", "--request", "-", "--no-diff"],
+            &json!({"version":1,"files":requests}).to_string(),
+        ));
+        assert_eq!(receipt["file_effects"], json!(effects));
+        assert_eq!(receipt["checked_files"], 17);
+        assert_eq!(receipt["change_count"], 0);
+        assert_eq!(receipt["changed"], false);
+        let locations = &receipt["locations"];
+        assert_eq!(locations["total"], 17);
+        assert_eq!(locations["omitted"], 1);
+        let entries = locations["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 16);
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(entry["file"], json!(files[0]));
+            assert_eq!(
+                entry["origin"]["pointer"],
+                format!("/files/0/edits/{}", 15 - i)
+            );
+            assert_eq!(entry["span"]["start"], 2 * i);
+        }
+        for file in &files {
+            assert_eq!(fs::read(file).unwrap(), original.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, request] = ["a", "b", "request"].map(|name| dir.path().join(name));
@@ -235,11 +314,11 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
         ),
         (
             json!([{"file":a,"base":files[1]["base"],"edits":[]}]),
-            json!([{"input":1,"pointer":"/files/0"}]),
+            json!([{"input":1,"pointer":"/files/0","file":a,"scope":"entry"}]),
         ),
         (
             json!([{"file":b,"base":files[1]["base"],"edits":[]}]),
-            json!([{"input":1,"pointer":"/files/0"}]),
+            json!([{"input":1,"pointer":"/files/0","file":b,"scope":"entry"}]),
         ),
         (
             json!([original]),

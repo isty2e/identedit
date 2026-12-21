@@ -55,22 +55,53 @@ Use `--current` with `--anchors` or `--boundary`. In JSON, `"base":"current"` al
 Matching anchors allow changes between the endpoints before binding.
 Use the token from `guarded read` to reject a different resolved path or any change to the file’s bytes, even outside the displayed lines.
 Missing bases, duplicate or unknown fields, nulls and conflicting inputs are errors.
+
 Conflicts between edits list both positions in `error.origins`, in input order. Each position has a zero-based `input` number and a JSON `pointer` within that request.
-The diff and locations use the first spelling of a file. Lock and version errors identify the failing operand.
+For a target file error, the position also includes `file` and `scope`. For example, `{"input":1,"pointer":"/files/0","file":"alias/a.py","scope":"entry"}` identifies the first file of the second request.
+An `entry` error concerns that spelling or its supplied base. A `source` error concerns the file as a whole, such as a busy lock or a stale saved plan. It names the first entry even if that entry only requested a check.
+
+If a move fails because the destination cannot be parsed, `source` identifies that file. If the file parses but the requested symbol is missing, the error points to the move.
+
+Several spellings can resolve to one path. If two *distinct* resolved paths identify the same file, as with hard links, the error lists the first entry for each path in input order.
 
 For [insertions](line-editing.md#guarded-insertions), choose a single original line or a file boundary:
 
 - `{"target":{"lines":[2,2]},"op":{"type":"insert_after","text":"last"}}` adds a line. Use `insert_before` for the gap before the line.
 - `{"target":{"boundary":"end"},"op":{"type":"insert","text":"-last"}}` appends the literal text. Use `"start"` to prepend it.
 
-Each `locations.entries` item identifies the file, original request position, role and half-open byte span in the input.
+### Reading a guarded receipt
+
+For `guarded patch` and `guarded apply`, test `.status == "committed"` instead of using the 0.9.0 `transaction.status` field or testing `changed`. A commit can succeed without changing a file.
+
+This example changes `{"n":1}` to `{"n": 1 }`. The value stays the same, but the file has `different_bytes`.
+
+```bash
+work=$(mktemp -d) &&
+printf '%s\n' '{"n":1}' > "$work/cfg.json" &&
+cargo run --quiet --features guarded -- guarded patch "$work/cfg.json" \
+  --current --config-path n --replace ' 1 ' --no-diff > "$work/result.json" &&
+jq -e '.status == "committed"' "$work/result.json" &&
+jq .file_effects "$work/result.json"
+```
+
+To see a committed no-op, run the `cargo` and `jq` commands again with `--replace 1` instead of `--replace ' 1 '`. The target is the number itself. Repeating the original command would add another space on each side.
+
+JSON preview and commit list every checked file once in `file_effects`, in lock order by resolved path. Each row uses the first spelling supplied for that path. Its `effect` is one of:
+
+- `check_only`: no edit or incoming move. The file can be binary.
+- `same_bytes`: the edits produced the original bytes.
+- `different_bytes`: the proposed bytes differ from the original bytes.
+
+`checked_files` counts all rows. `change_count` counts `different_bytes` rows. A positive `change_count` means `would_change: true` on preview or `changed: true` on commit.
+On `preview`, `patch` and `apply`, `--no-diff` omits only `diff`. Otherwise, `diff.text` contains the plain unified diff. Guarded output has no `diff.file_moves`.
+
+`locations.entries` shows the first 16 spans across the batch in file order, then in plan order within each file. Each entry gives the file, request position, role and half-open byte span in the input. A single edit can contribute several spans. `locations.total` counts all contributions and `locations.omitted` counts those left out.
 Insertions and replacements of a single empty line both have equal start and end offsets. Use the request position to tell them apart.
-`locations.total` includes any entries omitted from the bounded list.
 
 Check `status` before interpreting the result:
 
-- `committed`: `checked_files` counts distinct sources; `change_count` counts files whose bytes changed. A successful no-op has `changed: false`.
-- `rejected`: no target was written.
+- `committed`: the batch succeeded. A no-op has `changed: false`.
+- `rejected`: the command detected no target replacements. See the [rename error caveat](transactions.md#apply-a-saved-plan-development-builds-only).
 - `rolled_back`: a write failed and the executor verified restoration of every file it changed.
 - `rollback_failed`: inspect `unresolved` before retrying. The executor skips a file if it can no longer verify its installed result and continues restoring independent files.
 

@@ -89,16 +89,14 @@ impl<'a> BoundEdits<'a> {
         registry: &OnceCell<ProviderRegistry>,
         fragments: &mut Fragments<'a>,
     ) -> Result<Option<Self>, IdenteditError> {
-        let Some((first, _)) = edits.first() else {
+        if edits.is_empty() {
             return Ok(None);
-        };
-        let text = source
-            .text()
-            .map_err(|e| e.with_origins([first.origin()]))?;
+        }
+        let text = source.text()?;
         let mut lines = None;
         let mut nodes = Vec::new();
         let mut literal = Vec::new();
-        let mut structural = None;
+        let mut structural = false;
         for (position, edit) in edits {
             let locate = |e: IdenteditError| e.with_origins([position.origin()]);
             match edit {
@@ -109,13 +107,11 @@ impl<'a> BoundEdits<'a> {
                         .map_err(locate)?;
                 }
                 TextEdit::Node(address, op) => {
-                    structural.get_or_insert(position);
+                    structural = true;
                     nodes.push((position, address, op));
                 }
                 TextEdit::Literal(gap, content) => {
-                    if matches!(content, Content::Paste { .. }) {
-                        structural.get_or_insert(position);
-                    }
+                    structural |= matches!(content, Content::Paste { .. });
                     let offset = match gap {
                         LineGap::Boundary(edge) => edge.offset(0, text.len()),
                         LineGap::At(..) => lines
@@ -128,30 +124,17 @@ impl<'a> BoundEdits<'a> {
             }
         }
 
-        let reporting = if let Some(first) = structural {
-            let locate = |e: IdenteditError| e.with_origins([first.origin()]);
+        let reporting = if structural {
             let provider = registry
                 .get_or_init(ProviderRegistry::default)
-                .occurrence_provider(&source.binding.resolved)
-                .map_err(locate)?;
+                .occurrence_provider(&source.binding.resolved)?;
             let grammar = provider.grammar_policy();
-            grammar.validate(provider.name()).map_err(locate)?;
-            if let Some((first_node, ..)) = nodes.first() {
-                let locate = |e: IdenteditError| e.with_origins([first_node.origin()]);
-                let parsed = provider
-                    .parse_source(&source.binding.resolved, &source.bytes)
-                    .map_err(locate)?;
-                let catalog = Catalog::new(source, provider.name(), &parsed).map_err(locate)?;
+            grammar.validate(provider.name())?;
+            if !nodes.is_empty() {
+                let parsed = provider.parse_source(&source.binding.resolved, &source.bytes)?;
+                let catalog = Catalog::new(source, provider.name(), &parsed)?;
                 if let Some((format, tree)) = catalog.occurrences.config {
-                    let writes = super::config::resolve(text, &catalog, format, tree, nodes)
-                        .map_err(|e| match e {
-                            IdenteditError::GuardedInput { .. } => e,
-                            _ => invalid(format!(
-                                "Cannot combine settings in '{}': {e}",
-                                source.binding.file.display()
-                            )),
-                        })?;
-                    literal.extend(writes);
+                    literal.extend(super::config::resolve(text, &catalog, format, tree, nodes)?);
                 } else {
                     let resolver = catalog.resolver();
                     for (position, address, op) in nodes {

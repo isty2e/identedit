@@ -68,7 +68,7 @@ Use [edit composition](specs/edit-composition/spec.md). Combine inputs by concat
 
 Group by resolved path, conjoin all conditions and bind one snapshot per file. Expand both ends of each text move on those originals. An empty edits list contributes a check. Only after expansion can a file with no edits be classified as check-only and skip decoding. A text operation with no net change still has claims, locations and reporting scope. Reject an empty batch. Regrouping inputs cannot change acceptance; permuting independent edits can change provenance but not effect. Do not deduplicate repeated writes.
 
-Separate **what was read** from **what is claimed** and **what changed**. For example, the class name helps locate `A.f`, but changing just that name does not write the method. Conversely an assignment of the existing value has a write claim but no net effect. Preserve the claim until all conflicts have been decided. Report a real witness, or the file for a combined failure with no attributable pair.
+Separate **what was read** from **what is claimed** and **what changed**. For example, the class name helps locate `A.f`, but changing just that name does not write the method. Conversely, replacing a line with identical bytes claims the line without changing it. Preserve the claim until all conflicts have been decided. Report a real witness, or the file for a combined failure with no attributable pair.
 
 #### Select once, then interpret the operation
 
@@ -276,7 +276,7 @@ Before lowering, mark each file touched by a structural operation, including bot
 
 Resolve existing parents through the filesystem before joining the final component. Reject final links and unresolvable parents. Bind relative operands to the physical invocation directory, not the plan directory. Recheck every spelling, including aliases grouped together, and compare resolved paths without lossy display conversion. Distinct paths identified as the same underlying file by the platform's duplicate check conflict within a batch. Between commands an inode change alone is harmless. A missing source fails the check even if the original was empty.
 
-Keep spellings in request order for each resolved path, including both ends of a text move. Use the first spelling as the display name for diff headers, locations and observations. Save that order so loading and inversion preserve the name at each path. Report a failing operand as supplied. Identify restored and unresolved paths by their bound locations: a redirected spelling may no longer lead there. Never use a display name for a guard.
+Keep each supplied spelling with its input ordinal and file index, in request order at each resolved path. Preserve these pairs on save and inversion for [display](#account-for-every-checked-file) and [error attribution](#attribute-the-cause-before-reporting-recovery). Check every binding. Never use a display name for a guard.
 
 Use one publisher for forward and inverse plans. Reject target paths even when the filesystem treats different spellings as the same name. Before staging the plan, check that the output entry is absent, then recheck every target binding. In the opposite order, a target removed between checks could leave its name free for the plan.
 
@@ -368,9 +368,25 @@ Skip a contested or unverifiable path. Restore the original bytes with the saved
 
 ### 7. Derive the answer before discarding the buffers
 
-Use [edit execution](specs/edit-execution/spec.md). Return JSON on stdout by default for edit commands. Top-level `status` distinguishes `planned` (an artifact), `preview` (with `would_change`) and `committed` (with `changed`). Preview and commit include `checked_files` and `change_count`. Count each distinct source once in `checked_files`, including checks. For `change_count`, count each file once if its final bytes differ from the original. Moving code within a file can change one file; moving it across files can change two.
+Return JSON on stdout by default for edit commands. On a JSON receipt, use `jq -e '.status == "committed"'` to check completion. Read `.changed` only in that branch: false means a successful no-op. `planned` confirms plan publication. `preview` reports a checked proposal with `would_change`. Neither commits the edit.
 
-Callers can test `jq -e '.status == "committed"'` for completion. Read `.changed` only within that branch. A false value means success without a net edit, not a reason to retry. The same two operations can restore the input or change it depending on the replacement text; calculate the effect before projecting optional detail.
+#### Account for every checked file
+
+In `apply/preflight/guarded`, classify each source after routing moves and assembling the proposed bytes. Use the same classification to select replacements and [report effects](specs/edit-execution/spec.md#requirement-count-net-effects-by-input-file). Preview reports the comparison after the whole batch passes. Only the transaction can confirm a commit, including any requested inverse publication even on a no-op. On failure return the cause and recovery outcome instead.
+
+| Checked action | `file_effects[].effect` | Needs replacement on commit |
+| --- | --- | --- |
+| Check only, possibly binary | `check_only` | No |
+| Text, original and proposed bytes equal | `same_bytes` | No |
+| Text, original and proposed bytes differ | `different_bytes` | Yes |
+
+List `{file, effect}` once per resolved path in the [lock order](#what-survives-review), using the first spelling in request order. `checked_files` is the list length. Count `different_bytes` rows for `change_count` and use `change_count > 0` for the phase's flag. Inversion swaps the buffers, preserving their equality. A file with no local edits can receive a move. A JSON replacement can preserve the numeric value but change the whitespace. Compare bytes, not edit counts or parsed values.
+
+Even with `--no-diff`, a caller can list the files a commit changed. A changed-files list alone cannot tell whether B received an edit with identical output or only a check once A fills the location list. Keep one row per file. Output grows with the number of files and the lengths of their first spellings. Listing all aliases would also let callers look up a later spelling, but would make the report grow with the number of aliases. Keep that mapping in the plan.
+
+Keep the [existing 16-entry limit](../../../skills/identedit/references/protocol.md#resolved-edit-locations) across the batch for `locations`. Sum the splice counts without materializing every location. Take the prefix in file order, then stored splice order within each file. Report each included splice's half-open input byte span, origin and role, even for ties. The span describes the write, not the selected subject or a diagnostic on the proposed text. Inverses use their own input spans and roles but retain the original edit positions. Neither inversion nor reporting scope depends on which locations fit.
+
+#### Keep observations independent
 
 Keep three decisions separate:
 
@@ -380,15 +396,36 @@ Keep three decisions separate:
 | What did the checker find? | The complete proposed buffer and the applicable grammar or rule | Report findings, no findings, or why the check was unavailable. |
 | What structure changed? | Comparable observations of both original and proposed buffers | Report the delta or why it could not be measured. |
 
-For each structural file, JSON preview and commit request both observations from the recorded provider. Use its syntax rules on the complete proposed buffer and its named-node projection on both buffers. This applies to configuration files too. A format check on the provider's own edits in §3 cannot substitute for the final syntax check, and the final check does not repeat the format constraints on raw input.
+For JSON preview and commit, run the recorded checks on the admitted buffers during preflight, before preparing replacements or publishing an inverse. Keep findings with their source and release them to the caller only on success. Use the `file_effects` names and relative order for both reports. Associate observations by bound source, never by matching display strings.
+
+For each structural file, apply the recorded provider's syntax rules to the complete proposed buffer and its named-node projection to both buffers. This applies to configuration files too. A format check on the provider's own edits in §3 cannot substitute for the final syntax check, and the final check does not repeat the format constraints on raw input.
 
 Record coverage independently. A syntax finding survives a failed structure comparison. If the selected provider lacks one capability or it cannot run, mark that observation `unavailable` with a reason. Do not silently switch providers. Plain line or boundary edits alone request neither observation (`out_of_scope`), but their bytes participate in a structural edit's result. Report the check, file and proposed location when known; a finding may predate this edit.
 
 Use the [existing provider checks](../../../skills/identedit/references/protocol.md#node-result-parsing) as evidence, not write gates. Report a bundled Python empty block on the assembled file. For headers, acceptance by either C or C++ suffices to avoid a joint syntax finding; if neither accepts and one could not run, report unavailable rather than joint rejection. No checker establishes language-wide validity. Losing a provider needed for selection blocks planning. Losing it after planning affects reporting, not the ability to apply exact bytes.
 
-Render `diff.text` from the original and proposed buffers by default. `--no-diff` removes only this view. Report splice input locations in each file's stored order, including repeated origins and gaps, before limiting the list. Keep them separate from subject spans and proposed diagnostic positions. Only `preview --diff` selects text output and accepts `--color`. Both views show the net changes from line and code moves. A move can contribute two locations but no diff hunks. Reject contradictory output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
+#### Select the view at the CLI
 
-Return zero on success, nonzero on failure. Emit a typed JSON failure on stdout for command failures, and usage diagnostics on stderr for argument errors. Use `rejected`, `rolled_back` or `rollback_failed` for target outcomes. Publication and receipt delivery are separate from target mutation. If the process stops or the caller loses stdout, missing success evidence does not establish rejection. Inspect current files before retrying. A stale same-path comparison can show `matches_proposed`; it cannot recover the original receipt or justify retrying a fresh append.
+Pass the checked text buffers directly to `cli/diff` in file order. A move can contribute two locations but no hunks. Use the same renderer without color for JSON and `preview --diff --color never`. `--no-diff` skips rendering and omits only `diff` on JSON preview, patch and apply. Keep that option off the request parser shared with `plan`. Only `preview --diff` accepts `--color`. Reject contradictory or misplaced output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
+
+#### Attribute the cause before reporting recovery
+
+Keep the failing check with its input position in `guarded/plan`. A path change can mean that an alias now leads elsewhere or that the file at the same location changed after locking. Even for the first spelling, callers need to know which check failed before reusing the name.
+
+- **Entry.** A failed resolution, binding recheck or explicit base check identifies that occurrence. If the second request's first path is redirected, `error.origins` contains `{"input":1,"pointer":"/files/0","file":"alias/a.py","scope":"entry"}`. Flags use the equivalent single-file request.
+- **Source.** For a failure reading, locking, verifying, staging, replacing or syncing a bound source, use its first entry with `scope: "source"`. That entry represents the file, even if it only requested a check. The file's action determines whether a stale saved plan can [compare the proposed bytes](specs/reviewed-plans/spec.md#requirement-diagnose-stale-input-without-claiming-prior-success). For duplicate files, report both representatives in input order, not lock order.
+
+When resolving and combining edits, `guarded/compose` keeps the positions of individual errors and conflicting edits. `FixedPlan::bind` uses the first entry for failures in text decoding, provider setup, parsing the original or validating combined settings without a more specific cause. Both ends of a move share one edit position. It identifies a missing symbol, but cannot tell callers which file failed to parse.
+
+Attach a representative only when the cause lacks attribution. Preserve an alias failure, a conflicting pair or an edit position through outer calls. Request shape and edit errors keep `{input, pointer}`. A digest mismatch before decoding has no file origin. Derive `error.request_pointers` from the same origins.
+
+If this command started saving a plan, attach `error.publication: {output, published}` to any subsequent failure, including one during the save. Only an output failure should blame that path. In `guarded/plan/publish`, preserve a target recheck error instead of converting it to output I/O. If B fails after saving an inverse, keep B's type, message, attribution and evidence alongside `published: true`.
+
+Return zero on success, nonzero on failure. Emit typed JSON on stdout for command failures and usage diagnostics on stderr for argument errors. In `cli/error_response`, render guarded causes separately from the shared 0.9.0 messages. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change in either the message or the suggestion.
+
+A failure on B can mean `rejected` before any replacement, `rolled_back` after restoring A, or `rollback_failed` with A unresolved. Report restored and unresolved paths at their bound locations, even if the spelling in the cause now points elsewhere. Inspect unresolved paths before deciding what to do next.
+
+Receipt delivery is separate from mutation. If the process stops or the caller loses stdout, missing success evidence does not establish rejection. Inspect current files before retrying. A stale same-path comparison can show `matches_proposed`; it cannot recover the original receipt or justify retrying a fresh append.
 
 After a successful inverse, the original plan can match again. The sequence `A → B → A` and an untouched `A` have the same bytes at the same paths. Neither a base token nor a plan digest is an idempotency key.
 
@@ -441,6 +478,8 @@ Deleting the last YAML child now keeps the collection for a later key creation o
 Use `move` for lines and code within or across files. Keep literal affixes for code. Check `file_start`: 0.9.0 skips a UTF-8 byte order mark, while the guarded start is offset zero. For a block, reuse or adjust `covering_lines` under the same base. Callers with coordinates from another tool can get just the token with `read --mode base FILE`. They must use coordinates for that version; a fresh token cannot validate an earlier search.
 
 For a [file path change](#file-path-changes), run `git mv`, `mv` or `repren` separately, then read the new path and plan edits against that version. A failed edit or an inverse will not undo the rename. Identedit rejects the entire batch if it contains a whole-file move, even if its other edits are valid. Read `diff.text` as before and stop consuming `diff.file_moves`.
+
+Replace `.transaction.status` and `.changed == true` as completion tests with the [top-level status check](#7-derive-the-answer-before-discarding-the-buffers). Look up a file in `file_effects` by its first supplied spelling. Other aliases do not get separate rows. `locations` can omit a file entirely, and `--no-diff` removes only `diff`. Read `error.origins` for attribution, not `error.message`.
 
 Callers that treated a proposed-result parse error as proof that nothing changed must branch on transaction status first. Inspect `diagnostics` in JSON preview before applying if findings should stop a write. After a commit, correct the result or apply a previously requested inverse. Do not repeat a committed edit because of a finding.
 

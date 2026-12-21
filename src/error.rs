@@ -180,12 +180,12 @@ pub enum IdenteditError {
     },
 
     #[cfg(any(test, feature = "guarded"))]
-    #[error("Plan output '{}': {source}", output.display())]
+    #[error("{source}")]
     PlanPublication {
         output: std::path::PathBuf,
         published: bool,
         #[source]
-        source: std::io::Error,
+        source: Box<IdenteditError>,
     },
 
     #[cfg(any(test, feature = "guarded"))]
