@@ -19,10 +19,13 @@ Run `identedit <command> --help` for the complete flag surface. Identedit does n
 
 In this checkout, `cargo run --features guarded -- guarded patch --request request.json` commits immediately.
 To save the edits without changing targets, run `cargo run --features guarded -- guarded plan --request request.json -o change.plan`.
-Choose a new path outside the target list. The private file contains paths and replacement text.
-On success, stdout carries a JSON receipt with `status: "planned"`, `output` and `plan_digest` (BLAKE3 of the exact saved bytes).
-If publication reports an error, `error.publication.published` tells you whether this invocation created the file.
+Choose a new path outside the target list. Both `plan -o` and `--save-inverse` reject a bare `-` before reading input.
+Use `./-` to save a file named `-` or to reopen one listed as `-` in an earlier development build’s receipt. `preview -` and `apply -` read stdin.
+Keep plans private: they contain paths and replacement text, including deleted text in an inverse.
+
+On success, `guarded plan` prints a JSON receipt with `status: "planned"`, `output` and `plan_digest` (BLAKE3 of the exact saved bytes).
 [Preview the saved plan](transactions.md#preview-a-saved-plan-development-builds-only) only after a successful `planned` receipt.
+If a save fails, [check the publication result](transactions.md#when-a-save-or-commit-fails) before reusing the path.
 
 `guarded plan` and `guarded patch` accept the same edits. Repeat `--request` to combine requests. Use `--request -` once to read JSON from stdin.
 Each request needs at least one file. Every entry must supply its own base, even if another entry names the same file.
@@ -72,6 +75,10 @@ For [insertions](line-editing.md#guarded-insertions), choose a single original l
 ### Reading a guarded receipt
 
 For `guarded patch` and `guarded apply`, test `.status == "committed"` instead of using the 0.9.0 `transaction.status` field or testing `changed`. A commit can succeed without changing a file.
+
+Add `--save-inverse PATH` to `guarded patch` or `guarded apply` to [save an undo plan](transactions.md#undo-and-redo).
+Only a successful commit with this option reports `inverse.output` and `inverse.plan_digest`, even with `--no-diff` or `changed: false`.
+Without the option, neither command saves an undo plan.
 
 This example changes `{"n":1}` to `{"n": 1 }`. The value stays the same, but the file has `different_bytes`.
 

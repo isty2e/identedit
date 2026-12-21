@@ -8,7 +8,7 @@ model {
     render = operation "Project the result" {
       summary "Serialize the actual phase. Optional detail never determines the outcome."
       description """
-        Project a planning failure, publication result, checked preview or transaction outcome. For requested inverse output pair the publisher's receipt with the outcome of that same invocation. Do not infer success from an artifact on disk. Distinguish argument errors and lost stdout from target failures.
+        Project a planning failure, publication result, checked preview or transaction outcome. Use the receipt or failure evidence from that invocation. Do not infer success from an artifact on disk. Distinguish argument errors and lost stdout from target failures.
       """
     }
 
@@ -97,11 +97,13 @@ model {
         - `origins: ErrorOrigin[]`
         - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
         - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | OtherDetail`
-        - `publication: { output, published }?`
+        - `publication: { output, published: false | null | true }?`
 
         Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
 
-        Keep publication evidence separate from the typed cause, including when a target recheck fails during a save. A published inverse does not imply success. The cause alone cannot tell the caller to retry.
+        Omit `publication` only if saving never started. Otherwise report the requested output and map the evidence from [[plans.codec]]: `NotInstalled` → `false`, `Unconfirmed` → explicit `null`, `Installed` → `true`. A pre-existing output can cause `false`. An error after a successful save keeps `true`.
+
+        Keep the typed cause and recovery outcome. A saved inverse can pass preview after `rollback_failed` if the replacements remain in place. Neither the plan nor the preview establishes a commit.
 
         A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """

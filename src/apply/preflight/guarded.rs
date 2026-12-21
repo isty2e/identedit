@@ -11,7 +11,9 @@ use crate::apply::io::{
 };
 use crate::apply::receipt::LOCATION_LIMIT;
 use crate::error::{GuardedFailure, IdenteditError};
-use crate::guarded::plan::{FixedPlan, Origin, PlannedSource, Role, SeenSources};
+use crate::guarded::plan::{
+    FixedPlan, InverseSources, Origin, PlanStep, PlannedSource, PublishedPlan, Role, SeenSources,
+};
 use crate::guarded::source::{Binding, LiveIdentity, SourceSnapshot};
 use crate::handle::Span;
 
@@ -19,16 +21,23 @@ use crate::handle::Span;
 mod tests;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Mode {
+pub(crate) enum Mode<'a> {
     Preview,
     Commit,
+    CommitWithInverse(&'a Path),
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum Outcome {
-    Preview { would_change: bool },
-    Committed { changed: bool },
+enum Outcome<'a> {
+    Preview {
+        would_change: bool,
+    },
+    Committed {
+        changed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inverse: Option<PublishedPlan<'a>>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -63,7 +72,7 @@ struct Locations<'a> {
 #[derive(Debug, Serialize)]
 pub(crate) struct Receipt<'a> {
     #[serde(flatten)]
-    outcome: Outcome,
+    outcome: Outcome<'a>,
     checked_files: usize,
     file_effects: Vec<FileEffect<'a>>,
     change_count: usize,
@@ -94,19 +103,26 @@ struct CheckedText {
 }
 
 impl<'a> CheckedSource<'a> {
-    fn read(plan: &'a PlannedSource, lock: ApplyFileLock) -> Result<Self, IdenteditError> {
+    fn read(
+        plan: &'a PlannedSource,
+        lock: ApplyFileLock,
+        inverse: Option<&mut InverseSources>,
+    ) -> Result<Self, IdenteditError> {
         let original = lock.read_original(target(plan))?;
         plan.recheck()?;
         let snapshot = SourceSnapshot::from_bytes(plan.binding().clone(), original.bytes);
-        let text = plan.materialize(&snapshot)?.map(|after| CheckedText {
-            changed: snapshot.bytes != after.as_bytes(),
-            preview: TextPreview {
-                file: snapshot.binding.file,
-                before: String::from_utf8(snapshot.bytes).expect("Materialization checked UTF-8"),
-                after,
-            },
-            permissions: original.permissions,
-        });
+        let text = plan
+            .materialize(&snapshot, inverse)?
+            .map(|after| CheckedText {
+                changed: snapshot.bytes != after.as_bytes(),
+                preview: TextPreview {
+                    file: snapshot.binding.file,
+                    before: String::from_utf8(snapshot.bytes)
+                        .expect("Materialization checked UTF-8"),
+                    after,
+                },
+                permissions: original.permissions,
+            });
         Ok(Self {
             plan,
             lock,
@@ -149,11 +165,26 @@ impl<'a> CheckedSource<'a> {
     }
 }
 
-pub(crate) fn execute(plan: &FixedPlan, mode: Mode) -> Result<Receipt<'_>, IdenteditError> {
+pub(crate) fn execute<'a>(
+    plan: &'a FixedPlan,
+    mode: Mode<'a>,
+) -> Result<Receipt<'a>, IdenteditError> {
     execute_with_hook(plan, mode, |_, _| Ok(()))
 }
 
-fn preflight(plan: &FixedPlan, mode: Mode) -> Result<Vec<CheckedSource<'_>>, IdenteditError> {
+struct CheckedBatch<'a> {
+    sources: Vec<CheckedSource<'a>>,
+    action: CheckedAction<'a>,
+}
+
+enum CheckedAction<'a> {
+    Preview,
+    Commit {
+        inverse: Option<(&'a Path, FixedPlan)>,
+    },
+}
+
+fn preflight<'a>(plan: &'a FixedPlan, mode: Mode<'a>) -> Result<CheckedBatch<'a>, IdenteditError> {
     let mut seen = SeenSources::default();
     let locks = plan
         .sources()
@@ -171,15 +202,33 @@ fn preflight(plan: &FixedPlan, mode: Mode) -> Result<Vec<CheckedSource<'_>>, Ide
             Ok((source, lock))
         })
         .collect::<Result<Vec<_>, IdenteditError>>()?;
-    locks
-        .into_iter()
-        .map(|(source, lock)| source.with_source_origin(|| CheckedSource::read(source, lock)))
-        .collect()
+    let read = |mut inverse: Option<&mut InverseSources>| {
+        locks
+            .into_iter()
+            .map(|(source, lock)| {
+                source.with_source_origin(|| {
+                    CheckedSource::read(source, lock, inverse.as_deref_mut())
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let (sources, action) = match mode {
+        Mode::Preview => (read(None)?, CheckedAction::Preview),
+        Mode::Commit => (read(None)?, CheckedAction::Commit { inverse: None }),
+        Mode::CommitWithInverse(output) => {
+            let mut inverse = InverseSources::default();
+            let sources = read(Some(&mut inverse))?;
+            let inverse = Some((output, plan.assemble_inverse(inverse)?));
+            (sources, CheckedAction::Commit { inverse })
+        }
+    };
+    Ok(CheckedBatch { sources, action })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     SyncTemp,
+    Inverse(PlanStep),
     Install,
     ConfirmInstall,
     SyncInstall,
@@ -188,14 +237,16 @@ enum Step {
     SyncRestore,
 }
 
-fn execute_with_hook(
-    plan: &FixedPlan,
-    mode: Mode,
+fn execute_with_hook<'a>(
+    plan: &'a FixedPlan,
+    mode: Mode<'a>,
     mut hook: impl FnMut(Step, &Path) -> std::io::Result<()>,
-) -> Result<Receipt<'_>, IdenteditError> {
-    let checked = preflight(plan, mode)?;
-    let change_count = apply_checked(&checked, mode, &mut hook)?;
-    let changed = change_count != 0;
+) -> Result<Receipt<'a>, IdenteditError> {
+    let CheckedBatch {
+        sources: checked,
+        action,
+    } = preflight(plan, mode)?;
+    let (change_count, outcome) = apply_checked(&checked, action, &mut hook)?;
     let mut file_effects = Vec::with_capacity(checked.len());
     let mut text = Vec::new();
     for source in checked {
@@ -218,12 +269,7 @@ fn execute_with_hook(
         .take(LOCATION_LIMIT)
         .collect::<Vec<_>>();
     Ok(Receipt {
-        outcome: match mode {
-            Mode::Preview => Outcome::Preview {
-                would_change: changed,
-            },
-            Mode::Commit => Outcome::Committed { changed },
-        },
+        outcome,
         checked_files: file_effects.len(),
         file_effects,
         change_count,
@@ -242,23 +288,28 @@ struct Installed<'a> {
     held: HeldFile,
 }
 
-fn apply_checked(
+fn apply_checked<'a>(
     checked: &[CheckedSource<'_>],
-    mode: Mode,
+    action: CheckedAction<'a>,
     hook: &mut impl FnMut(Step, &Path) -> std::io::Result<()>,
-) -> Result<usize, IdenteditError> {
-    let mut writes = checked
+) -> Result<(usize, Outcome<'a>), IdenteditError> {
+    let writes = checked
         .iter()
-        .filter_map(|source| Some((source, source.replacement()?)))
-        .peekable();
-    if matches!(mode, Mode::Preview) {
-        return Ok(writes.count());
-    }
-    let Some(&(first, _)) = writes.peek() else {
-        return Ok(0);
+        .filter_map(|source| Some((source, source.replacement()?)));
+    let CheckedAction::Commit { inverse } = action else {
+        let count = writes.count();
+        return Ok((
+            count,
+            Outcome::Preview {
+                would_change: count != 0,
+            },
+        ));
     };
-    for source in checked {
-        source.plan.with_source_origin(|| source.identity())?;
+    let mut writes = writes.peekable();
+    if writes.peek().is_some() {
+        for source in checked {
+            source.plan.with_source_origin(|| source.identity())?;
+        }
     }
 
     let mut prepared = Vec::new();
@@ -284,33 +335,57 @@ fn apply_checked(
         })?;
     }
 
-    // The first install finishes the batch recheck. Later installs recheck only their target.
-    for source in checked {
-        if source.plan.binding().resolved != first.plan.binding().resolved {
-            source.plan.with_source_origin(|| source.verify())?;
-        }
-    }
-
-    let mut installed = Vec::with_capacity(prepared.len());
-    let result = prepared.into_iter().try_for_each(|(source, text, staged)| {
-        source.plan.with_source_origin(|| {
-            let target = target(source.plan);
-            let error = |e| IdenteditError::io(target.operand, e);
-            source.verify()?;
-            hook(Step::Install, target.path).map_err(error)?;
-            let visible = staged.install(target, || hook(Step::ConfirmInstall, target.path))?;
-            installed.push(Installed {
-                binding: source.plan.binding(),
-                text,
-                held: visible.held,
-            });
-            visible.rename?;
-            hook(Step::SyncInstall, target.path).map_err(error)?;
-            sync_parent_directory(target.path)
+    let inverse = inverse
+        .map(|(output, plan)| {
+            plan.publish_with_hook(output, |step| hook(Step::Inverse(step), output))
         })
-    });
-    result.map_err(|e| recover(e, &installed, hook))?;
-    Ok(installed.len())
+        .transpose()?;
+    let mut installed = Vec::with_capacity(prepared.len());
+    let result = (|| {
+        let Some((first, _, _)) = prepared.first() else {
+            return Ok(());
+        };
+        let first = first.plan.binding();
+        // The first install finishes the batch recheck. Later installs recheck only their target.
+        for source in checked {
+            if source.plan.binding().resolved != first.resolved {
+                source.plan.with_source_origin(|| source.verify())?;
+            }
+        }
+
+        for (source, text, staged) in prepared {
+            source.plan.with_source_origin(|| {
+                let target = target(source.plan);
+                let error = |e| IdenteditError::io(target.operand, e);
+                source.verify()?;
+                hook(Step::Install, target.path).map_err(error)?;
+                let visible = staged.install(target, || hook(Step::ConfirmInstall, target.path))?;
+                installed.push(Installed {
+                    binding: source.plan.binding(),
+                    text,
+                    held: visible.held,
+                });
+                visible.rename?;
+                hook(Step::SyncInstall, target.path).map_err(error)?;
+                sync_parent_directory(target.path)
+            })?;
+        }
+        Ok(())
+    })();
+    result.map_err(|cause| {
+        let cause = match &inverse {
+            Some(saved) => saved.with_cause(cause),
+            None => cause,
+        };
+        recover(cause, &installed, hook)
+    })?;
+    Ok((
+        installed.len(),
+        Outcome::Committed {
+            changed: !installed.is_empty(),
+            inverse,
+        },
+    ))
 }
 
 fn recover(

@@ -12,6 +12,7 @@ fn rejected(output: Output) -> Value {
     let mut response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["status"], "rejected");
     assert!(response.get("plan_digest").is_none());
+    assert!(response.get("inverse").is_none());
     assert!(response.get("would_change").is_none());
     assert!(response.get("changed").is_none());
     for field in [
@@ -114,6 +115,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     let committed = receipt(apply(artifact));
     assert_eq!(committed["status"], "committed");
     assert_eq!(committed["changed"], true);
+    assert!(committed.get("inverse").is_none());
     assert_eq!(committed["locations"], checked["locations"]);
     assert_eq!(fs::read(file).unwrap(), b"original private");
 }
@@ -122,6 +124,309 @@ pub(super) fn receipt(result: Output) -> Value {
     assert!(result.status.success(), "{result:?}");
     assert!(result.stderr.is_empty(), "{result:?}");
     serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, alias, check, request, undo, redo] =
+        ["a", "./a", "guard", "request", "undo", "redo"].map(|name| dir.path().join(name));
+    fs::write(&file, "before\r\n").unwrap();
+    fs::write(&check, [0xff]).unwrap();
+    let page = super::read(&["--mode", "base", file.to_str().unwrap()]);
+    let first = json!({"version":1,"files":[
+        {"file":file,"base":page["files"][0]["base"],"edits":[]},
+        {"file":check,"base":"current","edits":[]}
+    ]})
+    .to_string();
+    let edit = json!({"target":{"lines":[1,1]},"op":{"type":"replace","text":"β"}});
+    let second = format!(
+        "{}\n",
+        json!({"version":1,"files":[
+            {"file":alias,"base":page["files"][0]["base"],"edits":[edit]}
+        ]})
+    );
+    fs::write(&request, &first).unwrap();
+    let patch = receipt(run_identedit_with_stdin(
+        &[
+            "guarded",
+            "patch",
+            "--request",
+            request.to_str().unwrap(),
+            "--request",
+            "-",
+            "--save-inverse",
+            undo.to_str().unwrap(),
+        ],
+        &second,
+    ));
+    fs::remove_file(request).unwrap();
+    assert_eq!(patch["status"], "committed");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "β\r\n");
+    let saved = fs::read(&undo).unwrap();
+    let inverse: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        inverse["inputs"],
+        json!([
+            {"ordinal":0, "digest":blake3::hash(first.as_bytes()), "edit_counts":[0,0]},
+            {"ordinal":1, "digest":blake3::hash(second.as_bytes()), "edit_counts":[1]}
+        ])
+    );
+    let source = &inverse["sources"][0];
+    assert_eq!(source["first"]["binding"]["file"], json!(file));
+    assert_eq!(source["aliases"][0]["binding"]["file"], json!(alias));
+    let digest = patch["inverse"]["plan_digest"].as_str().unwrap();
+    assert_eq!(
+        patch["inverse"],
+        json!({"output":undo, "plan_digest":blake3::hash(&saved).to_string()})
+    );
+    let revert = || {
+        run_identedit(&[
+            "guarded",
+            "apply",
+            undo.to_str().unwrap(),
+            "--expect",
+            digest,
+            "--save-inverse",
+            redo.to_str().unwrap(),
+        ])
+    };
+    fs::write(&check, [0xfe]).unwrap();
+    let error = rejected(revert());
+    assert_eq!(error["type"], "precondition_failed");
+    assert!(error.get("publication").is_none());
+    assert!(!redo.exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "β\r\n");
+
+    fs::write(&check, [0xff]).unwrap();
+    let preview = |path: &Path| {
+        receipt(run_identedit(&[
+            "guarded",
+            "preview",
+            path.to_str().unwrap(),
+        ]))
+    };
+    let proposed = preview(&undo);
+    assert_eq!(proposed["plan_digest"], digest);
+    let restored = receipt(revert());
+    assert_eq!(restored["locations"], proposed["locations"]);
+    assert_eq!(fs::read(&file).unwrap(), b"before\r\n");
+    let replay = preview(&redo);
+    assert_eq!(
+        restored["inverse"],
+        json!({"output":redo,"plan_digest":replay["plan_digest"]})
+    );
+    let reapplied = receipt(run_identedit(&[
+        "guarded",
+        "apply",
+        redo.to_str().unwrap(),
+        "--expect",
+        restored["inverse"]["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(reapplied["locations"], patch["locations"]);
+    assert_eq!(reapplied["file_effects"], patch["file_effects"]);
+    assert!(reapplied.get("inverse").is_none());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+    assert_eq!(fs::read_to_string(file).unwrap(), "β\r\n");
+    assert_eq!(fs::read(check).unwrap(), [0xff]);
+}
+
+#[test]
+fn a_fresh_preview_does_not_identify_a_lost_inverse() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, undo, redo] = ["file", "undo", "redo"].map(|p| dir.path().join(p));
+    fs::write(&file, "a").unwrap();
+    let path = undo.to_str().unwrap();
+    let replace = |command: &str, text: &str, output_flag: &str| {
+        let page = super::read(&["--mode", "base", file.to_str().unwrap()]);
+        receipt(run_identedit(&[
+            "guarded",
+            command,
+            file.to_str().unwrap(),
+            "--base",
+            page["files"][0]["base"].as_str().unwrap(),
+            "--lines",
+            "1",
+            "1",
+            "--replace",
+            text,
+            output_flag,
+            path,
+        ]))
+    };
+    let patch = replace("patch", "b", "--save-inverse");
+    let original = fs::read(&undo).unwrap();
+    fs::remove_file(&undo).unwrap();
+    let other = replace("plan", "c", "-o");
+    let alternate = receipt(run_identedit(&["guarded", "preview", path]));
+    assert_eq!(alternate["plan_digest"], other["plan_digest"]);
+    assert!(alternate["diff"]["text"].as_str().unwrap().contains("+c"));
+    let refuse = |digest: &Value| {
+        let error = rejected(run_identedit(&[
+            "guarded",
+            "apply",
+            path,
+            "--expect",
+            digest.as_str().unwrap(),
+            "--save-inverse",
+            redo.to_str().unwrap(),
+        ]));
+        assert_eq!(error["type"], "invalid_request");
+        assert!(error.get("publication").is_none());
+        assert!(!redo.exists());
+        assert_eq!(fs::read(&file).unwrap(), b"b");
+    };
+    refuse(&patch["inverse"]["plan_digest"]);
+    fs::write(&undo, original).unwrap();
+    refuse(&alternate["plan_digest"]);
+}
+
+#[test]
+fn a_byte_preserving_move_still_requires_the_requested_inverse() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("calls.py");
+    let undo = dir.path().join("undo");
+    fs::write(&file, "f()()").unwrap();
+    let page = super::read(&[
+        "--mode",
+        "node",
+        "--kind",
+        "argument_list",
+        file.to_str().unwrap(),
+    ]);
+    let first = &page["files"][0]["nodes"][0]["reference"];
+    let request = json!({"version":1,"files":[{"file":file,"base":page["files"][0]["base"],"edits":[
+        {"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}}
+    ]}]}).to_string();
+    let save = || {
+        run_identedit_with_stdin(
+            &[
+                "guarded",
+                "patch",
+                "--request",
+                "-",
+                "--no-diff",
+                "--save-inverse",
+                undo.to_str().unwrap(),
+            ],
+            &request,
+        )
+    };
+    let committed = receipt(save());
+    assert_eq!(committed["status"], "committed");
+    assert_eq!(committed["changed"], false);
+    assert!(committed.get("diff").is_none());
+    let before = fs::read(&undo).unwrap();
+    let conflict = rejected(save());
+    assert_eq!(
+        conflict["publication"],
+        json!({"output":undo,"published":false})
+    );
+    assert_eq!(fs::read(&undo).unwrap(), before);
+    let restored = receipt(run_identedit(&[
+        "guarded",
+        "apply",
+        undo.to_str().unwrap(),
+        "--expect",
+        committed["inverse"]["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(restored["changed"], false);
+    let entries = &restored["locations"]["entries"];
+    assert_eq!(entries[0]["span"], json!({"start":1,"end":1}));
+    assert_eq!(entries[1]["span"], json!({"start":3,"end":5}));
+    assert_eq!(fs::read(&file).unwrap(), b"f()()");
+}
+
+#[test]
+fn plan_outputs_cannot_be_confused_with_stdin() {
+    use std::io::Seek;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    let input = dir.path().join("input");
+    fs::write(&file, "a").unwrap();
+    fs::write(&input, b"unread").unwrap();
+    let run = |args: &[&str], stdin: &fs::File| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .current_dir(dir.path())
+            .arg("guarded")
+            .args(args)
+            .stdin(stdin.try_clone().unwrap())
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["plan", "--request", "-", "-o", "-"][..],
+        &["plan", "--request", "-", "--output=-"],
+        &["patch", "--request", "-", "--save-inverse", "-"],
+        &["apply", "-", "--save-inverse=-"],
+        &["preview", "-", "--save-inverse", "undo"],
+        &[
+            "plan",
+            "--request",
+            "-",
+            "-o",
+            "out",
+            "--save-inverse",
+            "undo",
+        ],
+    ] {
+        let mut stdin = fs::File::open(&input).unwrap();
+        let output = run(args, &stdin);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+        assert_eq!(stdin.stream_position().unwrap(), 0);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    let save = |text: &str, path: &str| {
+        receipt(run(
+            &[
+                "plan",
+                "file",
+                "--current",
+                "--boundary",
+                "end",
+                "--insert",
+                text,
+                "-o",
+                path,
+            ],
+            &fs::File::open(&input).unwrap(),
+        ))
+    };
+    let literal = save("b", "./-");
+    let other = save("c", "other");
+    let with_other = |args: &[&str]| {
+        receipt(run(
+            args,
+            &fs::File::open(dir.path().join("other")).unwrap(),
+        ))
+    };
+    let name = literal["output"].as_str().unwrap();
+    assert_eq!(
+        with_other(&["preview", name])["plan_digest"],
+        literal["plan_digest"]
+    );
+    assert_eq!(
+        with_other(&["preview", "-"])["plan_digest"],
+        other["plan_digest"]
+    );
+    with_other(&[
+        "apply",
+        name,
+        "--expect",
+        literal["plan_digest"].as_str().unwrap(),
+    ]);
+    assert_eq!(fs::read(&file).unwrap(), b"ab");
+
+    fs::write(&file, "a").unwrap();
+    with_other(&[
+        "apply",
+        "-",
+        "--expect",
+        other["plan_digest"].as_str().unwrap(),
+    ]);
+    assert_eq!(fs::read(&file).unwrap(), b"ac");
 }
 
 #[test]
@@ -500,16 +805,24 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
 }
 
 fn plan_to(file: &Path, output: &Path) -> Output {
+    save_append(file, output, "plan", "-o")
+}
+
+fn patch_with_inverse(file: &Path, output: &Path) -> Output {
+    save_append(file, output, "patch", "--save-inverse")
+}
+
+fn save_append(file: &Path, output: &Path, command: &str, option: &str) -> Output {
     run_identedit(&[
         "guarded",
-        "plan",
+        command,
         file.to_str().unwrap(),
         "--current",
         "--boundary",
         "end",
         "--insert",
         "!",
-        "-o",
+        option,
         output.to_str().unwrap(),
     ])
 }
@@ -527,11 +840,12 @@ fn output_must_be_a_new_file_and_never_a_target() {
 
     let invalid = dir.path().join("missing").join(".");
     for path in [&file, &empty, &saved, &invalid] {
-        let error = rejected(plan_to(&file, path));
-        assert_eq!(
-            error["publication"],
-            json!({"output":path,"published":false})
-        );
+        for result in [plan_to(&file, path), patch_with_inverse(&file, path)] {
+            assert_eq!(
+                rejected(result)["publication"],
+                json!({"output":path,"published":false})
+            );
+        }
     }
     assert_eq!(fs::read(&file).unwrap(), b"modified");
     assert_eq!(fs::read(&empty).unwrap(), b"");
@@ -560,24 +874,35 @@ fn a_failed_directory_sync_reports_the_plan_already_published() {
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
     let can_open = fs::File::open(&parent).is_ok();
     let result = plan_to(&file, &output);
+    let undo = parent.join("undo");
+    let patch = patch_with_inverse(&file, &undo);
     fs::set_permissions(&parent, permissions).unwrap();
 
-    if can_open {
-        // Privileged processes can still sync the directory.
-        assert!(result.status.success(), "{result:?}");
-    } else {
-        let error = rejected(result);
+    for (path, result) in [(&output, result), (&undo, patch)] {
+        if can_open {
+            // Privileged processes can still sync the directory.
+            assert!(result.status.success(), "{result:?}");
+        } else {
+            let error = rejected(result);
+            assert_eq!(error["type"], "io_error");
+            assert_eq!(
+                error["publication"],
+                json!({"output":path,"published":true})
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+    for (path, text) in [(output, "!"), (undo, "")] {
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(
-            error["publication"],
-            json!({"output":output,"published":true})
+            saved["sources"][0]["action"]["text"]["splices"][0]["replacement"],
+            text
         );
     }
-    let saved: Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
     assert_eq!(
-        saved["sources"][0]["action"]["text"]["splices"][0]["replacement"],
-        "!"
+        fs::read_to_string(file).unwrap(),
+        if can_open { "original!" } else { "original" }
     );
-    assert_eq!(fs::read(file).unwrap(), b"original");
 }
 
 #[cfg(unix)]
@@ -587,8 +912,9 @@ fn dangling_output_is_neither_replaced_nor_followed() {
     let [file, link, missing] = ["file", "link", "missing"].map(|p| dir.path().join(p));
     fs::write(&file, "original").unwrap();
     std::os::unix::fs::symlink(&missing, &link).unwrap();
-    let error = rejected(plan_to(&file, &link));
-    assert_eq!(error["publication"]["published"], false);
+    for result in [plan_to(&file, &link), patch_with_inverse(&file, &link)] {
+        assert_eq!(rejected(result)["publication"]["published"], false);
+    }
     assert_eq!(fs::read_link(link).unwrap(), missing);
     assert!(!missing.try_exists().unwrap());
     assert_eq!(fs::read(file).unwrap(), b"original");

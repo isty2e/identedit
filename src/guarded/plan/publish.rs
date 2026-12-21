@@ -6,13 +6,19 @@ use serde::Serialize;
 use tempfile::{Builder, NamedTempFile};
 
 use super::FixedPlan;
-use crate::error::IdenteditError;
+use crate::error::{IdenteditError, PlanInstallation};
 use crate::guarded::source::{report_path, resolve_entry};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
 mod windows;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanStep {
+    Install,
+    ConfirmInstall,
+}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublishedPlan<'a> {
@@ -21,52 +27,72 @@ pub(crate) struct PublishedPlan<'a> {
     plan_digest: String,
 }
 
+fn publication_error(
+    output: &Path,
+    installation: PlanInstallation,
+    source: IdenteditError,
+) -> IdenteditError {
+    IdenteditError::PlanPublication {
+        output: output.to_owned(),
+        installation,
+        source: Box::new(source),
+    }
+}
+
+impl PublishedPlan<'_> {
+    pub(crate) fn with_cause(&self, cause: IdenteditError) -> IdenteditError {
+        publication_error(self.output, PlanInstallation::Installed, cause)
+    }
+}
+
 impl FixedPlan {
     pub(crate) fn publish<'a>(
         &self,
         output: &'a Path,
     ) -> Result<PublishedPlan<'a>, IdenteditError> {
-        self.publish_with_hook(output, || {})
+        self.publish_with_hook(output, |_| Ok(()))
     }
 
-    pub(in crate::guarded) fn publish_with_hook<'a>(
+    pub(crate) fn publish_with_hook<'a>(
         &self,
         output: &'a Path,
-        before_install: impl FnOnce(),
+        mut hook: impl FnMut(PlanStep) -> io::Result<()>,
     ) -> Result<PublishedPlan<'a>, IdenteditError> {
-        let failure = |published, source| IdenteditError::PlanPublication {
-            output: output.to_owned(),
-            published,
-            source: Box::new(source),
-        };
+        let before_install =
+            |source| publication_error(output, PlanInstallation::NotInstalled, source);
         let output_error = |e: io::Error| match e.kind() {
             io::ErrorKind::InvalidInput => {
                 crate::guarded::invalid(format!("Plan output '{}': {e}", output.display()))
             }
             _ => IdenteditError::io(output, e),
         };
-        let before = |e| failure(false, output_error(e));
+        let before = |e| before_install(output_error(e));
         let resolved = self.publication_path(output).map_err(before)?;
         // Recheck targets after checking absence: a different spelling may name a vanished target.
         for source in self.sources() {
-            source.recheck().map_err(|e| failure(false, e))?;
+            source.recheck().map_err(before_install)?;
         }
-        let bytes = self.encode().map_err(|e| failure(false, e))?;
+        let bytes = self.encode().map_err(before_install)?;
         let parent = resolved.parent().expect("resolved entry has a parent");
         let mut staged = private_file(parent, &resolved).map_err(before)?;
         staged.write_all(&bytes).map_err(before)?;
         staged.as_file().sync_all().map_err(before)?;
-        before_install();
+        hook(PlanStep::Install).map_err(before)?;
+        // An install error can reach us even after the entry became visible.
         staged
             .into_temp_path()
             .persist_noclobber(&resolved)
-            .map_err(|e| before(e.error))?;
+            .map_err(|e| e.error)
+            .and_then(|_| hook(PlanStep::ConfirmInstall))
+            .map_err(|e| {
+                publication_error(output, PlanInstallation::Unconfirmed, output_error(e))
+            })?;
 
         // A failed directory sync cannot undo publication or make a retry safe.
         #[cfg(unix)]
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
-            .map_err(|e| failure(true, output_error(e)))?;
+            .map_err(|e| publication_error(output, PlanInstallation::Installed, output_error(e)))?;
 
         Ok(PublishedPlan {
             output,

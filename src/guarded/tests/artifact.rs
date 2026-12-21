@@ -75,7 +75,7 @@ fn assert_unpublished(error: IdenteditError) {
         matches!(
             error,
             IdenteditError::PlanPublication {
-                published: false,
+                installation: crate::error::PlanInstallation::NotInstalled,
                 ..
             }
         ),
@@ -107,26 +107,13 @@ fn publication_uses_filesystem_name_matching() {
     let plan = plan(&file, vec![replace(1, "new")]).unwrap();
 
     if output.try_exists().unwrap() {
-        let result = plan.publish_with_hook(&output, || fs::remove_file(&file).unwrap());
+        let result = plan.publish_with_hook(&output, |_| panic!("already occupied"));
         assert_unpublished(result.unwrap_err());
     } else {
         plan.publish(&output).unwrap();
         LoadedPlan::decode(&fs::read(&output).unwrap(), None).unwrap();
     }
     assert_eq!(fs::read(file).unwrap(), b"old\n");
-}
-
-#[test]
-fn publication_preserves_an_output_created_during_staging() {
-    let dir = tempfile::tempdir().unwrap();
-    let [file, output] = ["file", "plan"].map(|name| dir.path().join(name));
-    fs::write(&file, []).unwrap();
-    let plan = plan(&file, vec![]).unwrap();
-    let result = plan.publish_with_hook(&output, || fs::write(&output, "other").unwrap());
-
-    assert_unpublished(result.unwrap_err());
-    assert_eq!(fs::read(output).unwrap(), b"other");
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 fn encoded(plan: FixedPlan) -> Value {
@@ -240,7 +227,12 @@ fn preflight_rejects_invalid_byte_boundaries_and_result_before_any_write() {
         let mut changed = valid.clone();
         changed["sources"][1]["action"]["text"]["splices"][0]["span"]["end"] = json!(end);
         let plan = decode(&changed).unwrap();
-        assert!(execute(&plan, Mode::Commit).is_err());
+        let undo = dir.path().join("undo");
+        let plain = error_body(execute(&plan, Mode::Commit).unwrap_err());
+        let saving = error_body(execute(&plan, Mode::CommitWithInverse(&undo)).unwrap_err());
+        assert_eq!(saving, plain);
+        assert!(saving.get("publication").is_none());
+        assert!(!undo.exists());
         for path in [&a, &b] {
             assert_eq!(fs::read_to_string(path).unwrap(), "β");
         }

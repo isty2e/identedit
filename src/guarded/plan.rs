@@ -18,7 +18,7 @@ mod artifact;
 mod publish;
 
 pub(crate) use artifact::LoadedPlan;
-pub(crate) use publish::PublishedPlan;
+pub(crate) use publish::{PlanStep, PublishedPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +98,9 @@ pub(crate) struct FixedPlan {
     inputs: Vec<InputSummary>,
     sources: BTreeMap<PathBuf, PlannedSource>,
 }
+
+#[derive(Default)]
+pub(crate) struct InverseSources(BTreeMap<PathBuf, PlannedSource>);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,30 +264,13 @@ impl FixedPlan {
         &self.sources[resolved]
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised in memory until inverse publication is available"
-        )
-    )]
-    pub(crate) fn inverse(&self, originals: &[SourceSnapshot]) -> Result<Self, IdenteditError> {
-        let mut sources = BTreeMap::new();
-        for original in originals {
-            let path = &original.binding.resolved;
-            let source = self
-                .sources
-                .get(path)
-                .ok_or_else(|| invalid("Unexpected original for inversion"))?;
-            if sources
-                .insert(path.clone(), source.inverse(original)?)
-                .is_some()
-            {
-                return Err(invalid("Repeated original for inversion"));
-            }
-        }
-        if sources.len() != self.sources.len() {
-            return Err(invalid("Missing original for inversion"));
+    pub(crate) fn assemble_inverse(
+        &self,
+        reversed: InverseSources,
+    ) -> Result<Self, IdenteditError> {
+        let sources = reversed.0;
+        if !sources.keys().eq(self.sources.keys()) {
+            return Err(invalid("Inverse does not cover the original sources"));
         }
         Ok(Self {
             inputs: self.inputs.clone(),
@@ -343,13 +329,14 @@ impl PlannedSource {
     pub(crate) fn materialize(
         &self,
         snapshot: &SourceSnapshot,
+        inverse: Option<&mut InverseSources>,
     ) -> Result<Option<String>, IdenteditError> {
-        self.replay(snapshot, None)
-    }
-
-    fn inverse(&self, snapshot: &SourceSnapshot) -> Result<Self, IdenteditError> {
+        let Some(sources) = inverse else {
+            return self.replay(snapshot, None);
+        };
         let mut splices = Vec::with_capacity(self.splices().len());
-        let (base, action) = match self.replay(snapshot, Some(&mut splices))? {
+        let output = self.replay(snapshot, Some(&mut splices))?;
+        let (base, action) = match &output {
             None => (self.base, Action::Check),
             Some(output) => (
                 BaseToken::for_bytes(&self.binding().resolved, output.as_bytes()),
@@ -360,12 +347,20 @@ impl PlannedSource {
                 },
             ),
         };
-        Ok(Self {
+        let reversed = Self {
             first: self.first.clone(),
             aliases: self.aliases.clone(),
             base,
             action,
-        })
+        };
+        if sources
+            .0
+            .insert(self.binding().resolved.clone(), reversed)
+            .is_some()
+        {
+            return Err(invalid("Repeated original for inversion"));
+        }
+        Ok(output)
     }
 
     pub(crate) fn verify_input(&self, snapshot: &SourceSnapshot) -> Result<(), IdenteditError> {

@@ -46,6 +46,14 @@ fn recovery_paths<S: serde::Serializer>(
     serializer.collect_seq(paths.iter().map(|path| Name(path)))
 }
 
+#[cfg(any(test, feature = "guarded"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PlanInstallation {
+    NotInstalled,
+    Unconfirmed,
+    Installed,
+}
+
 #[derive(Debug, Error, Diagnostic)]
 pub enum IdenteditError {
     #[error("Failed to read file '{path}': {source}")]
@@ -183,7 +191,7 @@ pub enum IdenteditError {
     #[error("{source}")]
     PlanPublication {
         output: std::path::PathBuf,
-        published: bool,
+        installation: PlanInstallation,
         #[source]
         source: Box<IdenteditError>,
     },
@@ -213,6 +221,17 @@ pub enum IdenteditError {
 }
 
 impl IdenteditError {
+    #[cfg(any(test, feature = "guarded"))]
+    pub(crate) fn into_edit_failure(self) -> Self {
+        match self {
+            Self::GuardedFailure { .. } => self,
+            source => Self::GuardedFailure {
+                outcome: GuardedFailure::Rejected,
+                source: Box::new(source),
+            },
+        }
+    }
+
     #[cfg(any(test, feature = "guarded"))]
     pub(crate) fn with_origins(
         self,

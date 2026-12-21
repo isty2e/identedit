@@ -188,7 +188,7 @@ fn yaml_block_values_survive_their_new_indentation_and_line_endings() {
             plan_requests(&input, &[edit(path, json!({"type":op,"text":fragment}))]).unwrap();
         let bytes = plan
             .source(&input.binding.resolved)
-            .materialize(&input)
+            .materialize(&input, None)
             .unwrap()
             .unwrap();
         serde_yaml::from_str::<Value>(&bytes).unwrap()

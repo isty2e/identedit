@@ -133,7 +133,7 @@ JSON preview and commit SHALL list splice locations in `file_effects` order and 
 - **THEN** preview and commit show three locations at that offset in order X, Y, X and count the changed file once
 
 ### Requirement: Prepare the whole batch before replacing any target
-Before staging, the executor SHALL establish every locked source’s identity. It SHALL stage all replacements, then open each directory that needs syncing with all source and staged files open. After preparation and any inverse publication but before the first replacement, it SHALL verify that each spelling resolves to its bound path, which still names the locked file whose complete bytes match the plan. Failure or uncertainty SHALL reject the batch without replacing a target.
+Before staging replacements, the executor SHALL establish every locked source’s identity. It SHALL stage all replacements, then open each directory that needs syncing with all source and staged files open. After preparation and any inverse publication, but before the first replacement, it SHALL verify that each spelling resolves to its bound path, which still names the locked file whose complete bytes match the plan. Failure or uncertainty SHALL reject the batch without replacing a target.
 
 #### Scenario: The last replacement cannot be prepared
 - **WHEN** A and B pass preflight but the executor cannot prepare B after preparing A
@@ -150,7 +150,7 @@ Before staging, the executor SHALL establish every locked source’s identity. I
 #### Scenario: A check-only file has no usable identity
 - **WHEN** an edit would change A but the executor cannot establish the identity of check-only C
 - **THEN** the edit is rejected before preparation even if C’s bytes match
-- **AND** that missing identity alone does not prevent preview or a commit with no replacements
+- **AND** that missing identity alone does not prevent preview or a no-op commit, including one that saves an inverse
 
 ### Requirement: Guard each target replacement
 The executor SHALL replace only text whose bytes change. Immediately before each forward replacement it SHALL recheck every spelling of that target, its original bytes and whether the bound path still names the locked file. It SHALL stop without replacing that target if any check fails or cannot establish a match.
@@ -183,17 +183,27 @@ On transaction failure the executor SHALL stop forward writes and report the cau
 - **AND** if both restorations succeed and verify, the executor reports `rolled_back` with the sync error
 
 ### Requirement: Keep the cause separate from recovery
-Edit failures SHALL preserve the cause, including its type and attribution, through publication and recovery. A failure SHALL include `error.publication: {output, published}` if and only if this invocation started saving a plan. Failures SHALL NOT include a successful effect report or advise retrying on the strength of the cause alone. A missing receipt does not establish rejection.
+Failures SHALL preserve the cause, type and attribution through publication and recovery. JSON errors SHALL include `error.publication: {output, published}` exactly when saving a plan started. `published` SHALL be `false` before installation is attempted, `true` after confirmed installation and explicit `null` if the attempt leaves installation uncertain. Failures SHALL NOT report successful effects or recommend retry based only on the cause. A missing receipt does not establish rejection.
 
 #### Scenario: A spelling changes while saving a plan
 - **WHEN** the publisher rechecks a target spelling before saving `change.plan` and it resolves to a different path
 - **THEN** `plan` reports `rejected` with `path_changed` at that entry, not an output I/O error
 - **AND** `error.publication` identifies `change.plan` with `published: false`
 
+#### Scenario: The plan installation reports an error with no conclusive outcome
+- **WHEN** the final step to install a forward or inverse plan reports an error without establishing whether it created the output
+- **THEN** the command reports `rejected` with the original cause, the requested output and `error.publication.published: null`
+- **AND** it does not retry the installation, remove the output or replace any target, even if the output now contains the expected bytes
+
 #### Scenario: The same cause after a visible write
 - **WHEN** a path check fails on B after replacing A and A cannot be safely restored
 - **THEN** the failure identifies B as the cause and reports `rollback_failed` with A's bound path in `unresolved`
 - **AND** the caller receives no instruction to repeat the edit
+
+#### Scenario: The inverse still matches after failed recovery
+- **WHEN** a command saves the inverse and replaces its only target but directory sync fails and recovery cannot lock the replacement
+- **THEN** it reports `rollback_failed` with that target unresolved, `error.publication.published: true` and no `inverse` receipt
+- **AND** once the lock is free, preview of the saved inverse can succeed on the unchanged replacement just as it would after a commit
 
 ### Requirement: Preserve intervening changes during recovery
 Immediately before restoring a bound path the executor SHALL verify both the identity of the file it installed there and the exact proposed bytes. A mismatch or missing proof SHALL leave that path untouched and unresolved. A failed restoration or inability to verify the original bytes afterward SHALL also leave the path unresolved. Recovery SHALL continue for other paths where safe.

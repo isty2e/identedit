@@ -2,6 +2,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use serde::Serialize;
 
 use crate::apply::guarded::{Mode, Receipt, execute};
@@ -12,21 +13,44 @@ use crate::guarded::plan::{FixedPlan, LoadedPlan, PublishedPlan};
 mod edits;
 mod read;
 
+fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(|path| {
+        if path.as_os_str() == "-" {
+            Err("Use ./- for a file named -; bare - denotes stdin")
+        } else {
+            Ok(path)
+        }
+    })
+}
+
+#[derive(Debug, clap::Args)]
+pub(super) struct CommitOptions {
+    /// Save a private undo plan at a new path (./- for a file named -).
+    ///
+    /// Keep inverse.plan_digest for apply --expect. A failed commit can still
+    /// leave the plan in place. Check error.publication before retrying.
+    #[arg(long, value_name = "PATH", value_parser = plan_output())]
+    save_inverse: Option<PathBuf>,
+    /// Omit the diff but keep file_effects and locations.
+    #[arg(long)]
+    no_diff: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
     /// Read one version per file, with optional line windows or structural references.
     Read(Box<read::Args>),
     /// Save a private plan without editing targets. Print a JSON receipt with status planned.
     Plan {
-        /// New plan file. Never replaces an existing entry.
-        #[arg(short, long, value_name = "PATH")]
+        /// New plan file (./- for a file named -). Never replaces an existing entry.
+        #[arg(short, long, value_name = "PATH", value_parser = plan_output())]
         output: PathBuf,
         #[command(flatten)]
         edits: Box<edits::Args>,
     },
     /// Check a saved plan without writing. JSON reports status preview, plan_digest, file_effects and would_change.
     Preview {
-        /// Plan file from guarded plan, or - for stdin.
+        /// Saved plan or inverse, or - for stdin.
         plan: PathBuf,
         /// Print only the unified diff on success.
         #[arg(long, conflicts_with = "no_diff")]
@@ -40,14 +64,13 @@ pub(super) enum Command {
     },
     /// Recheck and commit a saved plan without reopening the requests. A no-op reports status committed.
     Apply {
-        /// Plan file from guarded plan, or - for stdin.
+        /// Saved plan or inverse, or - for stdin.
         plan: PathBuf,
-        /// Require the exact plan_digest from the reviewed JSON preview.
+        /// Require the exact plan_digest from a JSON preview or a saved plan receipt.
         #[arg(long, value_name = "DIGEST")]
         expect: Option<blake3::Hash>,
-        /// Omit the diff but keep file_effects and locations.
-        #[arg(long)]
-        no_diff: bool,
+        #[command(flatten)]
+        options: CommitOptions,
     },
     /// Commit line, boundary, code and configuration edits. A no-op reports status committed.
     #[command(
@@ -58,9 +81,8 @@ pub(super) enum Command {
     Patch {
         #[command(flatten)]
         edits: Box<edits::Args>,
-        /// Omit the diff but keep file_effects and locations.
-        #[arg(long)]
-        no_diff: bool,
+        #[command(flatten)]
+        options: CommitOptions,
     },
 }
 
@@ -110,7 +132,7 @@ impl Command {
                 let receipt = edits
                     .bind()
                     .and_then(|plan| plan.publish(&output))
-                    .map_err(edit_failure)?;
+                    .map_err(IdenteditError::into_edit_failure)?;
                 super::serialize_response(&PlanResponse { receipt })
             }
             Self::Preview {
@@ -120,7 +142,8 @@ impl Command {
                 no_diff,
             } => {
                 let loaded = load_plan(&plan, None)?;
-                let receipt = execute(&loaded.plan, Mode::Preview).map_err(edit_failure)?;
+                let receipt = execute(&loaded.plan, Mode::Preview)
+                    .map_err(IdenteditError::into_edit_failure)?;
                 if diff {
                     return Ok(render_text_diff(
                         &receipt.text,
@@ -134,12 +157,15 @@ impl Command {
                     diff,
                 })
             }
-            Self::Patch { edits, no_diff } => commit(&edits.bind().map_err(edit_failure)?, no_diff),
+            Self::Patch { edits, options } => commit(
+                &edits.bind().map_err(IdenteditError::into_edit_failure)?,
+                options,
+            ),
             Self::Apply {
                 plan,
                 expect,
-                no_diff,
-            } => commit(&load_plan(&plan, expect)?.plan, no_diff),
+                options,
+            } => commit(&load_plan(&plan, expect)?.plan, options),
         }
     }
 }
@@ -147,12 +173,16 @@ impl Command {
 fn load_plan(path: &Path, expected: Option<blake3::Hash>) -> Result<LoadedPlan, IdenteditError> {
     read_input(path)
         .and_then(|bytes| LoadedPlan::decode(&bytes, expected))
-        .map_err(edit_failure)
+        .map_err(IdenteditError::into_edit_failure)
 }
 
-fn commit(plan: &FixedPlan, no_diff: bool) -> Result<String, IdenteditError> {
-    let receipt = execute(plan, Mode::Commit).map_err(edit_failure)?;
-    let diff = TextDiff::for_json(&receipt, no_diff);
+fn commit(plan: &FixedPlan, options: CommitOptions) -> Result<String, IdenteditError> {
+    let mode = options
+        .save_inverse
+        .as_deref()
+        .map_or(Mode::Commit, Mode::CommitWithInverse);
+    let receipt = execute(plan, mode).map_err(IdenteditError::into_edit_failure)?;
+    let diff = TextDiff::for_json(&receipt, options.no_diff);
     super::serialize_response(&CommitResponse { receipt, diff })
 }
 
@@ -165,15 +195,5 @@ fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {
         Ok(bytes)
     } else {
         std::fs::read(path).map_err(|e| IdenteditError::io(path, e))
-    }
-}
-
-fn edit_failure(error: IdenteditError) -> IdenteditError {
-    match error {
-        failure @ IdenteditError::GuardedFailure { .. } => failure,
-        source => IdenteditError::GuardedFailure {
-            outcome: crate::error::GuardedFailure::Rejected,
-            source: Box::new(source),
-        },
     }
 }

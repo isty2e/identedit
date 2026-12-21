@@ -8,7 +8,13 @@ model {
     cli = operation "Decode command" {
       summary "Read · Plan · Patch · Preview · Apply"
       description """
-        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact; only apply accepts an expected digest. Output flags cannot turn a preview into a write. Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
+        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact. Preview never writes. Only apply accepts an expected digest.
+
+        Only patch and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
+
+        Plan and inverse outputs must be file paths. Reject a bare `-` before reading input. Preserve `./-` as a literal name so the returned path selects the same file rather than stdin on preview or apply.
+
+        Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
       """
     }
 

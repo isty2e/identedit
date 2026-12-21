@@ -3,6 +3,7 @@ use std::io;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::guarded::plan::LoadedPlan;
 use crate::guarded::request::Input;
 
 fn batch(files: Value) -> FixedPlan {
@@ -62,7 +63,8 @@ fn a_parent_that_cannot_be_opened_for_sync_blocks_the_whole_batch() {
     // Staging and renaming are allowed; opening the directory for sync is not.
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
     let can_open = fs::File::open(&parent).is_ok();
-    let result = execute(&plan, Mode::Commit);
+    let undo = root.join("undo");
+    let result = execute(&plan, Mode::CommitWithInverse(&undo));
     fs::set_permissions(&parent, permissions).unwrap();
 
     if can_open {
@@ -87,7 +89,8 @@ fn last_temp_sync_failure_never_replaces_a_target_or_leaves_staging_files() {
     }
     let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
     let originals = [&a, &b].map(|path| identity(path));
-    let error = execute_with_hook(&plan, Mode::Commit, |step, file| {
+    let undo = root.join("undo");
+    let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, file| {
         if step == Step::SyncTemp && file == b {
             assert_eq!(identity(&a), originals[0]);
             return Err(io::Error::other("last sync"));
@@ -95,8 +98,14 @@ fn last_temp_sync_failure_never_replaces_a_target_or_leaves_staging_files() {
         Ok(())
     })
     .unwrap_err();
-    let cause = file_cause(error, &b, 1, "source");
-    assert!(matches!(cause, IdenteditError::Io { path, .. } if Path::new(&path) == b));
+    let failure = edit_failure(error);
+    assert_eq!(failure["status"], "rejected");
+    assert_eq!(failure["error"]["type"], "io_error");
+    assert_eq!(
+        failure["error"]["origins"],
+        json!([{"input":0,"file":b,"pointer":"/files/1","scope":"source"}])
+    );
+    assert!(failure["error"].get("publication").is_none());
     assert_eq!([&a, &b].map(|path| identity(path)), originals);
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
@@ -113,22 +122,162 @@ fn missing_check_identity_only_prevents_a_commit_with_replacements() {
         (Mode::Commit, "new"),
     ] {
         let plan = batch(json!([replace(&a, text), entry(&check, json!([]))]));
-        let mut checked = preflight(&plan, mode).unwrap();
         for reserved in [[0; 16], [0xff; 16]] {
-            checked
+            let CheckedBatch {
+                mut sources,
+                action,
+            } = preflight(&plan, mode).unwrap();
+            sources
                 .iter_mut()
                 .find(|s| s.plan.is_check_only())
                 .unwrap()
                 .identity = LiveIdentity::windows((42, reserved));
-            let result = apply_checked(&checked, mode, &mut |_, _| panic!("unexpected write"));
+            let result = apply_checked(&sources, action, &mut |_, _| panic!("unexpected write"));
             if matches!(mode, Mode::Commit) && text == "new" {
                 let cause = file_cause(result.unwrap_err(), &check, 1, "source");
                 assert!(matches!(cause, IdenteditError::Io { path, source } if
                     Path::new(&path) == check && source.kind() == io::ErrorKind::Unsupported));
             } else {
-                assert_eq!(result.unwrap(), usize::from(text == "new"));
+                assert_eq!(result.unwrap().0, usize::from(text == "new"));
             }
         }
+    }
+}
+
+#[test]
+fn an_all_check_commit_can_save_an_inverse_without_file_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("binary");
+    let undo = dir.path().join("undo");
+    fs::write(&file, [0xff]).unwrap();
+    let plan = batch(json!([entry(&file, json!([]))]));
+    let CheckedBatch {
+        mut sources,
+        action,
+    } = preflight(&plan, Mode::CommitWithInverse(&undo)).unwrap();
+    sources[0].identity = None;
+    let (count, outcome) = apply_checked(&sources, action, &mut |step, _| {
+        assert!(matches!(step, Step::Inverse(_)));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count, 0);
+    let bytes = fs::read(&undo).unwrap();
+    assert_eq!(bytes, plan.encode().unwrap());
+    assert_eq!(
+        json!(outcome),
+        json!({"status":"committed","changed":false,
+        "inverse":{"output":undo,"plan_digest":blake3::hash(&bytes).to_string()}})
+    );
+}
+
+#[test]
+fn an_install_error_does_not_identify_the_file_at_the_plan_output() {
+    for (inverse, competing) in [(false, true), (false, false), (true, true), (true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, output] = ["file", "plan"].map(|name| dir.path().join(name));
+        fs::write(&file, "old").unwrap();
+        let plan = batch(json!([replace(&file, "new")]));
+        let before = identity(&file);
+        let fault = |step| match step {
+            PlanStep::Install if competing => fs::write(&output, "other"),
+            PlanStep::ConfirmInstall => Err(io::ErrorKind::AlreadyExists.into()),
+            _ => Ok(()),
+        };
+        let error = if inverse {
+            execute_with_hook(
+                &plan,
+                Mode::CommitWithInverse(&output),
+                |step, _| match step {
+                    Step::SyncTemp => Ok(()),
+                    Step::Inverse(step) => fault(step),
+                    _ => panic!("unexpected target write"),
+                },
+            )
+            .unwrap_err()
+        } else {
+            plan.publish_with_hook(&output, fault).unwrap_err()
+        };
+        assert!(
+            matches!(&error, IdenteditError::PlanPublication { source, .. }
+            if matches!(source.as_ref(), IdenteditError::Io { source, .. }
+                if source.kind() == io::ErrorKind::AlreadyExists))
+        );
+        let failure = edit_failure(error);
+        assert_eq!(failure["status"], "rejected");
+        assert_eq!(failure["error"]["type"], "io_error");
+        assert_eq!(
+            failure["error"]["publication"],
+            json!({"output":output,"published":null})
+        );
+        let bytes = fs::read(&output).unwrap();
+        if competing {
+            assert_eq!(bytes, b"other");
+        } else {
+            LoadedPlan::decode(&bytes, None).unwrap();
+        }
+        assert_eq!(identity(&file), before);
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inverse_publication_rechecks_entries_before_the_writer_rechecks_bytes() {
+    use std::os::unix::fs::symlink;
+    for redirect in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let [a, b, check, alias, undo] =
+            ["a", "b", "check", "link", "undo"].map(|name| root.join(name));
+        fs::write(&a, "old").unwrap();
+        fs::write(&b, "old").unwrap();
+        fs::write(&check, [0xff]).unwrap();
+        symlink(&root, &alias).unwrap();
+        let operand = alias.join("check");
+        let plan = batch(json!([
+            replace(&a, "A"),
+            replace(&b, "B"),
+            entry(&check, json!([])),
+            entry(&operand, json!([]))
+        ]));
+        let ids = [&a, &b].map(|file| identity(file));
+        let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, file| {
+            if step == Step::SyncTemp && file == b {
+                if redirect {
+                    fs::remove_file(&alias)?;
+                    let other = root.join("other");
+                    fs::create_dir(&other)?;
+                    fs::write(other.join("check"), [0xff])?;
+                    symlink(other, &alias)?;
+                } else {
+                    fs::write(&check, [0xfe])?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        let failure = edit_failure(error);
+        assert_eq!(failure["status"], "rejected");
+        let error = &failure["error"];
+        let (kind, file, pointer, scope) = if redirect {
+            ("path_changed", &operand, "/files/3", "entry")
+        } else {
+            ("precondition_failed", &check, "/files/2", "source")
+        };
+        assert_eq!(error["type"], kind);
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"file":file,"pointer":pointer,"scope":scope}])
+        );
+        assert_eq!(
+            error["publication"],
+            json!({"output":undo,"published":!redirect})
+        );
+        assert_eq!(undo.is_file(), !redirect);
+        assert_eq!([&a, &b].map(|file| identity(file)), ids);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
     }
 }
 
@@ -235,8 +384,14 @@ fn a_reused_temporary_name_is_neither_installed_nor_cleaned_up() {
 
 fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<()>) -> Value {
     let error = execute_with_hook(plan, Mode::Commit, hook).unwrap_err();
+    edit_failure(error)
+}
+
+fn edit_failure(error: IdenteditError) -> Value {
+    let error = error.into_edit_failure();
     let failure: Value = serde_json::from_str(&crate::cli::render_error_response(&error)).unwrap();
     for field in [
+        "inverse",
         "changed",
         "would_change",
         "locations",
@@ -248,6 +403,120 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
         assert!(failure.get(field).is_none(), "{failure}");
     }
     failure
+}
+
+#[test]
+fn an_inverse_survives_rejection_and_both_recovery_outcomes() {
+    for (index, block_restore, status) in [
+        (0, false, "rejected"),
+        (1, false, "rolled_back"),
+        (1, true, "rollback_failed"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let [a, b, undo] = ["a", "b", "undo"].map(|name| root.join(name));
+        fs::write(&a, "old").unwrap();
+        fs::write(&b, "old").unwrap();
+        let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
+        let fail_at = [&a, &b][index];
+        let mut saved = Vec::new();
+        let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, path| {
+            if step == Step::Install {
+                if path == a {
+                    saved = fs::read(&undo)?;
+                    LoadedPlan::decode(&saved, None).unwrap();
+                }
+                if path == fail_at {
+                    return Err(io::Error::other("install failure"));
+                }
+            }
+            if block_restore && step == Step::Restore {
+                return Err(io::Error::other("recovery failure"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        let failure = edit_failure(error);
+        assert_eq!(failure["status"], status);
+        assert_eq!(
+            failure["error"]["publication"],
+            json!({"output":undo,"published":true})
+        );
+        assert_eq!(failure["error"]["type"], "io_error");
+        assert!(
+            failure["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("install failure")
+        );
+        assert_eq!(
+            failure["error"]["origins"],
+            json!([{
+                "input":0,"file":fail_at,"pointer":format!("/files/{index}"),"scope":"source"
+            }])
+        );
+        if index == 0 {
+            assert!(failure.get("restored").is_none());
+        } else if block_restore {
+            assert_eq!(failure["restored"], json!([]));
+            assert_eq!(failure["unresolved"], json!([a]));
+        } else {
+            assert_eq!(failure["restored"], json!([a]));
+            assert!(failure.get("unresolved").is_none());
+        }
+        assert_eq!(fs::read(&undo).unwrap(), saved);
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            if block_restore { "A" } else { "old" }
+        );
+        assert_eq!(fs::read(&b).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    }
+}
+
+#[test]
+fn the_same_inverse_can_pass_after_failed_recovery_or_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let [file, undo, other] = ["a", "undo", "other"].map(|name| root.join(name));
+    fs::write(&file, "old").unwrap();
+    let plan = batch(json!([replace(&file, "new")]));
+    let mut reader = None;
+    let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, _| {
+        if step == Step::SyncInstall {
+            reader = Some(ApplyTarget::direct(&file).lock(LockMode::Shared).unwrap());
+            return Err(io::Error::other("sync failure"));
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    drop(reader);
+    let failure = edit_failure(error);
+    assert_eq!(failure["status"], "rollback_failed");
+    assert_eq!(failure["unresolved"], json!([file]));
+    assert!(
+        failure["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("sync failure")
+    );
+    assert_eq!(
+        failure["error"]["publication"],
+        json!({"output":undo,"published":true})
+    );
+    let saved = fs::read(&undo).unwrap();
+    let loaded = LoadedPlan::decode(&saved, None).unwrap();
+    let preview = execute(&loaded.plan, Mode::Preview).unwrap();
+    assert_eq!(preview.text[0].before, "new");
+    assert_eq!(preview.text[0].after, "old");
+
+    fs::write(&file, "old").unwrap();
+    let receipt = json!(execute(&plan, Mode::CommitWithInverse(&other)).unwrap());
+    assert_eq!(receipt["status"], "committed");
+    let after_commit = execute(&loaded.plan, Mode::Preview).unwrap();
+    assert_eq!(after_commit.text[0].before, preview.text[0].before);
+    assert_eq!(after_commit.text[0].after, preview.text[0].after);
+    assert_eq!(fs::read(&file).unwrap(), b"new");
 }
 
 #[test]
