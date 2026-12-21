@@ -144,19 +144,27 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
             inputs.reverse();
         }
         fs::write(&request, inputs[0].to_string()).unwrap();
-        let output = run_identedit_with_stdin(
-            &[
+        let run = |command, options: &[&str]| {
+            let args = [
                 "guarded",
-                "patch",
+                command,
                 "--request",
                 request.to_str().unwrap(),
                 "--request",
                 "-",
-            ],
-            &inputs[1].to_string(),
-        );
-        assert!(output.status.success(), "{output:?}");
-        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+            ];
+            plan::receipt(run_identedit_with_stdin(
+                &[&args[..], options].concat(),
+                &inputs[1].to_string(),
+            ))
+        };
+        let saved = dir.path().join("change.plan");
+        let path = saved.to_str().unwrap();
+        let preview = (!swapped).then(|| {
+            run("plan", &["-o", path]);
+            plan::receipt(run_identedit(&["guarded", "preview", path]))
+        });
+        let receipt = run("patch", &[]);
         assert_eq!(receipt["status"], "committed");
         assert_eq!(receipt["checked_files"], 3);
         assert_eq!(receipt["change_count"], 2);
@@ -170,9 +178,29 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         }
         let diff = receipt["diff"]["text"].as_str().unwrap();
         assert!(diff.contains("+A\n") && diff.contains("+B\n"));
-        assert_eq!(fs::read(&a).unwrap(), b"A\nA\nsecond\nthree\n");
-        assert_eq!(fs::read(&b).unwrap(), b"B\ntwo\nthree\n");
-        assert_eq!(fs::read(&check).unwrap(), [0xff]);
+        let verify = || {
+            assert_eq!(fs::read(&a).unwrap(), b"A\nA\nsecond\nthree\n");
+            assert_eq!(fs::read(&b).unwrap(), b"B\ntwo\nthree\n");
+            assert_eq!(fs::read(&check).unwrap(), [0xff]);
+        };
+        verify();
+        if let Some(preview) = preview {
+            fs::remove_file(&request).unwrap();
+            for file in [&a, &b] {
+                fs::remove_file(file).unwrap();
+                fs::write(file, "one\ntwo\nthree\n").unwrap();
+            }
+            let digest = preview["plan_digest"].as_str().unwrap();
+            let applied = plan::receipt(run_identedit(&[
+                "guarded", "apply", path, "--expect", digest,
+            ]));
+            assert_eq!(applied, receipt);
+            assert_eq!(preview["would_change"], applied["changed"]);
+            for field in ["checked_files", "change_count", "locations", "diff"] {
+                assert_eq!(preview[field], applied[field]);
+            }
+            verify();
+        }
     }
 }
 

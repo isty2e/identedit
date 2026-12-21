@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ use super::compose::{BoundEdits, Fragments};
 use super::invalid;
 pub(crate) use super::request::Origin;
 use super::request::{Base, EditPosition, FilePosition, Input, InputSummary, TextEdit};
-use super::source::{BaseToken, Binding, FileIdentity, SourceSnapshot};
+use super::source::{BaseToken, Binding, DuplicateKey, SourceSnapshot};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 use crate::provider::GrammarPolicy;
@@ -122,7 +122,7 @@ struct Group {
 }
 
 #[derive(Default)]
-pub(crate) struct SeenSources(HashMap<FileIdentity, FilePosition>);
+pub(crate) struct SeenSources(HashMap<DuplicateKey, FilePosition>);
 
 impl SeenSources {
     pub(crate) fn check(
@@ -231,7 +231,8 @@ impl FixedPlan {
         self.sources.values()
     }
 
-    pub(crate) fn source(&self, resolved: &Path) -> &PlannedSource {
+    #[cfg(test)]
+    pub(crate) fn source(&self, resolved: &std::path::Path) -> &PlannedSource {
         &self.sources[resolved]
     }
 
@@ -341,11 +342,7 @@ impl PlannedSource {
         })
     }
 
-    fn replay(
-        &self,
-        snapshot: &SourceSnapshot,
-        inverse: Option<&mut Vec<Splice>>,
-    ) -> Result<Option<String>, IdenteditError> {
+    pub(crate) fn verify_input(&self, snapshot: &SourceSnapshot) -> Result<(), IdenteditError> {
         if snapshot.binding != *self.binding() {
             return Err(IdenteditError::PathChanged {
                 path: self.binding().file.display().to_string(),
@@ -354,6 +351,15 @@ impl PlannedSource {
         if snapshot.base != self.base {
             return Err(self.version_mismatch(snapshot));
         }
+        Ok(())
+    }
+
+    fn replay(
+        &self,
+        snapshot: &SourceSnapshot,
+        inverse: Option<&mut Vec<Splice>>,
+    ) -> Result<Option<String>, IdenteditError> {
+        self.verify_input(snapshot)?;
         let Action::Text {
             splices, result, ..
         } = &self.action

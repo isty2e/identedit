@@ -13,6 +13,9 @@ use crate::hash::{ContentHash, hash_bytes};
 #[cfg(windows)]
 use crate::windows_file;
 
+#[cfg(any(test, feature = "guarded"))]
+pub(super) mod staged;
+
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
@@ -342,22 +345,25 @@ fn create_temp_file_adjacent(path: &Path) -> Result<(PathBuf, File), IdenteditEr
     })
 }
 
-fn resolve_parent_directory(path: &Path) -> PathBuf {
+fn resolve_parent_directory(path: &Path) -> &Path {
     match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     }
+}
+
+#[cfg(unix)]
+pub(super) fn open_parent_directory(path: &Path) -> Result<File, IdenteditError> {
+    let parent = resolve_parent_directory(path);
+    File::open(parent).map_err(|error| IdenteditError::io(parent, error))
 }
 
 pub(super) fn sync_parent_directory(path: &Path) -> Result<(), IdenteditError> {
     #[cfg(unix)]
     {
-        let parent = resolve_parent_directory(path);
-        let directory_handle =
-            File::open(&parent).map_err(|error| IdenteditError::io(&parent, error))?;
-        directory_handle
+        open_parent_directory(path)?
             .sync_all()
-            .map_err(|error| IdenteditError::io(&parent, error))
+            .map_err(|error| IdenteditError::io(resolve_parent_directory(path), error))
     }
 
     #[cfg(not(unix))]

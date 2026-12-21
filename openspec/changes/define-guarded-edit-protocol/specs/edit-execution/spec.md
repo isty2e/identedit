@@ -18,7 +18,7 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 - **THEN** apply rejects the stale plan and reports no committed effect
 
 ### Requirement: Match lock access to the requested action
-Preview and check-only sources SHALL use shared locks without requiring write access. A text commit SHALL acquire an exclusive lock before checking the effect, even when all edits cancel out. Contention SHALL fail preflight without writing. The transaction SHALL hold all source locks, including check-only locks, until commit or recovery finishes and then release them. No lock SHALL carry over from preview to commit.
+Preview and check-only sources SHALL use shared locks without requiring write access. A text commit SHALL acquire an exclusive lock before checking the effect, even when all edits cancel out. Contention for a source lock SHALL fail preflight without writing. The transaction SHALL hold all source locks, including check-only locks, until commit or recovery finishes and then release them. No lock SHALL carry over from preview to commit.
 
 #### Scenario: Another reader holds a shared lock
 - **WHEN** a cooperating reader holds a shared lock on a source the caller can read and write
@@ -100,10 +100,60 @@ For each text file, preview and commit reports with locations SHALL project one 
 - **WHEN** a saved inverse inserts three contributions from X, Y and X at the same offset and all three fit in the report
 - **THEN** preview and commit show three locations at that offset in order X, Y, X and count the changed file once
 
-### Requirement: Report failure at the effect boundary
-The executor SHALL check the whole batch before the first target mutation and recheck affected paths and versions before each write. It SHALL distinguish `rejected` before any target mutation, `rolled_back` after verified restoration and `rollback_failed` when restoration is incomplete or uncertain. It SHALL stop on write failure, attempt safe recovery, and identify affected paths and unresolved effects. Failures SHALL NOT carry success flags.
+### Requirement: Prepare the whole batch before replacing any target
+Before staging, the executor SHALL establish every locked source’s identity. It SHALL stage all replacements, then open each directory that needs syncing with all source and staged files open. After preparation and any inverse publication but before the first replacement, it SHALL verify that each spelling resolves to its bound path, which still names the locked file whose complete bytes match the plan. Failure or uncertainty SHALL reject the batch without replacing a target.
 
-#### Scenario: Failure after the first write
-- **WHEN** a second write fails after the first succeeded
-- **THEN** the executor reports `rolled_back` only if it can establish restoration of all effects
-- **AND** if another writer replaced the first result, recovery leaves that work intact and reports `rollback_failed` with the unresolved path
+#### Scenario: The last replacement cannot be prepared
+- **WHEN** A and B pass preflight but the executor cannot prepare B after preparing A
+- **THEN** the command reports `rejected` and replaces neither target, even temporarily
+
+#### Scenario: Staging succeeds but a directory cannot be opened for sync
+- **WHEN** both replacements are ready but the executor cannot open B’s parent directory for a required sync with all source and staged files still open
+- **THEN** the command reports `rejected` and leaves A and B untouched
+
+#### Scenario: A condition changes during preparation
+- **WHEN** C changes while the executor prepares the last of two replacements A and B, and C still differs at the batch recheck
+- **THEN** the command rejects the batch without replacing A or B, whether C is check-only or has edits that cancel out
+
+#### Scenario: A check-only file has no usable identity
+- **WHEN** an edit would change A but the executor cannot establish the identity of check-only C
+- **THEN** the edit is rejected before preparation even if C’s bytes match
+- **AND** that missing identity alone does not prevent preview or a commit with no replacements
+
+### Requirement: Guard each target replacement
+The executor SHALL replace only text whose bytes change. Immediately before each forward replacement it SHALL recheck every spelling of that target, its original bytes and whether the bound path still names the locked file. It SHALL stop without replacing that target if any check fails or cannot establish a match.
+
+#### Scenario: Same bytes in a new file during commit
+- **WHEN** another file takes the locked target’s place before its final check, with the same bytes, size and modification time
+- **THEN** the executor leaves the new file intact and attempts safe recovery of any earlier writes
+
+#### Scenario: A later target changes after the batch recheck
+- **WHEN** A has been replaced and the final check of B finds different bytes in the same locked file
+- **THEN** the executor leaves B intact and attempts to restore A
+
+### Requirement: Identify visible writes after a rename error
+If a forward rename reports an error, the executor SHALL compare the destination’s identity with that of the held staged file. It SHALL include that replacement in recovery if and only if the identities match. Complete accounting assumes that a rename reporting an error either made no change or left the staged file identifiable at the destination until this check.
+
+#### Scenario: A rename takes effect but reports an error
+- **WHEN** A has been replaced, renaming B reports an error and B now names the held staged file
+- **THEN** the executor stops and attempts to restore B and then A, preserving the rename error as the cause
+
+### Requirement: Report failure at the effect boundary
+On transaction failure the executor SHALL stop forward writes and report the cause without success flags. It SHALL report `rejected` if no target replacement became visible. Otherwise it SHALL attempt safe recovery in reverse order and account for each visible replacement exactly once by bound path, as restored or unresolved. It SHALL report `rolled_back` if all were verifiably restored and `rollback_failed` otherwise.
+
+#### Scenario: Failure before the second replacement
+- **WHEN** A has been replaced and the second write fails before replacing B
+- **THEN** recovery covers only A
+
+#### Scenario: Failure after the second replacement
+- **WHEN** A and then B have been replaced and syncing B’s directory fails
+- **THEN** recovery covers B and then A
+- **AND** if both restorations succeed and verify, the executor reports `rolled_back` with the sync error
+
+### Requirement: Preserve intervening changes during recovery
+Immediately before restoring a bound path the executor SHALL verify both the identity of the file it installed there and the exact proposed bytes. A mismatch or missing proof SHALL leave that path untouched and unresolved. A failed restoration or inability to verify the original bytes afterward SHALL also leave the path unresolved. Recovery SHALL continue for other paths where safe.
+
+#### Scenario: Another writer installs identical text
+- **WHEN** both A and B became visible, commit failed and another writer replaced B with a different file containing the same proposed bytes
+- **THEN** recovery leaves B intact and still attempts to restore A
+- **AND** if A is restored, the failure reports `rollback_failed` with A restored and B unresolved

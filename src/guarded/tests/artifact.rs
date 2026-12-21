@@ -1,26 +1,7 @@
-use std::process::Command;
-
 use super::*;
 
 #[test]
-fn handoff_without_requests() {
-    const PLAN: &str = "IDENTEDIT_TEST_HANDOFF_PLAN";
-    if let Some(path) = std::env::var_os(PLAN) {
-        let plan = LoadedPlan::decode(&fs::read(path).unwrap(), None)
-            .unwrap()
-            .plan;
-        let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
-        assert_eq!(receipt["checked_files"], 2);
-        let locations = &receipt["locations"]["entries"];
-        assert_eq!(locations[0]["origin"]["input"], 1);
-        assert_eq!(
-            locations[1]["origin"],
-            json!({"input":0,"pointer":"/files/0/edits/0"})
-        );
-        assert_eq!(locations[1]["span"], json!({"start":3,"end":3}));
-        return;
-    }
-
+fn saved_plan_retains_origins_and_utf8_byte_spans() {
     let dir = tempfile::tempdir().unwrap();
     let [file, binary, artifact] = ["text", "binary", "plan"].map(|s| dir.path().join(s));
     fs::write(&file, "α\n\n").unwrap();
@@ -41,16 +22,15 @@ fn handoff_without_requests() {
         serde_json::to_value(after).unwrap()
     );
 
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "guarded::tests::artifact::handoff_without_requests",
-        ])
-        .env(PLAN, artifact)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(child.status.success(), "{child:?}");
+    let receipt = serde_json::to_value(execute(&loaded.plan, Mode::Commit).unwrap()).unwrap();
+    assert_eq!(receipt["checked_files"], 2);
+    let locations = &receipt["locations"]["entries"];
+    assert_eq!(locations[0]["origin"]["input"], 1);
+    assert_eq!(
+        locations[1]["origin"],
+        json!({"input":0,"pointer":"/files/0/edits/0"})
+    );
+    assert_eq!(locations[1]["span"], json!({"start":3,"end":3}));
     assert_eq!(fs::read_to_string(file).unwrap(), "changed\n\n");
     assert_eq!(fs::read(binary).unwrap(), [0xff]);
 }

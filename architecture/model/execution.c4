@@ -10,7 +10,9 @@ model {
       description """
         Both paths enter with a [[plans.fixed]]. Recheck every spelling and check for duplicates on the opened files before locking each one. Use device and inode on Unix. On Windows, use the volume and 128-bit file ID. If Windows returns a reserved ID, fall back to canonical paths for duplicate detection. Do not persist these identities in the plan.
 
-        Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch before writing. Observations use these buffers but do not decide admission.
+        Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch. Observations use these buffers but do not decide admission.
+
+        If a commit will replace any target, require a usable identity for every locked source, including checks and unchanged text, before preparation. Preview and commits without replacements do not require this proof.
 
         For a commit requesting inverse output, use [[plans.inverse]] to collect text edits during rendering and carry over each verified check. Discard all contributions if any source fails. Preflight never publishes a plan.
       """
@@ -33,33 +35,37 @@ model {
       description """
         - `lock: Shared(FileLock) | Exclusive(FileLock)`
         - `binding: &PlannedSource`
-        - `originalIdentity: LiveIdentity`
+        - `originalIdentity: Known(LiveIdentity) | Unavailable`
         - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions)`
 
         Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still request observations.
 
-        Borrow all operand spellings from the admitted plan. Recheck resolution and expected state before each write. Report the failing spelling and use path-bound source tokens for version mismatches.
+        Borrow all operand spellings from the admitted plan. A duplicate key is not a live identity. A reserved Windows file ID gives no evidence that a path still names the locked object. Report a failing spelling as supplied and stale bytes with path-bound source tokens.
       """
     }
 
     writer = operation "Commit or recover" {
       summary "Replace changed files. Stop on failure and undo visible writes where safe."
       description """
-        If the batch requests a save, publish the complete inverse through [[plans.codec]] before any replacement, even for a no-op. A save error stops the edit. Keep the publication result separate from the target outcome through recovery.
+        Check each changed file’s spellings and locked identity before staging it. Prepare and sync all replacements beside their targets. Keep each temporary name, open file and identity with a reference to the checked text. With all files still open, check access to each directory that needs syncing. Preparation failure leaves all targets untouched and publishes nothing.
 
-        Record each staged replacement as soon as it becomes visible, before directory sync. If no installed guard can be established, mark the path unresolved instead of attempting a blind reversal. Respect observed competing writes. Advisory locks do not provide a global filesystem snapshot.
+        Publish any requested inverse through [[plans.codec]] now, even for a no-op. A save error stops the edit. Keep publication evidence separate from the target outcome.
+
+        If there are replacements, recheck the full [[execution.checked]] under the original locks: all spellings, live identities and complete versions. Finish with the first target. Repeat that check on each later target just before its turn. This does not provide a global snapshot.
+
+        Check each temporary name against its held file before rename. Record each visible replacement in [[execution.undo]] before directory sync. If rename reports an error, include the replacement only if the destination identifies the held file. On any failure, stop installing, discard unused preparations and recover the installed prefix.
       """
     }
 
     undo = live "UndoEntry" {
-      summary "checked source · installed identity or unresolved"
+      summary "checked text · held replacement and identity"
       description """
-        - `source: &CheckedSource`
-        - `installed: LiveIdentity | Unverified`
+        - `source: &CheckedSource` (changed text only)
+        - `installed: Held(handle, LiveIdentity)`
 
-        Keep a reference to the checked source when a replacement becomes visible. Restore the original bytes and permissions only if the installed identity and proposed bytes still match. Both buffers belong to the same source.
+        Borrow the original bytes, permissions and proposed bytes from the checked text. The staged handle follows the file across rename, preserving identity without granting exclusive access. The source lock stays on the old object.
 
-        Unwind in reverse order. Skip any unverified or contested path and continue with independent restorations. A full inverse expects the entire result and cannot replace this log.
+        Unwind in reverse order. Exclusively lock the installed file at the bound location and verify its identity and proposed bytes before restoring. An unavailable lock or a failed comparison leaves the entry unresolved. Continue with independent restorations. A full inverse expects the entire result and cannot replace this log.
       """
     }
 
@@ -67,10 +73,10 @@ model {
       summary "committed · rejected · restored · unresolved"
       description """
         - `Committed(EffectFacts) | Rejected(cause)`
-        - `RolledBack(cause, restored)`
-        - `RollbackFailed(cause, restored, unresolved)`
+        - `RolledBack(cause, restored: NonEmpty<ResolvedPath>)`
+        - `RollbackFailed(cause, restored: ResolvedPath[], unresolved: NonEmpty<ResolvedPath>)`
 
-        These outcomes describe target mutation. Pass publication evidence separately to [[reports.render]]. A failure before the first target effect is a rejection even if the inverse was published. After failure verify the original bytes at each affected path; mark uncertain or contested paths unresolved. A lost receipt is not a fifth outcome.
+        Pass publication evidence separately to [[reports.render]]. A failure with no visible target replacements is a rejection even if the inverse was published. Otherwise classify each log entry once: restored after successful reversal and verification of the original bytes, unresolved on any failure or uncertainty. Preserve the original cause. A lost receipt is not a fifth outcome.
       """
     }
 
