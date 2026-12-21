@@ -72,7 +72,7 @@ impl ErrorBody {
 
 pub fn render_error_response(error: &IdenteditError) -> String {
     #[cfg(any(test, feature = "guarded"))]
-    if let IdenteditError::GuardedFailure { source, outcome } = error {
+    if let IdenteditError::GuardedFailure { outcome, .. } = error {
         #[derive(Serialize)]
         struct Failure<'a> {
             #[serde(flatten)]
@@ -80,9 +80,7 @@ pub fn render_error_response(error: &IdenteditError) -> String {
             #[serde(flatten)]
             cause: ErrorResponse,
         }
-        let mut cause = error_response(source);
-        // Legacy retry instructions cannot account for a partially restored batch.
-        cause.error.suggestion = None;
+        let cause = error_response(error);
         return serde_json::to_string_pretty(&Failure { outcome, cause })
             .unwrap_or_else(|_| SERIALIZATION_FALLBACK.to_string());
     }
@@ -93,12 +91,15 @@ pub fn render_error_response(error: &IdenteditError) -> String {
 fn error_response(error: &IdenteditError) -> ErrorResponse {
     match error {
         #[cfg(any(test, feature = "guarded"))]
-        IdenteditError::GuardedFailure { source, .. } => error_response(source),
-        #[cfg(any(test, feature = "guarded"))]
-        IdenteditError::GuardedInput { source, origins } => {
+        IdenteditError::GuardedFailure { source, .. }
+        | IdenteditError::GuardedInput { source, .. } => {
             let mut response = error_response(source);
-            response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
-            response.error.origins = origins.clone();
+            // Legacy handles and retry instructions do not apply to guarded commands.
+            response.error.suggestion = None;
+            if let IdenteditError::GuardedInput { origins, .. } = error {
+                response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
+                response.error.origins = origins.clone();
+            }
             response
         },
         IdenteditError::EditRequestContext { source, request_pointers } => {

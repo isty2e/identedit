@@ -56,11 +56,11 @@ For each nonempty code hit, show `covering_lines: [first, last]` beside `referen
 
 `read` and the binder share one source observation: resolved path, raw bytes and a versioned, domain-separated BLAKE3 token over the length-delimited path and full bytes. Derive displayed text, line boundaries, provider input and the token from that buffer. Do not hash normalized newlines or re-open the path to populate a reference. A page from another version cannot extend this observation.
 
-Require `base` (`--base TOKEN` or `--current`) for every source, including text move destinations. A token can accompany a query as well as a reference. `current` explicitly chooses the source at binding; it cannot qualify bare coordinates or an observed node. Resolve references by the exact ordered span list, subject and identity on the matching version. Check queries for uniqueness and every provided anchor at its original line. `LINE:HASH` uses the existing eight hex digits excluding the terminator; it cannot attest to earlier interior text. Never infer `current` from a missing or failed guard.
+Require `base` (`--base TOKEN` or `--current`) for every source, including text move destinations. A token can accompany a query as well as a reference. `current` explicitly chooses the source at binding; it cannot qualify bare line numbers or an observed node. Resolve references by the exact ordered span list, subject and identity on the matching version. Check queries for uniqueness and every provided anchor at its original line. `LINE:HASH` uses the existing eight hex digits excluding the terminator; it cannot attest to earlier interior text. Never infer `current` from a missing or failed guard.
 
 ### 3. Compose before lowering to effects
 
-Use [edit composition](specs/edit-composition/spec.md). Combine inputs by concatenation, preserving order, duplicates and origins. A text move's `destination` is a zero-based index into its own request's `files` array. Resolve that reference and check the address form against the referenced entry's base before grouping. Keep the input ordinal with the index. An alias in another entry cannot supply a missing base or authorize a numeric address under `current`.
+Use [edit composition](specs/edit-composition/spec.md). Combine inputs by concatenation, preserving order, duplicates and origins. A text move's `destination` is a zero-based index into its own request's `files` array. Resolve that reference and check the address form against the referenced entry's base before grouping. Keep the input ordinal with the index. An alias in another entry cannot supply a missing base or authorize a bare line number under `current`.
 
 Group by resolved path, conjoin all conditions and bind one snapshot per file. Expand both ends of each text move on those originals. An empty edits list contributes a check. Only after expansion can a file with no edits be classified as check-only and skip decoding. A text operation with no net change still has claims, locations and reporting scope. Reject an empty batch. Regrouping inputs cannot change acceptance; permuting independent edits can change provenance but not effect. Do not deduplicate repeated writes.
 
@@ -68,7 +68,7 @@ Separate **what was read** from **what is claimed** and **what changed**. For ex
 
 #### Select once, then interpret the operation
 
-Resolve a code name, configuration path, kind/name query or observed reference on the bound original. The provider first identifies **which occurrence** the address selects, then interprets the operation on that subject. With the same source and provider, substituting another address for the same subject must preserve support, refusal, claimed writes and output bytes. The input position in an error still belongs to the actual request.
+Resolve a code name, configuration path, kind/name query or observed reference on the bound original. The provider first identifies **which occurrence** the address selects, or where explicit creation could add a missing key. It then checks the operation on that subject. With the same source and provider, substituting another address for the same subject must preserve support, refusal, claimed writes and output bytes. The input position in an error still belongs to the actual request.
 
 For each file, use the same provider for structural reads and edits. A `NodeRef` carries `{spans, subject, identity}` under the file's base. The subject is `Syntax(kind)` for code or `Config(role, shape)` for settings. A `Member` is a key–value entry, an `Element` a sequence item and a `Root` a document. Each can hold a scalar, mapping or sequence. Only members have key names.
 
@@ -91,13 +91,7 @@ Expose one reference per displayed occurrence. A kind/name selector on a configu
 
 The provider derives a member's optional name from the key, independently of its reference. In YAML use the text of a directly written scalar, before converting it to a number, boolean or null. Decode escapes, folding, indentation and trailing line breaks in the original context. Omitted keys, collections and aliases supply no scalar text of their own. Keep these members in the list, but exclude them from name filters. A decoded empty string is a name.
 
-Keep code names intact. A configuration path starts at a document root and follows zero or more typed segments. With no segments, lookup returns that root. Spell this path `[]` in text, as in `--current --config-path '[]'`. A missing path or blank string is not a root query. `[""]` names an empty key, `[0]` selects the first element and `["0"]` names a key. In a multi-document YAML stream, select the document before using `[]`; the operation cannot pick a document by its shape.
-
-For nonempty paths follow the [format-specific path and creation rules](../../../skills/identedit/references/config-path-patching.md#path-syntax). Normalize the path-only `ReplaceOrCreate` to `Replace` on a match before checking operation support. Only a nonempty missing suffix with explicit creation can bind an insertion site, including in a supported empty document. The site exists only during planning.
-
-A path is a query, not an occurrence ID. Require a unique match at each step before descending or creating. In `{"a":{"x":1},"a":{"y":2}}`, `a.y` fails at `a`. A reference to `y` in the second branch needs no path lookup. Bind it directly on its observed base. The provider must be able to distinguish that occurrence and check the edit; ambiguity or provider failure never means absence.
-
-In `{"a":1,"a":1}` the two members remain distinct despite equal keys and values. Use the same local occurrence for every address selecting one entry. Discard those local identities after checking claims and fixing the effects.
+A path is a query, not an occurrence ID. In `{"a":1,"a":1}` the two members remain distinct despite equal keys and values. A reference can select either one. A name filter lists both, but an edit by name or path is ambiguous.
 
 Role and shape determine the meaning of the operation. The provider must also be able to express it on this original while preserving unrelated entries. A single range does not guarantee support, and several ranges do not by themselves prevent it. Reject the batch if the operation cannot be realized in full.
 
@@ -107,11 +101,54 @@ Role and shape determine the meaning of the operation. The provider must also be
 | Code syntax node | Raw replace, delete, insert before/after, scoped regex, or move with literal affixes. These operations act on the selected syntax, not its parent. |
 | Mapping member or sequence element | Replace one value or delete the whole entry with the required separators. |
 | Sequence, whether at the root or held by an entry | Append one element. A scalar or mapping has no sequence tail. |
-| Creation site | Create the missing suffix in a supported mapping or empty document. |
+| Creation site | Add a nonempty suffix of keys to a supported mapping, or start the first mapping in a file without a document. |
 | File start/end | Insert literal bytes or locate a move destination. Both boundaries name one gap in an empty file. |
 | Whole file | Move without decoding the source as text. Reserve both paths. |
 
 In `{"plugins":["a"]}`, `plugins` is one member with a sequence value. Replacing it changes only `["a"]`, deleting it removes the member, and appending adds to the sequence. The string inside is a separate, unnamed element. A root can supply a traversal or creation context, or a tail if it is a sequence. It has no parent entry to replace or delete.
+
+#### Configuration requests
+
+Use `--symbol` for code names and `--config-path` for settings. Like `--symbol`, `read --mode node --config-path` resolves one existing occurrence per file before paging. It returns the usual reference and base. Apply the same path and any document index independently to each file. A read with `--base` takes just one file. `plan` and `patch` share the lookup.
+
+```sh
+identedit read --mode node --config-path 'services[0]["sidecar.port"]' app.yaml
+identedit patch app.yaml --current --config-path 'services[0]["sidecar.port"]' --replace 9090
+```
+
+The second command deliberately looks up the path afresh. To edit the version you inspected, pass its `--base TOKEN` instead of `--current`. The JSON equivalent of the fresh request is:
+
+```json
+{"version":1,"files":[{"file":"app.yaml","base":"current","edits":[
+  {"target":{"config_path":{"path":["services",0,"sidecar.port"]}},"op":{"type":"replace","text":"9090"}}
+]}]}
+```
+
+Parse the [CLI path expression](../../../skills/identedit/references/config-path-patching.md#path-syntax) once. JSON takes the segments directly: strings are literal keys and nonnegative integers are zero-based sequence indices. No other segment type is valid. This avoids quoting a path expression inside a JSON string. `[]` selects the root (CLI: `--config-path '[]'`), `[""]` an empty key, `[0]` the first element and `["0"]` a numeric-looking key. Reject a missing path, a CLI expression containing nothing but whitespace or a JSON `path` that is not an array. `--kind member --name GLOB` searches the whole file by glob. Use a path or reference for a literal key such as `*`.
+
+For an existing setting, its role and shape determine which operations apply: `--replace`, `--delete` or `--append` (`replace`, `delete`, `append` in JSON). Only a path accepts `--replace-or-create` (`replace_or_create`). A separate verb avoids a creation switch on unrelated operations. Each value-taking verb accepts `TEXT` or its `-file PATH` form, including `-` for stdin. In JSON, `text` is a string containing one value in the target format. Preserve the supplied spelling for the format checks. A reference still needs its own observed base.
+
+#### Resolve paths on the original
+
+Walk one direct child at a time. Compare keys with the same decoded names used by the reader, including the distinction between an empty and an omitted key. Resolve indices in the original sequence. If the requested key occurs more than once at any step, stop: `a.y` is ambiguous in `{"a":{"x":1},"a":{"y":2}}` even though only one branch contains `y`. An exact reference to that `y` needs no path lookup.
+
+Build parent links and ordered children as the provider visits each entry. Keep them with its source locations during binding. A filtered row number, a key and even the full span list can each lose identity. Find the value, deletion ranges or tail from the selected occurrence, never by reconstructing a path or searching for a matching span. Neither the read response nor the fixed plan needs the parent links.
+
+**YAML document scope.** `--document-index N` selects one existing YAML document, counting from zero. It belongs to the path, as in `{"config_path":{"document_index":1,"path":[]}}`. Reject it for other formats or addresses and reject an out-of-range index. Document and sequence indices are query steps, valid under `current`. With an index, search only the selected document. With just one document, the index is optional.
+
+- With multiple documents, require an index for `[]` and for every `replace_or_create`, even on a hit. The caller must choose where a missing key would go. Otherwise an attempt to add it to one document could overwrite the only existing copy in another.
+- For other queries across multiple documents, omit the index only if one document has a complete match and every other document demonstrably lacks that path. A missing key, an out-of-range element or a value of the wrong shape for the next step rules out that branch. Ambiguity or an inability to evaluate a branch invalidates the search. No matches means lookup failed, not permission to create.
+- For example, `spec.replicas` can match one document when another has `spec: null`. But `plugins: false` and `plugins: []` both match `plugins`. Appending cannot choose the second document.
+
+**Creation.** Within the chosen scope, normalize `replace_or_create` to `replace` on a match before checking operation support. On a missing key, retain the original parent and the remaining segments. Create only if the parent is a [supported mapping](../../../skills/identedit/references/config-path-patching.md#rules) and the whole missing suffix consists of keys. Existing sequence elements can be traversed. Never invent a sequence, extend one by index or turn an existing scalar into a mapping.
+
+| Original input | Root lookup (`[]`) | Creating a first key |
+| --- | --- | --- |
+| Empty or comment-only TOML | Existing mapping | Use that mapping |
+| Empty JSON input (optional BOM and JSON whitespace) or YAML stream with no documents | No root or reference | Start a mapping at EOF, preserving existing bytes; no document index |
+| YAML `---` with no content, or a scalar such as `null` | Existing scalar | Reject descent |
+
+Count YAML documents, not parser wrappers. An [explicit empty document](https://yaml.org/spec/1.2.2/#914-explicit-documents) has an [empty scalar](https://yaml.org/spec/1.2.2/#72-empty-nodes). A [standalone `...`](https://yaml.org/spec/1.2.2/#92-streams) does not contribute a document or advance the index. A parse failure never proves absence. To start a mapping, require a recognized document-free input in an existing file and a nonempty path of keys. Include any needed line break in the insertion, even after a final comment without a newline.
 
 #### Move lines or code
 
@@ -188,10 +225,10 @@ A line replacement supplies logical lines. A code edit specifies only which text
 
 Expand regex captures against the original selected text, including strings and comments. Retain each match span, not a replacement of the enclosing function. Reject invalid patterns and zero matches. Treat zero-width matches as gaps subject to the same conflict rules. A whole-node replacement still conflicts with interior substitutions.
 
-Keep [format-specific edit checks](../../../skills/identedit/references/config-path-patching.md#batch-edit-intents) with the provider. Check three things separately:
+The provider checks the [format restrictions](../../../skills/identedit/references/config-path-patching.md#rules) on the selected occurrence in its original context, regardless of address. The planner does not inherit the old container-level conflicts. Check three things separately:
 
 1. **Logical target.** Replacing or deleting an entry conflicts with another structural edit of that entry or its descendants, even across sections. Two appends compete for the same sequence tail. Appending and editing an existing element can coexist if their byte claims allow it. A missing suffix belongs to its original parent, not to a different parent with the same name.
-2. **Write extent.** Derive the claims from the operation. Replacing a value claims its representation, deleting an entry claims every part and any required separators, and appending claims the insertion site and punctuation. Do not treat the reference spans as a list of replacements. Two deletions that consume the same comma conflict. An opaque creation reserves the entire rewritten root, or the insertion gap for an empty root. A provider cannot widen a claim after seeing a competing edit.
+2. **Write extent.** Derive the claims from the operation. Replacing a value claims its representation, deleting an entry claims every part and any required separators, and appending claims the insertion site and punctuation. Do not treat the reference spans as a list of replacements. Two deletions that consume the same comma conflict. An opaque creation reserves the entire rewritten root, or the insertion gap for a zero-width root or first mapping. A provider cannot widen a claim after seeing a competing edit.
 3. **Rendering context.** A provider may inspect or render the enclosing object to check a value. That does not reserve the object. Unlike the 0.9.0 container replacement, a large rendering context alone cannot exclude a raw edit of a sibling.
 
 Check each payload in context, then check the combined format edits on the original without independent raw edits. Each replacement, append or created leaf supplies one value. Account for every surviving entry in order, preserving duplicates and all content outside the requested changes. Deleting an element can shift indices but cannot retarget another edit. A map that collapses repeated keys cannot establish this: in `{"a":1,"a":2}`, replacing `1` with `10, "a":99` would add an entry without changing the final lookup of `a`. Reject the batch if the provider cannot establish these properties.
@@ -303,7 +340,8 @@ Move the shared behavior first. Remove each obsolete consumer, its private types
 | --- | --- | --- |
 | Read and locate | Use `guarded/source` and `guarded/nodes` for both read and bind. Keep `hashline` line spans, hashes and anchors. Return read-only `failed_diff` candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based `selector`, old read selectors and `hashline` apply, check and repair paths. |
 | Plan text edits | Move `compile_scoped_regex` out of `patch/scoped_regex`. Use `guarded/request`, `lines` and `compose` for flags and JSON, including both ends of a text move. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
-| Select and edit settings | Keep `patch/config_path` syntax, format rendering and confinement. Bind paths and references to provider occurrences. Use common write claims. Preserve code spans and independent named-node reporting, including fallback capability limits. | `EditOperation` and handle conversions, `transform` parsing and conflict checks, and `SelectionHandle` once fallback providers and `named_structure` no longer consume it. |
+| Select and edit settings | Extend the provider traversal behind `guarded/nodes` with the [path query](#resolve-paths-on-the-original). Reuse `patch/config_path` syntax, rendering and confinement. Feed each edit directly to `guarded/compose` for conflict checks. | Per-format path searches, `find_handle_for_span`, container-to-`EditOperation` conversions and `transform` conflict checks. |
+| Locate code without a grammar | Keep one candidate detector in `provider/fallback`. Project its kind, name and span directly to syntax occurrences. Derive handles only for remaining 0.9.0 callers. Keep syntax validation and named-node reporting unavailable where unsupported. | Eager copies of paths and source text for guarded lookup. Remove `SelectionHandle` once the legacy CLI and `named_structure` no longer consume it. |
 | Execute and report | Extend `apply/preflight/guarded` with whole-file moves. Share locks, identity checks, staged writes and guarded recovery. Separate vacancy ordering and no-replace rename in `apply/move_ops` from `FileChange`. Feed effects directly to `cli/diff`. | Changeset preflight, `apply/replacements`, parallel commit and rollback loops, old receipts and the `CommittedChanges` bridge. |
 | Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, development feature and nested dispatch. |
 
@@ -322,6 +360,8 @@ Ask what wrong result would go undetected if a test disappeared. Keep the simple
 Update CLI help, README, the project skill and its references together. Replace line-object adapters with `first` plus an index and one `base`; use `plan -o` instead of redirecting `edit`, combine request inputs instead of `merge`, and use `preview` instead of a dry-run flag. Reject legacy preview invocations before writing. Re-read stale inputs explicitly rather than repairing them.
 
 Read new structural references before migrating a saved address. Pass the whole `spans` list, even for a single code range. Do not wrap a legacy `span` hint in a list or infer an entry from a former literal value handle. Use a member reference for entry operations and a line edit for a raw change such as renaming a key.
+
+For [settings](#configuration-requests), change `--set-value` to `--replace`, `--set-value … --create-missing` to `--replace-or-create`, and `--append-value` to `--append`. Keep `--delete`. Convert JSON path expressions to segment arrays. Recheck the target on a fresh read and use its file-level `base` instead of `expected_file_hash`. Do not accept the old spellings as aliases.
 
 Use one `move` operation within or across files. Keep literal affixes for code. Check `file_start`: 0.9.0 skips a UTF-8 byte order mark, while the guarded start is offset zero. For a block, reuse or adjust `covering_lines` under the same base. Callers with coordinates from another tool can get just the token with `read --mode base FILE`. They must use coordinates for that version; a fresh token cannot validate an earlier search.
 

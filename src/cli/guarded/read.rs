@@ -18,7 +18,7 @@ mod nodes;
 enum Mode {
     /// Return numbered text and a base for the whole file.
     Line,
-    /// List structural references or inspect a symbol or previously observed node.
+    /// List structural references or inspect a symbol, configuration path or observed node.
     Node,
     /// Return only the file and base, without decoding the bytes.
     Base,

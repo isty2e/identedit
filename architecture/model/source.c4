@@ -43,7 +43,7 @@ model {
 
         One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Merge overlapping windows within each hit, never across references. Do not repeat the file or base per row.
 
-        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Looking up a symbol or rebinding a reference uses the whole file.
+        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Resolve each symbol, configuration path or reference against the full source before paging. A path read selects an existing occurrence, never a creation site.
       """
     }
 

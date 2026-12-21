@@ -37,16 +37,18 @@ model {
     }
 
     selection = local "Structural selection" {
-      summary "One original occurrence · one or more ranges · role and shape"
+      summary "An original occurrence or a site for explicit creation"
       description """
         - `Syntax(span: ByteSpan, kind)`
         - `Config(occurrence, spans: NonEmpty<ByteSpan>, role, shape)`
-        - `CreationSite(parentOccurrence | EmptyRoot(document), missingSegments: NonEmpty<Segment>)`
+        - `CreationSite(at: MappingOccurrence | FirstMapping, missingKeys: NonEmpty<Key>)`
         - `occurrence: (document, providerLocalId)`
         - `role = Root | Member | Element`
         - `shape = Scalar | Mapping | Sequence`
 
-        Resolve queries and [[source.node]] to the same occurrence in the bound document. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup. Only explicit creation of a missing suffix can yield a CreationSite.
+        Resolve queries and [[source.node]] to the same occurrence in the bound document. Preserve parent links and child order during binding. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup.
+
+        Check uniqueness at each step. Only a missing key under a supported mapping or a recognized empty input with no document can supply a creation site. An out-of-range index or blocked descent rules out a match but cannot authorize creation. Ambiguity or failed evaluation invalidates lookup. An explicit empty YAML document already has a scalar root.
 
         In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
 
@@ -74,13 +76,13 @@ model {
       summary "Spans and gaps · line boundaries · logical targets · paths"
       description """
         - `Span(start, endExclusive) | Gap(offset) | LineRange(first, last)`
-        - `Entry(occurrence) | Tail(occurrence) | Missing(parent, suffix) | Path(resolved)`
+        - `Entry(occurrence) | Tail(occurrence) | Missing(CreationSite) | Path(resolved)`
 
         Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
 
         Keep the `LineRange` even when the selected line has no content. Its replacement is not a `Gap`. A nonempty span can end or start at that position, but cannot cross it. The range blocks insertions from its start through the end of its final terminator, inclusive.
 
-        Reserve an opaque root rewrite in full, including a gap for an empty root. Sharing rendering context alone creates no claim.
+        Reserve an opaque root rewrite in full. Claim the insertion gap for a zero-width root or a first mapping. Sharing rendering context alone creates no claim.
       """
     }
 

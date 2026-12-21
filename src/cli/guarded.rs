@@ -30,7 +30,8 @@ struct PatchResponse<'a> {
 impl Command {
     pub(super) fn run(self) -> Result<String, IdenteditError> {
         match self {
-            Self::Read(args) => args.run(),
+            // Reads use guarded diagnostics but have no edit request positions.
+            Self::Read(args) => args.run().map_err(|error| error.with_origins([])),
             Self::Patch(args) => {
                 let plan = args
                     .inputs()

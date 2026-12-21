@@ -9,6 +9,14 @@ fn inspect(path: &str, options: &[&str]) -> Value {
     read(&[&["--mode", "node"], options, &[path]].concat())["files"][0].take()
 }
 
+fn reject_path(path: &str, options: &[&str], kind: &str) {
+    let args = &["guarded", "read", "--mode", "node", "--config-path"];
+    rejected(
+        run_identedit(&[args.as_slice(), options, &[path]].concat()),
+        kind,
+    );
+}
+
 fn bind(path: &str, base: &Value, reference: &Value) -> Output {
     run_identedit_with_stdin(
         &[
@@ -159,6 +167,31 @@ fn symbol_lookup_precedes_paging_and_context_uses_original_line_numbers() {
 }
 
 #[test]
+fn fallback_reads_and_edits_code_without_reinterpreting_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = dir.path().join("example.unknown");
+    let yaml = dir.path().join("example.yaml");
+    let source = "// 앞\r\nfunction first() { return 1; }\r\nfunction second() { return 2; }\r\n";
+    fs::write(&code, source).unwrap();
+    fs::write(&yaml, source).unwrap();
+    let path = code.to_str().unwrap();
+    reject_path(path, &["first"], "invalid_request");
+    reject_path(yaml.to_str().unwrap(), &["first"], "target_missing");
+
+    let file = inspect(path, &["--symbol", "first"]);
+    let reference = &file["nodes"][0]["reference"];
+    patch_json(
+        &json!({"version":1,"files":[{"file":path,"base":file["base"],"edits":[
+            {"target":{"reference":reference},"op":{"type":"delete"}}
+        ]}]}),
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "// 앞\r\nfunction second() { return 2; }\r\n"
+    );
+}
+
+#[test]
 fn compact_hits_on_one_line_offer_both_the_shared_range_and_distinct_nodes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("both.js");
@@ -242,6 +275,30 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
         reopened(&file, hit);
     }
     assert_eq!(inspect(path, &["--kind", "array"])["nodes"], json!([]));
+}
+
+#[test]
+fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let path = file.to_str().unwrap();
+    let source = r#"{"a":{"x":1},
+        "\u0061":{"y":2},
+        "ports":[{"0":3,"a.b":[4,5]}]}"#;
+    fs::write(path, source).unwrap();
+    reject_path(path, &["a.y", "--offset", "2"], "ambiguous_target");
+    reject_path(path, &["ports[0][0]"], "target_missing");
+    reject_path(path, &["[]", "--document-index", "0"], "invalid_request");
+    reject_path(path, &["  "], "invalid_request");
+    for (query, value) in [
+        (r#"ports[0]["0"]"#, r#""0":3"#),
+        (r#"ports[0]["a.b"][1]"#, "5"),
+    ] {
+        let result = inspect(path, &["--config-path", query]);
+        let hit = &result["nodes"][0];
+        assert_eq!(parts(source, hit), [value]);
+        assert_eq!(reopened(&result, hit), *hit);
+    }
 }
 
 #[test]
@@ -423,10 +480,14 @@ fn coincident_root_and_same_named_parents_bind_to_distinct_occurrences() {
     fs::write(path, source).unwrap();
     let file = inspect(path, &[]);
     let parents = inspect(path, &["--kind", "member", "--name", "a"]);
-    let [outer, inner] = parents["nodes"].as_array().unwrap().as_slice() else {
-        panic!()
-    };
-    let root = &inspect(path, &["--kind", "root"])["nodes"][0];
+    let root = &inspect(path, &["--config-path", "[]"])["nodes"][0];
+    let outer = &inspect(path, &["--config-path", "a"])["nodes"][0];
+    let inner = &inspect(path, &["--config-path", "a.a"])["nodes"][0];
+    let members = parents["nodes"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    for hit in [outer, inner] {
+        assert!(members.iter().any(|m| m["reference"] == hit["reference"]));
+    }
     assert_eq!(outer["reference"]["subject"], inner["reference"]["subject"]);
     assert_ne!(
         outer["reference"]["identity"],
@@ -491,6 +552,8 @@ fn array_tables_extend_only_the_current_element_of_their_own_parent() {
     let hit = &table["nodes"][0];
     assert_eq!(hit["reference"]["subject"]["shape"], "sequence");
     assert_eq!(parts(source, hit), entries.concat());
+    let nested = inspect(path, &["--config-path", "items[1].meta.x"]);
+    assert_eq!(parts(source, &nested["nodes"][0]), ["x = 2"]);
     reopened(&table, hit);
 }
 
@@ -510,6 +573,8 @@ fn yaml_members_without_scalar_keys_are_not_empty_string_matches() {
     };
     reopened(&all, unnamed[0]);
     assert_eq!(explicit["name"], "");
+    let by_path = inspect(path, &["--config-path", r#"[""]"#]);
+    assert_eq!(by_path["nodes"][0]["reference"], explicit["reference"]);
     assert_eq!(parts(source, explicit), ["\"\" : explicit"]);
     for pattern in ["", "*"] {
         let filtered = inspect(path, &["--name", pattern]);
@@ -551,6 +616,51 @@ fn yaml_key_names_use_scalar_text_in_the_original_context() {
     assert_eq!(parts(source, folded), ["? >-\n  long\n  key\n: folded"]);
     assert!(entries.contains(folded));
     reopened(&page, folded);
+}
+
+#[test]
+fn yaml_document_selection_counts_roots_and_never_guesses_between_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("docs.yaml");
+    let path = file.to_str().unwrap();
+    let source = "...\n---\n...\n---\nspec: null\n---\nspec: {replicas: 2}\n";
+    fs::write(path, source).unwrap();
+    let roots = inspect(path, &["--kind", "root"]);
+    let [empty, _, _] = roots["nodes"].as_array().unwrap().as_slice() else {
+        panic!()
+    };
+    assert_eq!(empty["reference"]["subject"]["shape"], "scalar");
+    let indexed = inspect(path, &["--config-path", "[]", "--document-index", "0"]);
+    assert_eq!(indexed["nodes"][0]["reference"], empty["reference"]);
+    reject_path(path, &["[]"], "ambiguous_target");
+    reject_path(path, &["spec", "--offset", "7"], "ambiguous_target");
+    reject_path(path, &["[]", "--document-index", "3"], "invalid_request");
+    let hit = inspect(path, &["--config-path", "spec.replicas"]);
+    assert_eq!(parts(source, &hit["nodes"][0]), ["replicas: 2"]);
+    fs::write(path, "spec: {replicas: 2}\n---\nspec: {}\nspec: null\n").unwrap();
+    reject_path(path, &["spec.replicas"], "ambiguous_target");
+    let scoped = inspect(
+        path,
+        &["--config-path", "spec.replicas", "--document-index", "0"],
+    );
+    assert_eq!(scoped["nodes"][0]["name"], "replicas");
+}
+
+#[test]
+fn a_missing_root_is_not_an_empty_mapping_or_a_parse_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, input) in [("empty.json", " \n"), ("empty.yaml", "# note\n...\n")] {
+        let path = dir.path().join(file);
+        let path = path.to_str().unwrap();
+        fs::write(path, input).unwrap();
+        reject_path(path, &["[]"], "target_missing");
+        fs::write(path, "[").unwrap();
+        reject_path(path, &["[]"], "parse_failure");
+    }
+    let path = dir.path().join("empty.toml");
+    fs::write(&path, "").unwrap();
+    let file = inspect(path.to_str().unwrap(), &["--config-path", "[]"]);
+    assert_eq!(file["nodes"][0]["reference"]["subject"]["shape"], "mapping");
 }
 
 #[test]

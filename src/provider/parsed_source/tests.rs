@@ -131,13 +131,12 @@ fn source_observations_preserve_rejection_and_fallback_noncoverage() {
     let path = Path::new("fixture.unknown");
     let fallback = registry.provider_for(path).unwrap();
     assert!(!fallback.supports_syntax_validation());
-    assert!(
-        fallback
-            .parse_source(path, b"plain text\n")
-            .unwrap()
-            .into_handles()
-            .is_empty()
-    );
+    let parsed = fallback.parse_source(path, b"plain text\n").unwrap();
+    assert!(matches!(
+        parsed.named_nodes(),
+        Err(NameProjectionError::Unsupported)
+    ));
+    assert!(parsed.into_handles().is_empty());
     assert!(matches!(
         fallback.parse_source(path, &[0xff]),
         Err(IdenteditError::ParseFailure { .. })
@@ -199,19 +198,4 @@ fn lightweight_names_equal_full_handle_projection_across_provider_rules() {
             "{file}"
         );
     }
-}
-
-#[test]
-fn eager_fallback_is_unavailable_not_an_empty_named_observation() {
-    let registry = ProviderRegistry::default();
-    let path = Path::new("fixture.unknown");
-    let parsed = registry
-        .provider_for(path)
-        .unwrap()
-        .parse_source(path, b"plain text\n")
-        .unwrap();
-    assert!(matches!(
-        parsed.named_nodes(),
-        Err(NameProjectionError::Unsupported)
-    ));
 }

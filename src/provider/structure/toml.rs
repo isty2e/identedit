@@ -2,17 +2,19 @@ use std::collections::HashMap;
 
 use tree_sitter::Node;
 
-use super::{Occurrence, Role, Shape, children, span, unsupported};
+use super::{Layout, Occurrences, Role, Shape, children, span, unsupported};
 use crate::error::IdenteditError;
 use crate::handle::Span;
 
-pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Vec<Occurrence>, IdenteditError> {
+pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Occurrences, IdenteditError> {
     let mut doc = Document {
         source,
-        nodes: Vec::new(),
+        entries: Occurrences::new(Layout::SingleDocument),
         tables: HashMap::new(),
     };
-    let root_id = doc.container(Role::Root, Shape::Mapping, None);
+    let root_id = doc
+        .entries
+        .add(None, Role::Root, Shape::Mapping, None, Vec::new());
     for item in children(root) {
         match item.kind() {
             "pair" => doc.assignment(&[root_id], item)?,
@@ -50,19 +52,20 @@ pub(super) fn collect(root: Node<'_>, source: &[u8]) -> Result<Vec<Occurrence>, 
             _ => return Err(invalid()),
         }
     }
-    if doc.nodes[root_id].spans.is_empty() {
+    let root_spans = &mut doc.entries.nodes[root_id].spans;
+    if root_spans.is_empty() {
         // An empty mapping has no declaration; its extent is the gap at EOF.
-        doc.nodes[root_id].spans.push(Span {
+        root_spans.push(Span {
             start: source.len(),
             end: source.len(),
         });
     }
-    Ok(doc.nodes)
+    Ok(doc.entries)
 }
 
 struct Document<'a> {
     source: &'a [u8],
-    nodes: Vec<Occurrence>,
+    entries: Occurrences,
     // Resolve a child relative to its actual parent, including the current
     // element of an array of tables. Never group by dotted spelling alone.
     tables: HashMap<(usize, String), Table>,
@@ -82,18 +85,9 @@ enum Use {
 }
 
 impl Document<'_> {
-    fn container(&mut self, role: Role, shape: Shape, name: Option<String>) -> usize {
-        let index = self.nodes.len();
-        self.nodes.push(Occurrence {
-            subject: super::Subject::Config { role, shape },
-            name,
-            spans: Vec::new(),
-        });
-        index
-    }
-
     fn descend(&mut self, owners: &mut Vec<usize>, key: String, usage: Use) {
-        let address = (*owners.last().unwrap(), key);
+        let parent = *owners.last().unwrap();
+        let address = (parent, key);
         let previous = self.tables.get(&address).copied();
         let table = match (previous, usage) {
             (Some(table), Use::Prefix) => table,
@@ -110,13 +104,27 @@ impl Document<'_> {
             (_, Use::Append) => {
                 let node = match previous {
                     Some(Table::Array { node, .. }) => node,
-                    _ => self.container(Role::Member, Shape::Sequence, Some(address.1.clone())),
+                    _ => self.entries.add(
+                        Some(parent),
+                        Role::Member,
+                        Shape::Sequence,
+                        Some(address.1.clone()),
+                        Vec::new(),
+                    ),
                 };
-                let latest = self.container(Role::Element, Shape::Mapping, None);
+                let latest =
+                    self.entries
+                        .add(Some(node), Role::Element, Shape::Mapping, None, Vec::new());
                 Table::Array { node, latest }
             }
             _ => {
-                let node = self.container(Role::Member, Shape::Mapping, Some(address.1.clone()));
+                let node = self.entries.add(
+                    Some(parent),
+                    Role::Member,
+                    Shape::Mapping,
+                    Some(address.1.clone()),
+                    Vec::new(),
+                );
                 Table::Mapping {
                     node,
                     explicit: usage == Use::Header,
@@ -132,14 +140,14 @@ impl Document<'_> {
 
     fn record(&mut self, owners: &[usize], declaration: Span) {
         for &owner in owners {
-            self.nodes[owner].spans.push(declaration);
+            self.entries.nodes[owner].spans.push(declaration);
         }
     }
 
     fn assignment(&mut self, owners: &[usize], pair: Node<'_>) -> Result<(), IdenteditError> {
         let mut pending = vec![(*owners.last().unwrap(), pair)];
         while let Some((parent, entry)) = pending.pop() {
-            let (role, name, value, range) = if entry.kind() == "pair" {
+            let (parent, role, name, value, range) = if entry.kind() == "pair" {
                 let [key, value] = children(entry)[..] else {
                     return Err(invalid());
                 };
@@ -159,18 +167,24 @@ impl Document<'_> {
                     self.descend(&mut path, key, Use::Prefix);
                 }
                 self.record(&path[1..], range);
-                (Role::Member, Some(name), value, range)
+                (
+                    *path.last().unwrap(),
+                    Role::Member,
+                    Some(name),
+                    value,
+                    range,
+                )
             } else {
-                (Role::Element, None, entry, span(entry))
+                (parent, Role::Element, None, entry, span(entry))
             };
             let shape = match value.kind() {
                 "array" => Shape::Sequence,
                 "inline_table" => Shape::Mapping,
                 _ => Shape::Scalar,
             };
-            let id = self.nodes.len();
-            self.nodes
-                .push(Occurrence::config(role, shape, name, range));
+            let id = self
+                .entries
+                .add(Some(parent), role, shape, name, vec![range]);
             if shape != Shape::Scalar {
                 pending.extend(children(value).into_iter().rev().map(|n| (id, n)));
             }

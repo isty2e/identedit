@@ -13,7 +13,7 @@ mod confinement;
 mod render;
 mod resolve;
 mod safety;
-mod syntax;
+pub(crate) mod syntax;
 
 use composition::{ConfigBoundary, ConfigEffect, ConfigGuard, ConfigWrite, compose_config_effects};
 use confinement::{RenderedWrite, ValueEdit, validate_value_edits};
