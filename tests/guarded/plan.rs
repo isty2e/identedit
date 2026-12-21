@@ -14,7 +14,15 @@ fn rejected(output: Output) -> Value {
     assert!(response.get("plan_digest").is_none());
     assert!(response.get("would_change").is_none());
     assert!(response.get("changed").is_none());
-    assert!(response.get("diff").is_none());
+    for field in [
+        "diff",
+        "locations",
+        "file_effects",
+        "checked_files",
+        "change_count",
+    ] {
+        assert!(response.get(field).is_none());
+    }
     response["error"].take()
 }
 
@@ -47,6 +55,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
 
     let error = rejected(plan(r#"{"version":1,"files":[]}"#));
     assert_eq!(error["origins"], json!([{"input":1,"pointer":"/files"}]));
+    assert!(error.get("publication").is_none());
     assert!(!output.try_exists().unwrap());
 
     let second =
@@ -93,6 +102,10 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
         let error = rejected(output);
         assert_eq!(error["type"], "precondition_failed");
         assert!(error.get("matches_proposed").is_none());
+        assert_eq!(
+            error["origins"],
+            json!([{"input":1,"pointer":"/files/0","file":check,"scope":"source"}])
+        );
     }
     assert_eq!(fs::read(&check).unwrap(), [0xfe]);
     assert_eq!(fs::read(&file).unwrap(), b"original");
@@ -133,10 +146,21 @@ fn pinned_digest_is_compared_before_locking_targets() {
         .open(&file)
         .unwrap();
     fs2::FileExt::try_lock_exclusive(&lock).unwrap();
-    assert_eq!(rejected(apply())["type"], "resource_busy");
+    let busy = rejected(apply());
+    assert_eq!(busy["type"], "resource_busy");
+    assert_eq!(
+        busy["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":file,"scope":"source"}])
+    );
+    assert!(busy.get("suggestion").is_none());
     let bytes = fs::read_to_string(&saved).unwrap();
     fs::write(&saved, format!("{bytes} ")).unwrap();
-    assert_eq!(rejected(apply())["type"], "invalid_request");
+    let mismatch = rejected(apply());
+    assert_eq!(mismatch["type"], "invalid_request");
+    assert!(mismatch.get("origins").is_none());
+    assert!(mismatch.get("request_pointers").is_none());
+    // A concurrently spawned process can still hold a copy of the handle.
+    fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);
     assert_eq!(fs::read(&file).unwrap(), b"old");
     // The extra space is valid JSON. An unpinned apply accepts the supplied plan.
@@ -199,13 +223,195 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
         )),
         json
     );
-    for flags in [["--diff", "--no-diff"], ["--color", "always"]] {
-        let usage = preview(&flags);
-        assert!(!usage.status.success());
-        assert!(usage.stdout.is_empty());
-        assert!(!usage.stderr.is_empty());
+    let target = file.to_str().unwrap();
+    let edit = [target, "--current", "--boundary", "end", "--insert", "!"];
+    let other = dir.path().join("other.plan");
+    let plan = [
+        &[
+            "guarded",
+            "plan",
+            "--no-diff",
+            "-o",
+            other.to_str().unwrap(),
+        ][..],
+        &edit,
+    ]
+    .concat();
+    let patch = [&["guarded", "patch"][..], &edit].concat();
+    let usage = |output: Output| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    };
+    usage(preview(&["--diff", "--no-diff"]));
+    usage(preview(&["--color", "always"]));
+    usage(run_identedit(&plan));
+    for flags in [&["--diff"][..], &["--color", "never"]] {
+        usage(run_identedit(&[&patch, flags].concat()));
+        usage(run_identedit(
+            &[&["guarded", "apply", name][..], flags].concat(),
+        ));
     }
+    assert!(!other.exists());
     assert_eq!(fs::read(file).unwrap(), b"first\n");
+}
+
+#[test]
+fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, check, request] = ["a", "b", "check", "request"].map(|name| dir.path().join(name));
+    let reset = || {
+        fs::write(&a, "x\nx\nx\n").unwrap();
+        fs::write(&b, "z\n").unwrap();
+    };
+    reset();
+    fs::write(&check, [0xff]).unwrap();
+    let base = &super::read(&["--mode", "base", a.to_str().unwrap()])["files"][0]["base"];
+    let request = request.to_str().unwrap();
+    let patch = ["guarded", "patch", "--request", request];
+    for cross in [false, true] {
+        let saved = dir.path().join(if cross { "cross" } else { "same" });
+        let name = saved.to_str().unwrap();
+        fs::write(
+            request,
+            json!({"version":1,"files":[
+                {"file":a,"base":base,"edits":[{"target":{"lines":[1,1]},"op":{
+                    "type":"move","destination":usize::from(cross),"gap":{"boundary":"end"}
+                }}]},
+                {"file":b,"base":"current","edits":[]},
+                {"file":check,"base":"current","edits":[]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        receipt(run_identedit(&[
+            "guarded",
+            "plan",
+            "--request",
+            request,
+            "-o",
+            name,
+        ]));
+        let preview = ["guarded", "preview", name];
+        let checked = receipt(run_identedit(&preview));
+        let plain = run_identedit(&["guarded", "preview", name, "--diff", "--color", "never"]);
+        assert!(plain.status.success());
+        assert_eq!(plain.stdout.is_empty(), !cross);
+        assert_eq!(
+            plain.stdout,
+            checked["diff"]["text"].as_str().unwrap().as_bytes()
+        );
+        assert!(checked["diff"].get("file_moves").is_none());
+        let (left, right) = if cross {
+            ("different_bytes", "different_bytes")
+        } else {
+            ("same_bytes", "check_only")
+        };
+        assert_eq!(
+            checked["file_effects"],
+            json!([
+                {"file":a,"effect":left},{"file":b,"effect":right},{"file":check,"effect":"check_only"}
+            ])
+        );
+        assert_eq!(checked["checked_files"], 3);
+        assert_eq!(checked["would_change"], cross);
+        assert_eq!(checked["change_count"], if cross { 2 } else { 0 });
+        let origin = json!({"input":0,"pointer":"/files/0/edits/0"});
+        let (dest, end) = if cross { (&b, 2) } else { (&a, 6) };
+        assert_eq!(
+            checked["locations"]["entries"],
+            json!([
+                {"file":a,"origin":origin,"span":{"start":0,"end":2},"role":"source"},
+                {"file":dest,"origin":origin,"span":{"start":end,"end":end},"role":"destination"}
+            ])
+        );
+
+        let apply = ["guarded", "apply", name];
+        let commit = |args: &[&str]| {
+            let result = receipt(run_identedit(args));
+            assert_eq!(
+                fs::read_to_string(&a).unwrap(),
+                if cross { "x\nx\n" } else { "x\nx\nx\n" }
+            );
+            assert_eq!(
+                fs::read_to_string(&b).unwrap(),
+                if cross { "z\nx\n" } else { "z\n" }
+            );
+            assert_eq!(fs::read(&check).unwrap(), [0xff]);
+            reset();
+            result
+        };
+        for args in [&patch[..], &apply[..]] {
+            let mut committed = commit(args);
+            assert_eq!(committed["status"], "committed");
+            assert_eq!(committed["changed"], cross);
+            for field in [
+                "file_effects",
+                "checked_files",
+                "change_count",
+                "locations",
+                "diff",
+            ] {
+                assert_eq!(committed[field], checked[field]);
+            }
+            committed.as_object_mut().unwrap().remove("diff").unwrap();
+            assert_eq!(commit(&[args, &["--no-diff"]].concat()), committed);
+        }
+    }
+}
+
+#[test]
+fn a_stale_entry_and_a_stale_group_have_different_representatives() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, alias, checks, plan] =
+        ["a", "./a", "checks", "saved"].map(|name| dir.path().join(name));
+    fs::write(&file, "old").unwrap();
+    let base = &super::read(&["--mode", "base", file.to_str().unwrap()])["files"][0]["base"];
+    fs::write(
+        &checks,
+        json!({"version":1,"files":[{"file":alias,"base":"current","edits":[]}]}).to_string(),
+    )
+    .unwrap();
+    let edit = json!({"version":1,"files":[{"file":file,"base":base,"edits":[
+        {"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}
+    ]}]})
+    .to_string();
+    let run = |command, flags: &[&str]| {
+        let args = [
+            "guarded",
+            command,
+            "--request",
+            checks.to_str().unwrap(),
+            "--request",
+            "-",
+        ];
+        run_identedit_with_stdin(&[&args[..], flags].concat(), &edit)
+    };
+    let name = plan.to_str().unwrap();
+    receipt(run("plan", &["-o", name]));
+    let preview = receipt(run_identedit(&["guarded", "preview", name]));
+    assert_eq!(
+        preview["file_effects"],
+        json!([{"file":alias,"effect":"different_bytes"}])
+    );
+    let diff = preview["diff"]["text"].as_str().unwrap();
+    assert!(diff.contains(alias.to_str().unwrap()), "{diff}");
+    fs::write(&file, "old!").unwrap();
+    let entry = rejected(run("patch", &[]));
+    let source = rejected(run_identedit(&["guarded", "apply", name]));
+    assert_eq!(entry["type"], "precondition_failed");
+    assert_eq!(source["type"], entry["type"]);
+    assert_eq!(
+        entry["origins"],
+        json!([{"input":1,"pointer":"/files/0","file":file,"scope":"entry"}])
+    );
+    assert_eq!(
+        source["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":alias,"scope":"source"}])
+    );
+    assert!(entry.get("matches_proposed").is_none());
+    assert_eq!(source["matches_proposed"], true);
+    assert_eq!(fs::read(file).unwrap(), b"old!");
 }
 
 #[test]
@@ -282,6 +488,10 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
             assert_eq!(rejected(run(&b, &["apply", path]))["type"], "path_changed");
             let error = rejected(elsewhere);
             assert_eq!(error["type"], "path_changed");
+            assert_eq!(
+                error["origins"],
+                json!([{"input":0,"pointer":"/files/0","file":operand,"scope":"entry"}])
+            );
             assert!(error.get("matches_proposed").is_none());
         } else {
             assert_eq!(receipt(elsewhere), preview);

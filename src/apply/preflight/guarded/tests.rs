@@ -22,6 +22,19 @@ fn replace(file: &Path, text: &str) -> Value {
     )
 }
 
+fn file_cause(error: IdenteditError, file: &Path, index: usize, scope: &str) -> IdenteditError {
+    let IdenteditError::GuardedInput { source, origins } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        json!(origins),
+        json!([{
+            "input":0,"pointer":format!("/files/{index}"),"file":file,"scope":scope
+        }])
+    );
+    *source
+}
+
 fn identity(path: &Path) -> LiveIdentity {
     ApplyTarget::direct(path)
         .fingerprint()
@@ -56,7 +69,8 @@ fn a_parent_that_cannot_be_opened_for_sync_blocks_the_whole_batch() {
         // Privileged processes may retain read access.
         assert_eq!(result.unwrap().change_count, 2);
     } else {
-        assert!(matches!(result, Err(IdenteditError::Io { .. })));
+        let cause = file_cause(result.unwrap_err(), &b, 1, "source");
+        assert!(matches!(cause, IdenteditError::Io { .. }));
         assert_eq!([&a, &b].map(|path| identity(path)), originals);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
@@ -81,7 +95,8 @@ fn last_temp_sync_failure_never_replaces_a_target_or_leaves_staging_files() {
         Ok(())
     })
     .unwrap_err();
-    assert!(matches!(error, IdenteditError::Io { path, .. } if Path::new(&path) == b));
+    let cause = file_cause(error, &b, 1, "source");
+    assert!(matches!(cause, IdenteditError::Io { path, .. } if Path::new(&path) == b));
     assert_eq!([&a, &b].map(|path| identity(path)), originals);
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
@@ -107,7 +122,8 @@ fn missing_check_identity_only_prevents_a_commit_with_replacements() {
                 .identity = LiveIdentity::windows((42, reserved));
             let result = apply_checked(&checked, mode, &mut |_, _| panic!("unexpected write"));
             if matches!(mode, Mode::Commit) && text == "new" {
-                assert!(matches!(result, Err(IdenteditError::Io { path, source }) if
+                let cause = file_cause(result.unwrap_err(), &check, 1, "source");
+                assert!(matches!(cause, IdenteditError::Io { path, source } if
                     Path::new(&path) == check && source.kind() == io::ErrorKind::Unsupported));
             } else {
                 assert_eq!(result.unwrap(), usize::from(text == "new"));
@@ -122,7 +138,7 @@ fn last_preparation_can_invalidate_any_source_before_the_first_install() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let [a, b, check, same] = ["a", "b", "0", "z"].map(|name| root.join(name));
-    for stale in [&check, &same, &b] {
+    for (stale, index) in [(&check, 3), (&same, 2), (&b, 1)] {
         for file in [&a, &b, &same] {
             fs::write(file, "old").unwrap();
         }
@@ -141,6 +157,7 @@ fn last_preparation_can_invalidate_any_source_before_the_first_install() {
             Ok(())
         })
         .unwrap_err();
+        let error = file_cause(error, stale, index, "source");
         if stale == &check {
             assert!(matches!(
                 error,
@@ -181,7 +198,8 @@ fn identical_copy_is_allowed_before_locking_but_not_after() {
         Ok(())
     })
     .unwrap_err();
-    assert!(matches!(error, IdenteditError::PathChanged { .. }));
+    let cause = file_cause(error, &check, 1, "source");
+    assert!(matches!(cause, IdenteditError::PathChanged { .. }));
     assert_eq!(fs::read(&a).unwrap(), b"old");
     execute(&plan, Mode::Commit).unwrap();
     assert_eq!(fs::read(a).unwrap(), b"new");
@@ -209,7 +227,8 @@ fn a_reused_temporary_name_is_neither_installed_nor_cleaned_up() {
         Ok(())
     })
     .unwrap_err();
-    assert!(matches!(error, IdenteditError::PathChanged { .. }));
+    let cause = file_cause(error, &file, 0, "source");
+    assert!(matches!(cause, IdenteditError::PathChanged { .. }));
     assert_eq!(fs::read(file).unwrap(), b"old");
     assert_eq!(fs::read(substitute.unwrap()).unwrap(), b"other");
 }
@@ -223,6 +242,8 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
         "locations",
         "diff",
         "change_count",
+        "checked_files",
+        "file_effects",
     ] {
         assert!(failure.get(field).is_none(), "{failure}");
     }
@@ -268,6 +289,10 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
         assert!(recovery_locked);
         acquire_apply_lock(&check).unwrap();
         assert_eq!(failure["error"]["type"], "io_error");
+        assert_eq!(
+            failure["error"]["origins"],
+            json!([{"input":0,"pointer":"/files/1","file":b,"scope":"source"}])
+        );
         assert!(
             failure["error"]["message"]
                 .as_str()
@@ -287,6 +312,19 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
         assert_eq!(fs::read(&a).unwrap(), b"def f(): pass\n");
         assert_eq!(fs::read(&b).unwrap(), b"x");
     }
+    for mode in [Mode::Preview, Mode::Commit] {
+        let report = json!(execute(&plan, mode).unwrap());
+        assert_eq!(report["checked_files"], 3);
+        assert_eq!(report["change_count"], 2);
+        assert_eq!(
+            report["file_effects"],
+            json!([
+                {"file":a,"effect":"different_bytes"},
+                {"file":b,"effect":"different_bytes"},
+                {"file":check,"effect":"check_only"}
+            ])
+        );
+    }
 }
 
 #[test]
@@ -294,24 +332,40 @@ fn a_later_target_replaced_by_an_identical_copy_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let [a, b] = ["a", "b"].map(|name| root.join(name));
-    for file in [&a, &b] {
-        fs::write(file, "old").unwrap();
-    }
-    let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
-    let mut copy = None;
-    let failure = failed_commit(&plan, |step, file| {
-        if step == Step::SyncInstall && file == a {
-            substitute(&b, b"old")?;
-            copy = Some(identity(&b));
+    for block_restore in [false, true] {
+        for file in [&a, &b] {
+            fs::write(file, "old").unwrap();
         }
-        Ok(())
-    });
-    assert_eq!(failure["error"]["type"], "path_changed");
-    assert_eq!(failure["status"], "rolled_back");
-    assert_eq!(failure["restored"], json!([a]));
-    assert_eq!(fs::read(a).unwrap(), b"old");
-    assert_eq!(identity(&b), copy.unwrap());
-    assert_eq!(fs::read(b).unwrap(), b"old");
+        let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
+        let mut copy = None;
+        let failure = failed_commit(&plan, |step, file| {
+            if step == Step::SyncInstall && file == a {
+                substitute(&b, b"old")?;
+                copy = Some(identity(&b));
+            }
+            if block_restore && step == Step::Restore && file == a {
+                return Err(io::Error::other("cannot restore A"));
+            }
+            Ok(())
+        });
+        assert_eq!(failure["error"]["type"], "path_changed");
+        assert_eq!(
+            failure["error"]["origins"],
+            json!([{"input":0,"pointer":"/files/1","file":b,"scope":"source"}])
+        );
+        assert!(failure["error"].get("suggestion").is_none());
+        if block_restore {
+            assert_eq!(failure["status"], "rollback_failed");
+            assert_eq!(failure["unresolved"], json!([a]));
+            assert_eq!(fs::read(&a).unwrap(), b"A");
+        } else {
+            assert_eq!(failure["status"], "rolled_back");
+            assert_eq!(failure["restored"], json!([a]));
+            assert_eq!(fs::read(&a).unwrap(), b"old");
+        }
+        assert_eq!(identity(&b), copy.unwrap());
+        assert_eq!(fs::read(&b).unwrap(), b"old");
+    }
 }
 
 #[test]
@@ -359,6 +413,11 @@ fn later_target_is_rechecked_after_the_first_visible_write() {
         Ok(())
     });
     assert_eq!(failure["error"]["type"], "precondition_failed");
+    assert_eq!(failure["error"]["matches_proposed"], false);
+    assert_eq!(
+        failure["error"]["origins"],
+        json!([{"input":0,"pointer":"/files/1","file":b,"scope":"source"}])
+    );
     assert_eq!(failure["status"], "rolled_back");
     assert_eq!(failure["restored"], json!([a]));
     assert_eq!(mode(&a), 0o750);
@@ -439,6 +498,10 @@ fn unresolved_replacement_does_not_prevent_independent_recovery() {
         });
         drop(reader);
         assert_eq!(failure["status"], "rollback_failed", "{fault:?}: {failure}");
+        assert_eq!(
+            failure["error"]["origins"],
+            json!([{"input":0,"pointer":"/files/1","file":b,"scope":"source"}])
+        );
         assert_eq!(failure["restored"], json!([a]));
         assert_eq!(failure["unresolved"], json!([b]));
         assert!(
@@ -489,6 +552,10 @@ fn recovery_uses_the_bound_location_after_an_alias_is_redirected() {
         Ok(())
     });
     assert_eq!(failure["status"], "rolled_back");
+    assert_eq!(
+        failure["error"]["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":operand,"scope":"source"}])
+    );
     assert_eq!(failure["restored"], json!([original.binding.resolved]));
     assert_eq!(fs::read(original.binding.resolved).unwrap(), b"old");
     assert_eq!(fs::read(operand).unwrap(), b"");
@@ -519,6 +586,7 @@ fn final_byte_check_reports_the_supplied_operand_and_both_read_versions() {
             Ok(())
         })
         .unwrap_err();
+        let error = file_cause(error, &file, 0, "source");
         let IdenteditError::StaleText {
             path,
             expected,
@@ -561,6 +629,7 @@ fn final_byte_check_does_not_attribute_stale_bytes_to_a_redirected_operand() {
         Ok(())
     })
     .unwrap_err();
+    let error = file_cause(error, &file, 0, "entry");
     assert!(matches!(error, IdenteditError::PathChanged { path } if Path::new(&path) == file));
     assert_eq!(fs::read(original.binding.resolved).unwrap(), b"changed");
     assert_eq!(fs::read(file).unwrap(), b"unrelated");

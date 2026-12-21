@@ -54,7 +54,6 @@ model {
         - `subject: ResolvedPath`
         - `operands: NonEmpty<OperandBinding>`
         - `base: BaseToken`
-        - `origins: NonEmpty<Origin>`
         - `action: CheckOnly | Text(TextEffect)`
 
         One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and locations. Line and code moves contribute text splices.
@@ -64,9 +63,10 @@ model {
     operand = persisted "OperandBinding" {
       summary "absolute spelling or relative spelling with physical cwd"
       description """
-        - `Absolute(spelling) | Relative(spelling, physicalCwd)`
+        - `position: FilePosition` (input ordinal, file index)
+        - `binding: Absolute(spelling) | Relative(spelling, physicalCwd)`
 
-        Resolve existing parents, reject final links and compare with the separately recorded subject. No inode pin survives across invocations. Rechecking just the first spelling loses conditions on other aliases.
+        Keep each spelling paired with its position so a failed check can identify the original entry after loading or inversion. Resolve existing parents, reject final links and compare with the separately recorded subject. No inode pin survives across invocations. Rechecking just the first spelling loses conditions on other aliases.
       """
     }
 

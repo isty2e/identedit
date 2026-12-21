@@ -106,28 +106,41 @@ pub fn render_error_response(error: &IdenteditError) -> String {
         .unwrap_or_else(|_| SERIALIZATION_FALLBACK.to_string())
 }
 
+#[cfg(any(test, feature = "guarded"))]
+fn guarded_cause(cause: &IdenteditError) -> ErrorResponse {
+    let mut response = error_response(cause);
+    // Shared errors also describe staging, recovery and read-only checks here.
+    response.error.suggestion = None;
+    match cause {
+        IdenteditError::ResourceBusy { path } => {
+            response.error.message = format!("File '{path}' is busy")
+        }
+        IdenteditError::PathChanged { path } => {
+            response.error.message = format!("Path or file changed: '{path}'")
+        }
+        IdenteditError::Io { path, source } => {
+            response.error.message = format!("I/O error at '{path}': {source}")
+        }
+        _ => {}
+    }
+    response
+}
+
 fn error_response(error: &IdenteditError) -> ErrorResponse {
     match error {
         #[cfg(any(test, feature = "guarded"))]
         IdenteditError::PlanPublication { output, published, source } => {
-            let kind = match source.kind() {
-                std::io::ErrorKind::InvalidInput => "invalid_request",
-                _ => "io_error",
-            };
-            let mut body = ErrorBody::new(kind, error.to_string(), None);
-            body.publication = Some(Publication { output: output.clone(), published: *published });
-            ErrorResponse { error: body }
+            let mut response = guarded_cause(source);
+            response.error.publication = Some(Publication { output: output.clone(), published: *published });
+            response
         },
         #[cfg(any(test, feature = "guarded"))]
-        IdenteditError::GuardedFailure { source, .. }
-        | IdenteditError::GuardedInput { source, .. } => {
-            let mut response = error_response(source);
-            // Legacy handles and retry instructions do not apply to guarded commands.
-            response.error.suggestion = None;
-            if let IdenteditError::GuardedInput { origins, .. } = error {
-                response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
-                response.error.origins = origins.clone();
-            }
+        IdenteditError::GuardedFailure { source, .. } => guarded_cause(source),
+        #[cfg(any(test, feature = "guarded"))]
+        IdenteditError::GuardedInput { source, origins } => {
+            let mut response = guarded_cause(source);
+            response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
+            response.error.origins = origins.clone();
             response
         },
         IdenteditError::EditRequestContext { source, request_pointers } => {
@@ -356,6 +369,41 @@ mod tests {
                     expected
                 );
             }
+        }
+    }
+
+    #[test]
+    fn guarded_errors_do_not_inherit_assumptions_from_legacy_apply() {
+        let path = "fixture.py";
+        for (cause, legacy_claim) in [
+            (
+                IdenteditError::ResourceBusy { path: path.into() },
+                "another apply",
+            ),
+            (IdenteditError::PathChanged { path: path.into() }, "retry"),
+            (
+                IdenteditError::Io {
+                    path: path.into(),
+                    source: std::io::Error::other("stage failed"),
+                },
+                "Failed to read",
+            ),
+        ] {
+            let legacy = error_response(&cause).error;
+            assert!(legacy.message.contains(legacy_claim));
+            let guarded = error_response(&IdenteditError::GuardedFailure {
+                outcome: crate::error::GuardedFailure::Rejected,
+                source: Box::new(cause),
+            })
+            .error;
+            assert_eq!(guarded.r#type, legacy.r#type);
+            assert!(guarded.message.contains(path));
+            assert!(
+                !guarded.message.contains(legacy_claim),
+                "{}",
+                guarded.message
+            );
+            assert!(guarded.suggestion.is_none());
         }
     }
 

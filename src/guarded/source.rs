@@ -172,6 +172,10 @@ impl Binding {
         })
     }
 
+    pub(super) fn read_bytes(&self) -> Result<Vec<u8>, IdenteditError> {
+        fs::read(&self.resolved).map_err(|e| IdenteditError::io(&self.file, e))
+    }
+
     pub(crate) fn recheck(&self) -> Result<(), IdenteditError> {
         if Self::resolve(&self.file)? != *self {
             return Err(IdenteditError::PathChanged {
@@ -241,12 +245,8 @@ pub(crate) struct SourceSnapshot {
 
 impl SourceSnapshot {
     pub(crate) fn read(file: &Path) -> Result<Self, IdenteditError> {
-        Self::read_bound(Binding::resolve(file)?)
-    }
-
-    pub(super) fn read_bound(binding: Binding) -> Result<Self, IdenteditError> {
-        let bytes =
-            fs::read(&binding.resolved).map_err(|e| IdenteditError::io(&binding.file, e))?;
+        let binding = Binding::resolve(file)?;
+        let bytes = binding.read_bytes()?;
         binding.recheck()?;
         Ok(Self::from_bytes(binding, bytes))
     }

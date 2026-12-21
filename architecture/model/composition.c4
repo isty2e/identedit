@@ -111,9 +111,9 @@ model {
       summary "Version · selection · conflict · operation contract"
       description """
         - `Input(origin, cause) | Conflict(witnesses)`
-        - `Combined(subject, cause)`
+        - `Source(firstOperand, cause)`
 
-        A conflict reports the responsible original positions in input order, not file order. A combined failure without a unique pair identifies the file. Distinguish failure to parse a required source from provider setup failure.
+        A conflict reports the original positions in input order, not file order. When no edit or pair identifies the cause, `FixedPlan::bind` names the first operand for the affected file. This includes provider setup, parsing the original and checking combined settings. Preserve the distinction between setup and parse failures.
       """
     }
 

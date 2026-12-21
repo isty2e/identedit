@@ -16,7 +16,7 @@ mod read;
 pub(super) enum Command {
     /// Read one version per file, with optional line windows or structural references.
     Read(Box<read::Args>),
-    /// Save a private plan without editing targets. Print a JSON receipt, not the plan.
+    /// Save a private plan without editing targets. Print a JSON receipt with status planned.
     Plan {
         /// New plan file. Never replaces an existing entry.
         #[arg(short, long, value_name = "PATH")]
@@ -24,7 +24,7 @@ pub(super) enum Command {
         #[command(flatten)]
         edits: Box<edits::Args>,
     },
-    /// Check a saved plan without writing. Print JSON with the plan digest and proposed changes.
+    /// Check a saved plan without writing. JSON reports status preview, plan_digest, file_effects and would_change.
     Preview {
         /// Plan file from guarded plan, or - for stdin.
         plan: PathBuf,
@@ -38,16 +38,30 @@ pub(super) enum Command {
         #[arg(long)]
         no_diff: bool,
     },
-    /// Recheck all targets and commit a saved plan without reopening the requests.
+    /// Recheck and commit a saved plan without reopening the requests. A no-op reports status committed.
     Apply {
         /// Plan file from guarded plan, or - for stdin.
         plan: PathBuf,
         /// Require the exact plan_digest from the reviewed JSON preview.
         #[arg(long, value_name = "DIGEST")]
         expect: Option<blake3::Hash>,
+        /// Omit the diff but keep file_effects and locations.
+        #[arg(long)]
+        no_diff: bool,
     },
-    /// Commit line, boundary, code and configuration edits against the original files.
-    Patch(Box<edits::Args>),
+    /// Commit line, boundary, code and configuration edits. A no-op reports status committed.
+    #[command(
+        after_help = r#"Check Cargo.toml without editing it (from the repository root):
+  echo '{"version":1,"files":[{"file":"Cargo.toml","base":"current","edits":[]}]}' |
+    identedit guarded patch --request - --no-diff | jq -e '.status == "committed"'"#
+    )]
+    Patch {
+        #[command(flatten)]
+        edits: Box<edits::Args>,
+        /// Omit the diff but keep file_effects and locations.
+        #[arg(long)]
+        no_diff: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -60,6 +74,14 @@ struct PlanResponse<'a> {
 #[derive(Serialize)]
 struct TextDiff {
     text: String,
+}
+
+impl TextDiff {
+    fn for_json(receipt: &Receipt<'_>, no_diff: bool) -> Option<Self> {
+        (!no_diff).then(|| Self {
+            text: render_text_diff(&receipt.text, ColorMode::Never),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -75,7 +97,8 @@ struct PreviewResponse<'a> {
 struct CommitResponse<'a> {
     #[serde(flatten)]
     receipt: Receipt<'a>,
-    diff: TextDiff,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<TextDiff>,
 }
 
 impl Command {
@@ -104,17 +127,19 @@ impl Command {
                         color.unwrap_or(ColorMode::Auto),
                     ));
                 }
-                let diff = (!no_diff).then(|| TextDiff {
-                    text: render_text_diff(&receipt.text, ColorMode::Never),
-                });
+                let diff = TextDiff::for_json(&receipt, no_diff);
                 super::serialize_response(&PreviewResponse {
                     plan_digest: loaded.digest.to_string(),
                     receipt,
                     diff,
                 })
             }
-            Self::Patch(args) => commit(&args.bind().map_err(edit_failure)?),
-            Self::Apply { plan, expect } => commit(&load_plan(&plan, expect)?.plan),
+            Self::Patch { edits, no_diff } => commit(&edits.bind().map_err(edit_failure)?, no_diff),
+            Self::Apply {
+                plan,
+                expect,
+                no_diff,
+            } => commit(&load_plan(&plan, expect)?.plan, no_diff),
         }
     }
 }
@@ -125,11 +150,9 @@ fn load_plan(path: &Path, expected: Option<blake3::Hash>) -> Result<LoadedPlan, 
         .map_err(edit_failure)
 }
 
-fn commit(plan: &FixedPlan) -> Result<String, IdenteditError> {
+fn commit(plan: &FixedPlan, no_diff: bool) -> Result<String, IdenteditError> {
     let receipt = execute(plan, Mode::Commit).map_err(edit_failure)?;
-    let diff = TextDiff {
-        text: render_text_diff(&receipt.text, ColorMode::Never),
-    };
+    let diff = TextDiff::for_json(&receipt, no_diff);
     super::serialize_response(&CommitResponse { receipt, diff })
 }
 

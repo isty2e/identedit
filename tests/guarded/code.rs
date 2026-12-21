@@ -230,10 +230,60 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
     ]});
     let receipt = patch_json(&request);
     assert_eq!(receipt["change_count"], 2);
+    assert_eq!(
+        receipt["file_effects"],
+        json!([
+            {"file":code,"effect":"different_bytes"},
+            {"file":script,"effect":"different_bytes"}
+        ])
+    );
     assert_eq!(fs::read(&code).unwrap(), b"\n");
     assert_eq!(
         fs::read_to_string(&script).unwrap(),
         "cat <<EOF\ndef f(): pass\nEOF\ntrue\n"
+    );
+}
+
+#[test]
+fn a_move_distinguishes_the_failed_source_from_the_edit_that_requested_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to, alias] = ["a.py", "b.py", "./b.py"].map(|p| dir.path().join(p));
+    let request = json!({"version":1,"files":[
+        {"file":alias,"base":"current","edits":[]},
+        {"file":from,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+            "type":"move","destination":2,"gap":{"before":{"symbol":"g"}}
+        }}]},
+        {"file":to,"base":"current","edits":[]}
+    ]});
+    let attempt = |a: &str, b: &str| {
+        fs::write(&from, a).unwrap();
+        fs::write(&to, b).unwrap();
+        let error = rejected(request.clone());
+        assert_eq!(fs::read_to_string(&from).unwrap(), a);
+        assert_eq!(fs::read_to_string(&to).unwrap(), b);
+        error
+    };
+    let a = "def f(): pass\n";
+    let b = "def g(): pass\n";
+    let broken = "def bad(:\n";
+    for (error, file, pointer) in [
+        (attempt(broken, b), &from, "/files/1"),
+        (attempt(a, broken), &alias, "/files/0"),
+    ] {
+        assert_eq!(error["type"], "parse_failure");
+        assert_eq!(error["stage"], "source");
+        assert_eq!(error["request_pointers"], json!([pointer]));
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":pointer,"file":file,"scope":"source"}])
+        );
+    }
+
+    let missing = attempt(a, "def h(): pass\n");
+    assert_eq!(missing["type"], "target_missing");
+    assert_eq!(
+        missing["origins"],
+        json!([{"input":0,"pointer":"/files/1/edits/0"}])
     );
 }
 

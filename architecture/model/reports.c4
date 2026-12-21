@@ -15,7 +15,7 @@ model {
     observe = operation "Assess proposed buffers" {
       summary "Diagnose the result and compare structure. Neither decision controls commit."
       description """
-        Apply [[plans.policy]] to the verified buffers. Diagnose the entire proposal, including raw edits in configuration files. Compare structure only if both projections are available and comparable. Keep a finding even if projection fails. Never reopen targets or treat a planning check as a result observation.
+        Apply [[plans.policy]] to the verified buffers during preflight, before preparing replacements or publishing an inverse. Diagnose the entire proposal, including raw edits in configuration files. Compare structure only if both projections are available and comparable. Keep a finding even if comparison fails. Never reopen targets or treat a planning check as a result observation.
       """
     }
 
@@ -23,14 +23,13 @@ model {
       summary "per-source effects · locations · observations"
       description """
         - `files: NonEmptyMap<ResolvedPath, FileFacts>`
-        - `names: Map<ResolvedPath, Operand>`
-        - `FileFacts = { effect: FileEffect, diagnostics: Observation<Finding>, structure: Observation<NamedDelta> }`
+        - `FileFacts = { file: Operand, effect: FileEffect, diagnostics: Observation<Finding>, structure: Observation<NamedDelta> }`
         - `FileEffect = Check | Text(before, after)`
-        - `locations: LocatedOrigin[]`
+        - `locations: Bounded<LocatedOrigin>`
         - `LocatedOrigin = { file, origin, role, span }`
         - `Observation<T> = OutOfScope | Unavailable(reason) | Checked(T[])`
 
-        Count each checked source once and each file with changed bytes once. Use the first binding for display. Project the input span, origin and role of each [[plans.text]] splice in file order before bounding the list. Preserve repeated locations. These are contributions, not the subject's ranges. Keep both observations per source, including exclusions for checks.
+        Use the first spelling of each [[plans.file]] for display. Classify the locked action before filtering replacements. Byte equality rules out a write but does not turn text into a check. Only the transaction establishes success. Keep both observations per source, including exclusions for checks.
       """
     }
 
@@ -50,6 +49,7 @@ model {
     report = exchange "Effect report" {
       summary "checked_files · change_count · detail · optional diff"
       description """
+        - `file_effects: NonEmpty<{ file: Operand, effect: check_only | same_bytes | different_bytes }>`
         - `checked_files: Count`
         - `change_count: Count`
         - `locations: Bounded<LocatedOrigin>`
@@ -57,7 +57,9 @@ model {
         - `structure_changes: Coverage<NamedDelta>`
         - `diff: { text }?`
 
-        Keep bounded entries with totals and omitted counts separate from the complete text diff. Suppressing the diff leaves counts and receipts unchanged. Both diff views show net changes. A move can contribute two locations but no diff hunks.
+        List every source in the same order for preview, immediate and saved commits and inverses. Count the rows and the subset with different bytes before limiting detail. Project [[plans.text]] splices in that file order, then stored order within each file. Take the first 16 locations across the batch, with totals and omissions. An omitted location says nothing about a file's effect.
+
+        Render the complete diff from the checked text buffers. Suppressing it leaves all other fields intact. A move can contribute two locations but no hunks.
       """
     }
 
@@ -71,7 +73,7 @@ model {
         - `entries: Bounded<T>`
         - `Finding = { file, check, kind, proposedLocation? }`
 
-        Count coverage separately for each report. Retain per-file status, reasons, totals and omissions. No entries may mean no findings, incomplete coverage or omitted detail. An empty list alone cannot distinguish them. A finding names the check, not the validity of the program. Named deltas compare provider observations, not inferred renames.
+        Count coverage separately for each report. Keep the names and relative order from `file_effects` for included files. Retain per-file status, reasons, totals and omissions. No entries may mean no findings, incomplete coverage or omitted detail. A finding names the check, not the validity of the program. Named deltas compare provider observations, not inferred renames.
       """
     }
 
@@ -92,12 +94,14 @@ model {
       summary "cause · relevant paths · original input positions · conditional evidence"
       description """
         - `type: ErrorKind`
-        - `paths: Operand[]`
-        - `origins: Origin[]`
+        - `origins: ErrorOrigin[]`
+        - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
         - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | OtherDetail`
         - `publication: { output, published }?`
 
-        Identify offending operands by their supplied spelling, not a different alias chosen for display. Report publication separately from the cause. A published inverse does not imply success. Preserve the recovery outcome and write error.
+        Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
+
+        Keep publication evidence separate from the typed cause, including when a target recheck fails during a save. A published inverse does not imply success. The cause alone cannot tell the caller to retry.
 
         A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """

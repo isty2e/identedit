@@ -66,6 +66,12 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
     serde_json::to_value(preview).unwrap()
 }
 
+fn error_body(error: IdenteditError) -> Value {
+    let mut response: Value =
+        serde_json::from_str(&crate::cli::render_error_response(&error)).unwrap();
+    response["error"].take()
+}
+
 fn reject_stale_input(plan: &FixedPlan, stale: &Path) {
     let original = fs::read(stale).unwrap();
     fs::write(stale, "intervening").unwrap();
@@ -76,12 +82,10 @@ fn reject_stale_input(plan: &FixedPlan, stale: &Path) {
             (file, fs::read(file).unwrap())
         })
         .collect::<Vec<_>>();
-    let error = execute(plan, Mode::Commit).unwrap_err();
-    match error {
-        IdenteditError::StaleText { path, .. } => assert_eq!(path, stale),
-        IdenteditError::FilePreconditionFailed { path, .. } => assert_eq!(Path::new(&path), stale),
-        _ => panic!("{error}"),
-    }
+    let error = error_body(execute(plan, Mode::Commit).unwrap_err());
+    assert_eq!(error["type"], "precondition_failed");
+    assert_eq!(error["origins"][0]["file"], json!(stale));
+    assert_eq!(error["origins"][0]["scope"], "source");
     for (file, bytes) in inputs {
         assert_eq!(fs::read(file).unwrap(), bytes);
     }
@@ -128,6 +132,15 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
 
     let receipt = serde_json::to_value(execute(&plan, Mode::Commit).unwrap()).unwrap();
     assert_eq!(receipt["checked_files"], 4);
+    assert_eq!(
+        receipt["file_effects"],
+        json!([
+            {"file":a,"effect":"different_bytes"},
+            {"file":b,"effect":"different_bytes"},
+            {"file":c,"effect":"same_bytes"},
+            {"file":d,"effect":"check_only"}
+        ])
+    );
     assert_eq!(receipt["change_count"], 2);
     assert_eq!(receipt["locations"]["total"], 3);
     assert_eq!(fs::read(a).unwrap(), b"a\n");
@@ -138,6 +151,7 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
         &[(shortened, "a\n"), (rewritten, "a\nβ\n"), (same, unchanged)],
     );
     assert_eq!(report["checked_files"], 4);
+    assert_eq!(report["file_effects"], receipt["file_effects"]);
     assert_eq!(report["change_count"], 2);
     let locations = report["locations"]["entries"].as_array().unwrap();
     assert_eq!(locations.len(), 3);
@@ -159,13 +173,8 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
         reject_stale_input(&inverse, stale);
     }
     execute(&inverse, Mode::Commit).unwrap();
-    assert!(matches!(
-        execute(&inverse, Mode::Preview),
-        Err(IdenteditError::StaleText {
-            matches_proposed: true,
-            ..
-        })
-    ));
+    let error = error_body(execute(&inverse, Mode::Preview).unwrap_err());
+    assert_eq!(error["matches_proposed"], true);
     for original in originals {
         assert_eq!(fs::read(original.binding.file).unwrap(), original.bytes);
     }
@@ -208,39 +217,62 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
     fs::create_dir(&a).unwrap();
     fs::create_dir(&b).unwrap();
     symlink(&a, &link).unwrap();
-    let first = a.join("file");
+    let real = a.join("file");
     let alias = link.join("file");
-    fs::write(&first, "old\n").unwrap();
-    let plan = batch(vec![entry(&first, vec![]), entry(&alias, vec![delete(1)])]).unwrap();
-    let original = SourceSnapshot::read(&first).unwrap();
-    let inverse = reload(round_trip(&plan, &original, ""));
-    for (step, bytes) in [(plan, "old\n"), (inverse, "")] {
-        fs::write(&first, bytes).unwrap();
-        fs::write(b.join("file"), bytes).unwrap();
-        let preview = execute(&step, Mode::Preview).unwrap();
-        assert_eq!(preview.text.len(), 1);
-        assert_eq!(preview.text[0].file, first);
-        let receipt = serde_json::to_value(preview).unwrap();
-        let location = &receipt["locations"]["entries"][0];
-        assert_eq!(location["file"], json!(first));
-        assert_eq!(location["origin"]["pointer"], "/files/1/edits/0");
-        fs::remove_file(&link).unwrap();
-        symlink(&b, &link).unwrap();
-        let step = reload(step);
-        for mode in [Mode::Preview, Mode::Commit] {
-            let error = execute(&step, mode).unwrap_err();
-            let IdenteditError::GuardedInput { source, origins } = error else {
-                panic!("{error}")
-            };
-            assert_eq!(origins[0].pointer, "/files/1");
-            assert!(
-                matches!(*source,IdenteditError::PathChanged {path} if Path::new(&path) == alias)
+    for (first, second, redirected) in [(&real, &alias, 1), (&alias, &real, 0)] {
+        fs::write(first, "old\n").unwrap();
+        let plan = requests([
+            json!([entry(first, vec![])]),
+            json!([entry(second, vec![delete(1)])]),
+        ])
+        .unwrap();
+        let original = SourceSnapshot::read(first).unwrap();
+        let inverse = round_trip(&plan, &original, "");
+        for (step, bytes) in [(plan, "old\n"), (inverse, "")] {
+            fs::write(first, bytes).unwrap();
+            fs::write(b.join("file"), bytes).unwrap();
+            let step = reload(step);
+            let preview = execute(&step, Mode::Preview).unwrap();
+            assert_eq!(preview.text.len(), 1);
+            assert_eq!(&preview.text[0].file, first);
+            let receipt = json!(preview);
+            assert_eq!(
+                receipt["file_effects"],
+                json!([{"file":first,"effect":"different_bytes"}])
             );
+            let location = &receipt["locations"]["entries"][0];
+            assert_eq!(location["file"], json!(first));
+            assert_eq!(
+                location["origin"],
+                json!({"input":1,"pointer":"/files/0/edits/0"})
+            );
+
+            fs::remove_file(&link).unwrap();
+            symlink(&b, &link).unwrap();
+            let output = dir.path().join("plan");
+            let save = error_body(step.publish(&output).unwrap_err());
+            assert_eq!(
+                save["publication"],
+                json!({"output":output,"published":false})
+            );
+            assert!(!output.exists());
+            for error in [
+                save,
+                error_body(execute(&step, Mode::Preview).unwrap_err()),
+                error_body(execute(&step, Mode::Commit).unwrap_err()),
+            ] {
+                assert_eq!(error["type"], "path_changed");
+                assert_eq!(
+                    error["origins"],
+                    json!([{"input":redirected,"pointer":"/files/0","file":alias,"scope":"entry"}])
+                );
+                assert_eq!(error["request_pointers"], json!(["/files/0"]));
+            }
+            assert_eq!(fs::read(&real).unwrap(), bytes.as_bytes());
+            assert_eq!(fs::read(&alias).unwrap(), bytes.as_bytes());
+            fs::remove_file(&link).unwrap();
+            symlink(&a, &link).unwrap();
         }
-        assert_eq!(fs::read(&first).unwrap(), bytes.as_bytes());
-        assert_eq!(fs::read(&alias).unwrap(), bytes.as_bytes());
-        fs::remove_file(&link).unwrap();
-        symlink(&a, &link).unwrap();
     }
 }
 
@@ -264,14 +296,13 @@ fn hard_links_are_request_conflicts_even_when_created_after_binding() {
     fs::remove_file(&b).unwrap();
     fs::hard_link(&a, &b).unwrap();
     let assert_conflict = |error| {
-        let response: Value =
-            serde_json::from_str(&crate::cli::render_error_response(&error)).unwrap();
-        assert_eq!(response["error"]["type"], "invalid_request");
+        let error = error_body(error);
+        assert_eq!(error["type"], "invalid_request");
         assert_eq!(
-            response["error"]["origins"],
+            error["origins"],
             json!([
-                {"input":0,"pointer":"/files/0"},
-                {"input":0,"pointer":"/files/1"}
+                {"input":0,"pointer":"/files/0","file":b,"scope":"source"},
+                {"input":0,"pointer":"/files/1","file":a,"scope":"source"}
             ])
         );
     };
@@ -648,7 +679,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
     }
 }
 
-fn preview_reversed_edits(
+fn check_reversed_edits(
     plan: &FixedPlan,
     original: &SourceSnapshot,
     result: &str,
@@ -666,6 +697,9 @@ fn preview_reversed_edits(
 
     fs::write(&original.binding.file, result).unwrap();
     let receipt = preview_restoration(&inverse, &[(original, result)]);
+    let commit = serde_json::to_value(execute(&inverse, Mode::Commit).unwrap()).unwrap();
+    assert_eq!(commit["locations"], receipt["locations"]);
+    assert_eq!(commit["file_effects"], receipt["file_effects"]);
     let locations = receipt["locations"]["entries"].as_array().unwrap();
     assert_eq!(locations.len(), edits.len());
     for (location, (span, _, input)) in locations.iter().zip(edits) {
@@ -711,7 +745,7 @@ fn interleaved_matches_restore_in_byte_order_not_request_order() {
                     (gap + 2..gap + 3, x)
                 ]
             );
-            preview_reversed_edits(
+            check_reversed_edits(
                 &plan,
                 &original,
                 &after,
@@ -738,7 +772,7 @@ fn inverse_gap_can_touch_a_rewrite_even_when_the_rewrite_keeps_its_value() {
             fs::write(&file, before).unwrap();
             let original = SourceSnapshot::read(&file).unwrap();
             let plan = plan_requests(&original, edits).unwrap();
-            preview_reversed_edits(
+            check_reversed_edits(
                 &plan,
                 &original,
                 &after,
@@ -1309,6 +1343,15 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
         for report in [&preview, &result] {
             assert_eq!(report["checked_files"], 1);
             assert_eq!(report["change_count"], usize::from(changed));
+            let effect = if changed {
+                "different_bytes"
+            } else {
+                "same_bytes"
+            };
+            assert_eq!(
+                report["file_effects"],
+                json!([{"file":file,"effect":effect}])
+            );
             assert_eq!(report["locations"]["total"], 2);
             assert_eq!(report["locations"]["entries"].as_array().unwrap().len(), 2);
         }
@@ -1335,10 +1378,8 @@ fn shared_readers_allow_preview_and_checks_but_exclude_text_commits() {
     execute(&change, Mode::Preview).unwrap();
     execute(&check, Mode::Commit).unwrap();
     for text in [&change, &unchanged] {
-        assert!(matches!(
-            execute(text, Mode::Commit),
-            Err(IdenteditError::ResourceBusy { .. })
-        ));
+        let error = error_body(execute(text, Mode::Commit).unwrap_err());
+        assert_eq!(error["type"], "resource_busy");
     }
     assert_eq!(fs::read(&file).unwrap(), b"a");
     fs2::FileExt::unlock(&reader).unwrap();
@@ -1373,22 +1414,16 @@ fn both_phases_require_the_lock_and_recheck_the_undisplayed_suffix() {
         .unwrap();
     fs2::FileExt::try_lock_exclusive(&lock).unwrap();
     for mode in [Mode::Preview, Mode::Commit] {
-        assert!(matches!(
-            execute(&plan, mode),
-            Err(IdenteditError::ResourceBusy { .. })
-        ));
+        let error = error_body(execute(&plan, mode).unwrap_err());
+        assert_eq!(error["type"], "resource_busy");
     }
     fs2::FileExt::unlock(&lock).unwrap();
     execute(&plan, Mode::Preview).unwrap();
     fs::write(&file, "a\nb\nc\r\n").unwrap();
     for mode in [Mode::Commit, Mode::Preview] {
-        assert!(matches!(
-            execute(&plan, mode),
-            Err(IdenteditError::StaleText {
-                matches_proposed: false,
-                ..
-            })
-        ));
+        let error = error_body(execute(&plan, mode).unwrap_err());
+        assert_eq!(error["type"], "precondition_failed");
+        assert_eq!(error["matches_proposed"], false);
     }
     assert_eq!(fs::read(&file).unwrap(), b"a\nb\nc\r\n");
 }
@@ -1408,10 +1443,9 @@ fn current_check_freezes_binary_bytes_and_is_its_own_inverse() {
         .unwrap();
     assert!(execute(&inverse, Mode::Preview).unwrap().text.is_empty());
     fs::write(&file, [0xff, 1]).unwrap();
-    assert!(matches!(
-        execute(&inverse, Mode::Commit),
-        Err(IdenteditError::FilePreconditionFailed { .. })
-    ));
+    let error = error_body(execute(&inverse, Mode::Commit).unwrap_err());
+    assert_eq!(error["type"], "precondition_failed");
+    assert!(error.get("matches_proposed").is_none());
     assert_eq!(fs::read(&file).unwrap(), [0xff, 1]);
 }
 
@@ -1432,19 +1466,23 @@ fn redirecting_the_operand_after_preview_cannot_edit_either_file() {
     let lock = fs::File::open(&paths[0]).unwrap();
     fs2::FileExt::try_lock_exclusive(&lock).unwrap();
     for mode in [Mode::Commit, Mode::Preview] {
-        assert!(matches!(
-            execute(&plan, mode),
-            Err(IdenteditError::ResourceBusy { path }) if Path::new(&path) == operand
-        ));
+        let error = error_body(execute(&plan, mode).unwrap_err());
+        assert_eq!(error["type"], "resource_busy");
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":"/files/0","file":operand,"scope":"source"}])
+        );
     }
     fs2::FileExt::unlock(&lock).unwrap();
     execute(&plan, Mode::Preview).unwrap();
     fs::remove_file(&alias).unwrap();
     symlink("b", &alias).unwrap();
-    assert!(matches!(
-        execute(&plan, Mode::Commit),
-        Err(IdenteditError::PathChanged { path }) if Path::new(&path) == operand
-    ));
+    let error = error_body(execute(&plan, Mode::Commit).unwrap_err());
+    assert_eq!(error["type"], "path_changed");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":operand,"scope":"entry"}])
+    );
     for file in paths {
         assert_eq!(fs::read(file).unwrap(), b"same");
     }
