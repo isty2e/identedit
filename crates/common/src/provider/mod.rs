@@ -12,7 +12,8 @@ pub use fallback::{FallbackProvider, collect_nodes as fallback_nodes};
 pub use json::JsonProvider;
 pub use parsed_source::{ParsedSource, Syntax};
 pub use tree_sitter::{
-    HeaderTreeSitterProvider, INSTALLED_PREFIX, TreeSitterProvider, is_bundled, visit_nodes,
+    Grammar, HeaderDialect, HeaderTreeSitterProvider, INSTALLED_PREFIX, TreeSitterProvider,
+    is_bundled, preorder, visit_nodes,
 };
 use util::normalize_bare_cr_for_parser;
 pub use util::{node_source, node_text};

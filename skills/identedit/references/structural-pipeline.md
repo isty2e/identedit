@@ -61,7 +61,11 @@ To look up the method afresh, use `--current --symbol Processor.process_data` or
 
 If the parser rejects the original file, the whole batch fails. Use a [line edit](line-editing.md#guarded-replacement-text) to repair it first. For files without a matching grammar, the fallback provider estimates node boundaries. Inspect the selected lines with `guarded read --mode node --context 0` before editing.
 
-`--replace`, `--replace-file` and `--delete` affect exactly the selected node. `--insert-before` and `--insert-after` insert nonempty text at its byte boundaries. Supply any indentation and line breaks yourself. A successful commit can leave invalid syntax. This build does not yet report diagnostics for the result.
+`--replace`, `--replace-file` and `--delete` affect exactly the selected node. `--insert-before` and `--insert-after` insert nonempty text at its byte boundaries. Supply any indentation and line breaks yourself.
+
+To check the result before writing, save a plan and [preview it as JSON](transactions.md#preview-a-saved-plan-development-builds-only). Deleting the last method in a Python class can leave an empty suite. The bundled checker reports `empty_block` on the class, but the edit can still commit.
+
+Read the [syntax diagnostics](protocol.md#guarded-syntax-diagnostics) even when `changed` is false. For indentation changes, check the enclosing block in the source if the diff does not show it. Moving a method outside its class can leave valid syntax.
 
 For multiple edits to one method, see the [guarded code request](protocol.md#guarded-code-requests-development-builds-only). To keep a blank line when removing text, [replace the line instead](protocol.md#choosing-between-line-and-code-edits).
 

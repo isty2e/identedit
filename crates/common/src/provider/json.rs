@@ -1,7 +1,6 @@
 use crate::error::IdenteditError;
-use crate::provider::{ParsedSource, StructureProvider};
+use crate::provider::{Grammar, ParsedSource, StructureProvider};
 use std::path::Path;
-use tree_sitter::Parser;
 
 pub struct JsonProvider;
 
@@ -11,21 +10,7 @@ impl StructureProvider for JsonProvider {
         path: &'source Path,
         source: &'source [u8],
     ) -> Result<ParsedSource<'source>, IdenteditError> {
-        let mut parser = Parser::new();
-        let language = tree_sitter_json::LANGUAGE;
-
-        parser
-            .set_language(&language.into())
-            .map_err(|error| IdenteditError::LanguageSetup {
-                message: error.to_string(),
-            })?;
-
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| IdenteditError::ParseFailure {
-                provider: self.name(),
-                message: "Tree-sitter returned no syntax tree".to_string(),
-            })?;
+        let tree = Grammar::json().parse_tree(source)?;
 
         if tree.root_node().has_error() {
             return Err(IdenteditError::ParseFailure {

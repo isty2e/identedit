@@ -240,6 +240,29 @@ fn preflight_rejects_invalid_byte_boundaries_and_result_before_any_write() {
 }
 
 #[test]
+fn selection_still_requires_a_provider_before_the_plan_is_fixed() {
+    use crate::compose::{BoundEdits, Fragments};
+    use identedit_common::provider::ProviderRegistry;
+    use std::cell::OnceCell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.py");
+    fs::write(&file, "def f(): pass").unwrap();
+    let original = SourceSnapshot::read(&file).unwrap();
+    let request = json!({"version":1,"files":[entry(&file,vec![scoped("pass","return")])]});
+    let mut input = Input::decode(0, request.to_string().as_bytes()).unwrap();
+    let (_, file) = input.files.pop().unwrap();
+    let missing = OnceCell::from(ProviderRegistry::from_providers(vec![]));
+    let result = BoundEdits::resolve(&original, file.edits, &missing, &mut Fragments::new());
+    assert!(matches!(
+        result,
+        Err(IdenteditError::Common(
+            identedit_common::Error::NoProvider { .. }
+        ))
+    ));
+}
+
+#[test]
 fn installed_reporting_policy_needs_no_manifest_at_load_time() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source.custom");
@@ -256,7 +279,7 @@ fn installed_reporting_policy_needs_no_manifest_at_load_time() {
                 grammar: GrammarPolicy::Installed,
             }
         );
-        assert_eq!(execute(&plan, Mode::Preview).unwrap().text[0].after, "");
+        assert_eq!(crate::execute::preview_text(&plan).unwrap()[0].after, "");
     }
 
     for name in ["tree-sitter-", "tree-sitter- ", "tree-sitter-two words"] {

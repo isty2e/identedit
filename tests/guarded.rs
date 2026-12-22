@@ -7,6 +7,8 @@ mod common;
 mod config;
 #[path = "guarded/nodes.rs"]
 mod nodes;
+#[path = "guarded/observations.rs"]
+mod observations;
 #[path = "guarded/plan.rs"]
 mod plan;
 
@@ -181,9 +183,9 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         assert_eq!(
             receipt["file_effects"],
             json!([
-                {"file":a,"effect":"different_bytes"},
-                {"file":b,"effect":"different_bytes"},
-                {"file":check,"effect":"check_only"}
+                {"file":a,"effect":"different_bytes","scope":"out_of_scope"},
+                {"file":b,"effect":"different_bytes","scope":"out_of_scope"},
+                {"file":check,"effect":"check_only","scope":"out_of_scope"}
             ])
         );
         assert_eq!(receipt["change_count"], 2);
@@ -253,7 +255,7 @@ fn the_location_limit_does_not_hide_file_effects() {
             } else {
                 "same_bytes"
             };
-            effects.push(json!({"file":file,"effect":effect}));
+            effects.push(json!({"file":file,"effect":effect,"scope":"out_of_scope"}));
             requests.push(json!({"file":file,"base":page["files"][i]["base"],"edits":edits}));
         }
         let receipt = plan::receipt(run_identedit_with_stdin(

@@ -106,13 +106,13 @@ views {
   dynamic view structural-reports {
     variant sequence
     title 'E · A finding is not a failed write'
-    description 'The incoming code move requests structural reports even at a file edge with no local edits. A line move alone would not.'
+    description 'The incoming code move requests syntax diagnostics even at a file edge with no local edits. A line move alone would not.'
     caller -> requests.cli 'Move the last method by node to another file’s end'
     requests.cli -> composition.planner 'Bind both files and expand the move'
     composition.planner -> source.reader 'Read both original versions'
     requests.cli <- composition.planner 'Two text effects, both structural'
     requests.cli -> execution.preflight 'Check the complete batch under locks'
-    execution.preflight -> reports.observe 'Inspect both final buffers and compare structure'
+    execution.preflight -> reports.observe 'Check the proposed syntax in both files'
     execution.preflight <- reports.observe 'Source class now has an empty block'
     requests.cli <- execution.preflight 'Admitted batch with the finding'
     requests.cli -> execution.writer 'Commit both effects'

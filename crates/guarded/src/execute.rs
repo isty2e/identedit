@@ -14,11 +14,12 @@ use crate::plan::{
 use crate::source::{Binding, LiveIdentity, SourceSnapshot};
 use identedit_common::Span;
 
+mod observations;
 mod staged;
 #[cfg(test)]
 mod tests;
 
-const LOCATION_LIMIT: usize = 16;
+const ENTRY_LIMIT: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode<'a> {
@@ -52,6 +53,8 @@ enum Effect {
 struct FileEffect<'a> {
     file: &'a Path,
     effect: Effect,
+    #[serde(flatten)]
+    observations: observations::Observations,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,10 +66,31 @@ struct Location<'a> {
 }
 
 #[derive(Debug, Serialize)]
-struct Locations<'a> {
+struct Details<T> {
     total: usize,
     omitted: usize,
-    entries: Vec<Location<'a>>,
+    entries: Vec<T>,
+}
+
+impl<T> Default for Details<T> {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            omitted: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<T> Details<T> {
+    fn push(&mut self, entry: T) {
+        self.total += 1;
+        if self.entries.len() < ENTRY_LIMIT {
+            self.entries.push(entry);
+        } else {
+            self.omitted += 1;
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -76,7 +100,7 @@ pub(crate) struct Receipt<'a> {
     checked_files: usize,
     file_effects: Vec<FileEffect<'a>>,
     change_count: usize,
-    locations: Locations<'a>,
+    locations: Details<Location<'a>>,
     #[serde(skip)]
     pub(crate) text: Vec<TextPreview>,
 }
@@ -131,15 +155,25 @@ impl<'a> CheckedSource<'a> {
         })
     }
 
-    fn file_effect(&self) -> FileEffect<'a> {
-        let effect = match &self.text {
-            None => Effect::CheckOnly,
-            Some(text) if text.changed => Effect::DifferentBytes,
-            Some(_) => Effect::SameBytes,
+    fn file_effect(&self, checkers: &mut observations::Checkers) -> FileEffect<'a> {
+        let (effect, observations) = match &self.text {
+            None => (Effect::CheckOnly, observations::Observations::OutOfScope),
+            Some(text) => {
+                let effect = if text.changed {
+                    Effect::DifferentBytes
+                } else {
+                    Effect::SameBytes
+                };
+                (
+                    effect,
+                    checkers.observe(self.plan.reporting(), text.preview.after.as_bytes()),
+                )
+            }
         };
         FileEffect {
             file: &self.plan.binding().file,
             effect,
+            observations,
         }
     }
 
@@ -170,6 +204,17 @@ pub(crate) fn execute<'a>(
     mode: Mode<'a>,
 ) -> Result<Receipt<'a>, IdenteditError> {
     execute_with_hook(plan, mode, |_, _| Ok(()))
+}
+
+pub(crate) fn preview_text(plan: &FixedPlan) -> Result<Vec<TextPreview>, IdenteditError> {
+    Ok(text_previews(preflight(plan, Mode::Preview)?.sources))
+}
+
+fn text_previews(sources: Vec<CheckedSource<'_>>) -> Vec<TextPreview> {
+    sources
+        .into_iter()
+        .filter_map(|source| source.text.map(|text| text.preview))
+        .collect()
 }
 
 struct CheckedBatch<'a> {
@@ -246,15 +291,13 @@ fn execute_with_hook<'a>(
         sources: checked,
         action,
     } = preflight(plan, mode)?;
+    let mut checkers = observations::Checkers::default();
+    let file_effects: Vec<_> = checked
+        .iter()
+        .map(|source| source.file_effect(&mut checkers))
+        .collect();
     let (change_count, outcome) = apply_checked(&checked, action, &mut hook)?;
-    let mut file_effects = Vec::with_capacity(checked.len());
-    let mut text = Vec::new();
-    for source in checked {
-        file_effects.push(source.file_effect());
-        if let Some(edit) = source.text {
-            text.push(edit.preview);
-        }
-    }
+    let text = text_previews(checked);
     let total = plan.sources().map(|s| s.splices().len()).sum::<usize>();
     let entries = plan
         .sources()
@@ -266,14 +309,14 @@ fn execute_with_hook<'a>(
                 span: splice.span,
             })
         })
-        .take(LOCATION_LIMIT)
+        .take(ENTRY_LIMIT)
         .collect::<Vec<_>>();
     Ok(Receipt {
         outcome,
         checked_files: file_effects.len(),
         file_effects,
         change_count,
-        locations: Locations {
+        locations: Details {
             total,
             omitted: total - entries.len(),
             entries,

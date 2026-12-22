@@ -89,15 +89,15 @@ model {
     }
 
     policy = persisted "ReportScope" {
-      summary "Which observations to request, independent of the rendered splice"
+      summary "Whether to check the proposed file and which grammar policy to use"
       description """
         - `Plain | Structural(providerFamily, grammarPolicy)`
 
-        Configuration operations and both ends of a code move request structural reports, even at a file edge. Record each file's syntax policy for the complete result and named-node projection for both buffers. A fallback may lack either capability. Line moves and other plain edits alone request neither.
+        Code and configuration edits request syntax diagnostics. A code move requests them in both files, even at a file edge. The fallback provider has no parser. Line moves and other plain edits alone request no syntax diagnostics.
 
-        Keep the observation policy across save and inversion. Store no executable or verdict. Report unavailable capabilities independently. Never substitute the planner's format checks for a result observation.
+        Keep the policy across save and inversion. Store no executable or verdict. The planner’s format checks cannot substitute for diagnostics on the complete result.
 
-        The loader checks the provider family and grammar policy without loading an installed grammar. Inversion copies the policy without selecting nodes again. The guarded receipt does not yet include the observations.
+        The loader checks the provider family and grammar policy without loading an installed grammar. Inversion copies the policy without selecting nodes again. For JSON preview and commit, [[reports.observe]] resolves the recorded policy and checks the current proposal.
       """
     }
 

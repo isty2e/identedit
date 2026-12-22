@@ -615,7 +615,9 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
         assert_eq!(
             checked["file_effects"],
             json!([
-                {"file":a,"effect":left},{"file":b,"effect":right},{"file":check,"effect":"check_only"}
+                {"file":a,"effect":left,"scope":"out_of_scope"},
+                {"file":b,"effect":right,"scope":"out_of_scope"},
+                {"file":check,"effect":"check_only","scope":"out_of_scope"}
             ])
         );
         assert_eq!(checked["checked_files"], 3);
@@ -697,7 +699,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let preview = receipt(run_identedit(&["guarded", "preview", name]));
     assert_eq!(
         preview["file_effects"],
-        json!([{"file":alias,"effect":"different_bytes"}])
+        json!([{"file":alias,"effect":"different_bytes","scope":"out_of_scope"}])
     );
     let diff = preview["diff"]["text"].as_str().unwrap();
     assert!(diff.contains(alias.to_str().unwrap()), "{diff}");

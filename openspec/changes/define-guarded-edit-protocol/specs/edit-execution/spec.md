@@ -26,7 +26,7 @@ Preview and check-only sources SHALL use shared locks without requiring write ac
 - **AND** a text commit reports contention until the reader releases its lock
 
 ### Requirement: Count net effects by input file
-JSON preview and commit SHALL list every distinct checked source once in `file_effects`. Each `{file, effect}` reports `check_only` for a check without text edits, `same_bytes` for edits that reproduce the input bytes, or `different_bytes` for edits that change them. `checked_files` SHALL count all rows, `change_count` only `different_bytes`. The phase's flag SHALL be true exactly when `change_count` is positive.
+JSON preview and commit SHALL list every distinct checked source once in `file_effects`. Each row identifies the `file`. Its `effect` is `check_only` for a check without text edits, `same_bytes` for edits that reproduce the input bytes, or `different_bytes` for edits that change them. `checked_files` SHALL count all rows, `change_count` only `different_bytes`. The phase's flag SHALL be true exactly when `change_count` is positive.
 
 #### Scenario: Edits cancel out
 - **WHEN** a caller replaces the first line of `a\nb\nc\n` with `a\nb` and deletes the original second line
@@ -48,24 +48,24 @@ JSON preview and commit SHALL list every distinct checked source once in `file_e
 - **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Preserve reporting scope across execution paths
-JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes and `structure_changes` comparing original and proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request both reports even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request neither. Saved and inverse plans SHALL preserve this scope and policy.
+JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request diagnostics even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request none. Saved and inverse plans SHALL preserve this scope and policy.
 
 #### Scenario: Same inserted bytes, different operation
 - **WHEN** moving a one-line function to an empty file by reference or by line number would insert the same bytes
-- **THEN** the code move requests observations in both files, while the line move alone requests none
-- **AND** adding a separate structural edit in the source of the line move requests both reports there only
+- **THEN** the code move requests diagnostics in both files, while the line move alone requests none
+- **AND** adding a separate structural edit in the source of the line move requests diagnostics there only
 
 #### Scenario: Create the first configuration entry
 - **WHEN** creation inserts the first key into either an empty JSON file or `{}`
-- **THEN** both operations request both observations, even if one compiles to a file-boundary insertion
+- **THEN** both operations request diagnostics, even if one compiles to a file-boundary insertion
 
 #### Scenario: A raw edit breaks the assembled configuration
 - **WHEN** a configuration replacement passes its own checks but a separate line edit introduces a syntax error detected by the file's recorded checker
 - **THEN** the diagnostic describes the complete proposed file, not the intermediate configuration rendering
-- **AND** the finding alone does not reject the batch, even if the structure comparison is unavailable
+- **AND** the finding alone does not reject the batch
 
 ### Requirement: Report findings independently of the edit outcome
-Each report SHALL distinguish checked results (including no findings), unavailable checks with reasons, and out-of-scope files. Diagnostics SHALL identify the file, check and finding, with positions in the proposed file when known. A finding or unavailable observation SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. A clean report does not establish compiler acceptance.
+A finding or unavailable checker SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. JSON preview and commit SHALL derive diagnostics from verified buffers before staging or publishing an inverse, without reopening targets. A failure SHALL NOT return a partial success report. A clean diagnostic does not establish compiler acceptance or correct placement.
 
 #### Scenario: Two deletions empty a Python suite
 - **WHEN** deleting both methods leaves a class with an empty required block under the bundled Python check
@@ -78,7 +78,45 @@ Each report SHALL distinguish checked results (including no findings), unavailab
 
 #### Scenario: A missing provider after planning
 - **WHEN** the recorded provider is unavailable during apply but the paths, bytes and fixed effects still check out
-- **THEN** the affected observations report unavailability without reselecting targets or blocking the write
+- **THEN** diagnostics for that file report unavailability without reselecting targets or blocking the write
+
+### Requirement: Attach diagnostics to the checked source
+Each `file_effects` row SHALL include either `scope: "out_of_scope"` without checker fields, or `scope: "structural"` with `provider`, `grammar` and `diagnostics`. Diagnostics SHALL give `status: "checked"` with findings or `status: "unavailable"` with a `reason` instead of counts or entries. JSON preview, immediate and saved execution SHALL agree on these fields given the same buffers, policy and checker evidence. They SHALL NOT emit `structure_changes` at the top level or per file.
+
+#### Scenario: Equal bytes with different coverage
+- **WHEN** one file has a structural no-op, another has only a line edit reproducing its input and a third has only a binary check
+- **THEN** both text edits report `same_bytes` but only the structural row carries diagnostics
+- **AND** the binary check is `check_only` and `out_of_scope`
+
+#### Scenario: A provider name matches but its policy does not
+- **WHEN** a plan requests an installed grammar and only a bundled grammar of the same name is available
+- **THEN** diagnostics are unavailable with `checker_unavailable`, even if a new extension lookup could select the bundled grammar
+- **AND** a structural plan recorded with no parser instead reports `unsupported_provider`
+
+### Requirement: Diagnose the proposed file
+For a parser-backed policy, diagnostics SHALL inspect the entire proposal, including on inverse execution. Report one `syntax_error` when all candidates reject it. If none accepts and at least one returns no tree, report `checker_unavailable`. On an accepted bundled Python tree report each empty required block as `empty_block`. Each finding SHALL identify its `kind` and, when known, its half-open byte `span` in the proposal.
+
+#### Scenario: Restore a parseable file
+- **WHEN** removing a closing parenthesis from a clean Python file produces a rejected tree and the saved inverse restores the original
+- **THEN** the forward diagnostic reports a syntax error and the inverse diagnostic reports no findings
+
+#### Scenario: An empty suite still has an owner
+- **WHEN** deleting the only method of a class leaves an empty block on an otherwise accepted bundled Python tree
+- **THEN** the finding points to the class in the proposed file
+- **AND** the inverse diagnoses the restored text
+
+#### Scenario: A header with two candidate grammars
+- **WHEN** either C or C++ accepts the proposed header
+- **THEN** diagnostics report no findings even if the other grammar rejects the text or is unavailable
+- **AND** if both reject it, diagnostics report a single `syntax_error` without a dialect-specific span
+
+### Requirement: Bound diagnostics per file
+Checked diagnostics SHALL give `total`, `omitted` and the first 16 `entries` in tree preorder or all if fewer. Count findings before limiting. `omitted` is `total` minus the number shown. The bound applies independently to each file and does not depend on the number of reported locations.
+
+#### Scenario: A second file retains its findings
+- **WHEN** one file contains 18 empty Python suites after editing and a second contains one
+- **THEN** the first lists 16 findings and reports two omissions
+- **AND** the second lists its finding even with `--no-diff` and no remaining location entries
 
 ### Requirement: Keep optional views separate from outcomes
 JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. `--no-diff` on `preview`, `patch` or `apply` SHALL omit `diff` and preserve every other field, including any inverse receipt. Only `preview --diff` selects text output on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
@@ -93,9 +131,9 @@ JSON preview and commit SHALL include the full, uncolored text diff in `diff.tex
 - **THEN** the two contributions to that file yield `same_bytes` and `diff.text` is the empty string
 - **AND** text-only preview succeeds with empty stdout, while commit reports `committed` with `changed: false`
 
-#### Scenario: Observation unavailable
-- **WHEN** a checker finds an empty block but structure extraction fails
-- **THEN** the report retains that finding and marks the structure comparison unavailable rather than reporting zero changes
+#### Scenario: Suppress the diff without losing diagnostics
+- **WHEN** a caller uses `--no-diff` for a batch with an empty Python block and a second file with an unavailable checker
+- **THEN** the first file retains the finding and the second retains its reason for unavailability
 
 ### Requirement: Distinguish displayed and bound paths
 `file_effects` SHALL use the first spelling supplied for each bound path, even if that entry only contributed a check. Diff headers, locations and per-file observations SHALL follow the same order and use those names for the files they include. Preview, immediate and saved commits and inverses SHALL agree on names and order for the same bindings. Recovery SHALL identify restored and unresolved entries by bound path.

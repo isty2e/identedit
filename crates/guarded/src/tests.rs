@@ -147,10 +147,12 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
     assert_eq!(
         receipt["file_effects"],
         json!([
-            {"file":a,"effect":"different_bytes"},
-            {"file":b,"effect":"different_bytes"},
-            {"file":c,"effect":"same_bytes"},
-            {"file":d,"effect":"check_only"}
+            {"file":a,"effect":"different_bytes","scope":"out_of_scope"},
+            {"file":b,"effect":"different_bytes","scope":"out_of_scope"},
+            {"file":c,"effect":"same_bytes","scope":"structural",
+             "provider":"tree-sitter-python","grammar":"bundled",
+             "diagnostics":{"status":"checked","total":0,"omitted":0,"entries":[]}},
+            {"file":d,"effect":"check_only","scope":"out_of_scope"}
         ])
     );
     assert_eq!(receipt["change_count"], 2);
@@ -252,7 +254,7 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             let receipt = json!(preview);
             assert_eq!(
                 receipt["file_effects"],
-                json!([{"file":first,"effect":"different_bytes"}])
+                json!([{"file":first,"effect":"different_bytes","scope":"out_of_scope"}])
             );
             let location = &receipt["locations"]["entries"][0];
             assert_eq!(location["file"], json!(first));
@@ -416,7 +418,7 @@ fn contributions(plan: &FixedPlan) -> Vec<(std::ops::Range<usize>, usize)> {
 #[test]
 fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
     let dir = tempfile::tempdir().unwrap();
-    let [from, to] = ["z.py", "a.txt"].map(|name| dir.path().join(name));
+    let [from, to] = ["z.py", "a"].map(|name| dir.path().join(name));
     fs::write(&from, "def f(): pass\n").unwrap();
     fs::write(&to, "x").unwrap();
     let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
@@ -1050,13 +1052,20 @@ fn retained_and_consumed_crlf_have_different_byte_claims() {
 fn structural_noops_retain_the_provider() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
-    let source = "class A:\n    def f(self): pass\n";
+    let source = "class A:\r    \rdef f(): pass\r";
     fs::write(&file, source).unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let plain = plan(&file, vec![replace(2, "    def f(self): pass")]).unwrap();
+    let plain = plan(&file, vec![replace(3, "def f(): pass")]).unwrap();
     let noop = plan(&file, vec![scoped("pass", "pass")]).unwrap();
     round_trip(&plain, &original, source);
     round_trip(&noop, &original, source);
+    let result = json!(execute(&noop, Mode::Preview).unwrap());
+    let row = &result["file_effects"][0];
+    assert_eq!(row["effect"], "same_bytes");
+    assert_eq!(
+        row["diagnostics"]["entries"],
+        json!([{"kind":"empty_block","span":{"start":0,"end":8}}])
+    );
     assert_eq!(
         plain.sources().next().unwrap().reporting(),
         ReportScope::Plain
@@ -1072,23 +1081,32 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
     let deletion = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
-    for (valid, edit, invalid) in [
+    for (valid, edit, invalid, finding) in [
         (
             "class A:\n    def f(self): pass\n",
             deletion,
             "class A:\n    \n",
+            json!({"kind":"empty_block","span":{"start":0,"end":8}}),
         ),
         (
             "def f(): return 1\n",
             scoped(r"\)", ""),
             "def f(: return 1\n",
+            json!({"kind":"syntax_error","span":{"start":6,"end":6}}),
         ),
     ] {
         fs::write(&file, valid).unwrap();
         let original = SourceSnapshot::read(&file).unwrap();
         let damage = plan(&file, vec![edit]).unwrap();
         let repair = reload(round_trip(&damage, &original, invalid));
-        execute(&damage, Mode::Commit).unwrap();
+        let preview = json!(execute(&damage, Mode::Preview).unwrap());
+        let forward = json!(execute(&damage, Mode::Commit).unwrap());
+        assert_eq!(forward["status"], "committed");
+        assert_eq!(forward["file_effects"], preview["file_effects"]);
+        assert_eq!(
+            forward["file_effects"][0]["diagnostics"]["entries"],
+            json!([finding])
+        );
         let broken = SourceSnapshot::read(&file).unwrap();
         assert_eq!(broken.bytes, invalid.as_bytes());
 
@@ -1096,7 +1114,12 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
         let path = &original.binding.resolved;
         assert_eq!(undo.source(path).reporting(), python_reporting());
         assert_eq!(undo.source(path).splices(), damage.source(path).splices());
-        execute(&repair, Mode::Commit).unwrap();
+        let restored = json!(execute(&repair, Mode::Commit).unwrap());
+        let back = &restored["file_effects"][0];
+        assert_eq!(
+            back["diagnostics"],
+            json!({"status":"checked","total":0,"omitted":0,"entries":[]})
+        );
         assert_eq!(fs::read_to_string(&file).unwrap(), valid);
         preview_restoration(&undo, &[(&broken, valid)]);
     }
@@ -1378,7 +1401,7 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
             };
             assert_eq!(
                 report["file_effects"],
-                json!([{"file":file,"effect":effect}])
+                json!([{"file":file,"effect":effect,"scope":"out_of_scope"}])
             );
             assert_eq!(report["locations"]["total"], 2);
             assert_eq!(report["locations"]["entries"].as_array().unwrap().len(), 2);

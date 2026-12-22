@@ -22,11 +22,10 @@ use catalog::{
     LoadedGrammar, basename_aliases_for_provider, bundled_language_specs, leak_extensions,
     leak_string,
 };
-#[cfg(test)]
-use header::HeaderDialect;
+pub use header::HeaderDialect;
 use header::parse_c_cpp_header_with_dialect;
 use parser::parse_with_spec;
-pub use parser::visit_nodes;
+pub use parser::{Grammar, preorder, visit_nodes};
 
 pub struct TreeSitterProvider {
     spec: &'static LanguageSpec,

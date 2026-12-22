@@ -7,12 +7,21 @@ use super::catalog::{
     C_CPP_HEADER_PROVIDER_NAME, C_CPP_HEADER_SYNTAX_ERROR_MESSAGE, c_language_spec,
     cpp_language_spec,
 };
-use super::parser::parse_tree_from_source;
+use super::parser::Grammar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HeaderDialect {
+pub enum HeaderDialect {
     C,
     Cpp,
+}
+
+impl HeaderDialect {
+    pub fn grammar(self) -> Result<Grammar, IdenteditError> {
+        Grammar::load(match self {
+            Self::C => c_language_spec(),
+            Self::Cpp => cpp_language_spec(),
+        })
+    }
 }
 
 pub(super) fn parse_c_cpp_header_with_dialect(
@@ -21,11 +30,12 @@ pub(super) fn parse_c_cpp_header_with_dialect(
     let parse_source = normalize_bare_cr_for_parser(source);
     debug_assert_eq!(parse_source.len(), source.len());
 
-    let cpp_spec = cpp_language_spec();
-    let c_spec = c_language_spec();
-
-    let cpp_tree = parse_tree_from_source(parse_source.as_ref(), &cpp_spec.source, cpp_spec.name)?;
-    let c_tree = parse_tree_from_source(parse_source.as_ref(), &c_spec.source, c_spec.name)?;
+    let cpp_tree = HeaderDialect::Cpp
+        .grammar()?
+        .parse_normalized(&parse_source)?;
+    let c_tree = HeaderDialect::C
+        .grammar()?
+        .parse_normalized(&parse_source)?;
 
     let cpp_has_error = cpp_tree.root_node().has_error();
     let c_has_error = c_tree.root_node().has_error();

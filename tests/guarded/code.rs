@@ -106,6 +106,39 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
 }
 
 #[test]
+fn identical_bytes_do_not_determine_observation_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to] = ["a.py", "b.py"].map(|name| dir.path().join(name));
+    let source = "def f(): pass";
+    fs::write(&from, source).unwrap();
+    let base = &read(&["--mode", "base", from.to_str().unwrap()])["files"][0]["base"];
+    for (target, scope) in [
+        (json!({"symbol":"f"}), "structural"),
+        (json!({"lines":[1,1]}), "out_of_scope"),
+    ] {
+        fs::write(&from, source).unwrap();
+        fs::write(&to, "").unwrap();
+        let result = patch_json(&json!({"version":1, "files":[
+            {"file":from,"base":base,"edits":[{"target":target, "op":{
+                "type":"move","destination":1,"gap":{"boundary":"end"}
+            }}]},
+            {"file":to,"base":"current","edits":[]}
+        ]}));
+        assert_eq!(fs::read(&from).unwrap(), b"");
+        assert_eq!(fs::read_to_string(&to).unwrap(), source);
+        for i in 0..2 {
+            let row = &result["file_effects"][i];
+            assert_eq!(row["scope"], scope);
+            if scope == "structural" {
+                assert_eq!(row["diagnostics"]["total"], 0);
+            } else {
+                assert!(row.get("diagnostics").is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
@@ -230,13 +263,14 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
     ]});
     let receipt = patch_json(&request);
     assert_eq!(receipt["change_count"], 2);
-    assert_eq!(
-        receipt["file_effects"],
-        json!([
-            {"file":code,"effect":"different_bytes"},
-            {"file":script,"effect":"different_bytes"}
-        ])
-    );
+    let rows = receipt["file_effects"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, file) in rows.iter().zip([&code, &script]) {
+        assert_eq!(row["file"], json!(file));
+        assert_eq!(row["effect"], "different_bytes");
+        assert_eq!(row["scope"], "structural");
+        assert_eq!(row["diagnostics"]["status"], "checked");
+    }
     assert_eq!(fs::read(&code).unwrap(), b"\n");
     assert_eq!(
         fs::read_to_string(&script).unwrap(),
