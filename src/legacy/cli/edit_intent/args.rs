@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
+use identedit_guarded::InputSource;
 
 #[derive(Debug, Default, Args)]
 pub(crate) struct EditIntentArgs {
@@ -9,7 +10,7 @@ pub(crate) struct EditIntentArgs {
         value_name = "PATH",
         help = "Preview exact candidate targets from one failed unified diff; use '-' for stdin"
     )]
-    pub(crate) from_diff: Option<PathBuf>,
+    pub(crate) from_diff: Option<InputSource>,
     #[arg(
         long,
         value_name = "TARGET",

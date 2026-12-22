@@ -26,7 +26,7 @@ A batch SHALL target existing files only. It SHALL check them or edit their cont
 - **THEN** the batch fails without publishing a plan or changing targets
 
 ### Requirement: Preserve the composed logical lines
-Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. CRLF, CR and LF each separate payload lines. Unlike a file terminator, a trailing payload break SHALL produce a final empty line. The planner SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
+Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. Line replacement and insertion SHALL split text on CRLF, CR or LF, retaining every empty part. Unlike a file terminator, a trailing payload break adds a blank line. Thus `""` supplies one blank line, `"\n"` two, and deletion none. The planner SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
 
 #### Scenario: Empty replacement and deletion differ
 - **WHEN** the file contains only `a` without a terminator
@@ -45,7 +45,7 @@ The planner SHALL choose separators from the original and the logical line edits
 - **THEN** either order yields `"a\n\n"`, whereas deleting line 3 alone yields `"a\nb"`
 
 ### Requirement: Keep code edits literal in mixed batches
-Code node replacements, deletions and insertions SHALL affect only the selected span or boundary. A scoped substitution SHALL replace each match in the original node with its expanded replacement. These edits SHALL NOT change which line breaks a line edit claims, even when they empty or fill a line. A code edit that targets a break consumed by a line deletion SHALL conflict with that deletion.
+Code node replacements, deletions and insertions SHALL affect only the selected span or boundary. Direct code insertion SHALL require nonempty text. A scoped substitution SHALL replace each match in the original node with its expanded replacement. These edits SHALL NOT change which line breaks a line edit claims, even when they empty or fill a line. A code edit that targets a break consumed by a line deletion SHALL conflict with that deletion.
 
 #### Scenario: Clearing a line and removing its text
 - **WHEN** the original Python file is `"def f(): pass\nf()"` and the batch deletes line 2
@@ -58,16 +58,31 @@ Code node replacements, deletions and insertions SHALL affect only the selected 
 - **AND** inserting the same text at a zero-width match at the start of line 2 instead yields `"def f():\r\n    pass\r\n"`
 
 ### Requirement: Distinguish line insertions from literal file boundaries
-A direct insertion at a line or file boundary SHALL supply nonempty text. For a line insertion, before and after SHALL select a single original line. Both spellings of an interior gap SHALL use the preceding line's terminator. At the start, use the first line's ending; at unterminated EOF, use the nearest preceding ending. Use LF if none exists. A direct file-boundary insertion SHALL use the supplied text literally.
+Direct line insertion SHALL select one original line by number or anchor. In `plan` and `patch`, flags and JSON SHALL accept explicit empty text for line insertion and replacement but reject missing or null text. Use the preceding ending for either spelling of an interior gap, the first ending at the start and the nearest preceding ending at unterminated EOF. Default to LF. Direct file-boundary insertion SHALL use nonempty text literally.
+
+#### Scenario: Add a blank line by either address
+- **WHEN** a caller inserts `""` after line 1 or before line 2 of `"a\r\nb"`
+- **THEN** either edit alone yields `"a\r\n\r\nb"` and submitting both conflicts at the same gap
+- **AND** `"\n"` at that gap adds two blank lines instead
+
+#### Scenario: Missing text in an otherwise valid batch
+- **WHEN** one entry requests a line insertion but omits `text` or supplies `null`
+- **THEN** the batch fails without saving a plan or changing any target
+
+#### Scenario: Reuse the text of a blank line
+- **WHEN** a caller copies the empty content of a line into an insertion request
+- **THEN** inserting it by number or anchor produces the same destination lines as moving that blank line from a different file
 
 #### Scenario: Insert at the end of an unterminated file
 - **WHEN** the original is `"a\r\nb"` and the payload is `"last"`
 - **THEN** inserting after line 2 gives `"a\r\nb\r\nlast"`, while a literal insertion at file end gives `"a\r\nblast"`
 - **AND** these two edits conflict if submitted together
+- **AND** inserting `""` after line 2 instead gives `"a\r\nb\r\n\r\n"`, while a literal insertion of `""` at file end fails
 
 #### Scenario: Empty file
 - **WHEN** the original has zero bytes
 - **THEN** either file boundary permits a literal insertion, both name the same gap, and no line can be selected
+- **AND** a literal `"\n"` at either boundary creates one blank line
 
 ### Requirement: Interpret structural operations on the selected subject
 A structural address SHALL resolve to one occurrence, or a supported site for explicit creation. Replace-or-create SHALL require a configuration path and become replacement on a match. Support, claims and effects SHALL depend on the resulting subject and operation, not the address. Configuration references, paths and selectors SHALL target only members, elements or roots. Ambiguity, missing evidence or unsupported operations SHALL reject the batch without a raw fallback.
@@ -154,6 +169,10 @@ Every step of a configuration path SHALL resolve uniquely up to any missing suff
 
 ### Requirement: Confine format-aware writes to the requested changes
 Each member or element replacement, new leaf or append SHALL supply one value. Deletion SHALL remove the entry and necessary separators. The provider SHALL check each payload in context and the combined format edits on the original. It SHALL preserve the parent, order and multiplicity of surviving occurrences and all content outside requested changes. If it cannot establish this, the batch SHALL fail. Independent raw edits are outside this check and can change the final path or role.
+
+#### Scenario: Set an empty string
+- **WHEN** a caller replaces a setting with the two characters `""` in JSON, YAML or TOML
+- **THEN** the value is an empty string, whereas a zero-length argument supplies no value and fails
 
 #### Scenario: Preserve the value of a YAML block scalar
 - **WHEN** a caller replaces `x` with `|+\n  abc\n` in either `x: 1` or `x: 1\n\ny: 2\n`

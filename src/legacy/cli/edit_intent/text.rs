@@ -1,36 +1,31 @@
 use std::io::Read;
-use std::path::PathBuf;
+
+use identedit_guarded::InputSource;
 
 use crate::legacy::error::IdenteditError;
 
 use super::EditIntentArgs;
 
-#[derive(Debug, Clone)]
-pub(super) enum EditTextSource {
-    File(PathBuf),
-    Stdin,
-}
-
 pub(super) fn resolve_text_source(
     args: &EditIntentArgs,
-) -> Result<Option<EditTextSource>, IdenteditError> {
+) -> Result<Option<InputSource>, IdenteditError> {
     match (args.text_file.clone(), args.stdin_text) {
         (Some(_), true) => Err(IdenteditError::InvalidRequest {
             message: "Choose exactly one external text source: --text-file <path> or --stdin-text."
                 .to_string(),
         }),
-        (Some(path), false) => Ok(Some(EditTextSource::File(path))),
-        (None, true) => Ok(Some(EditTextSource::Stdin)),
+        (Some(path), false) => Ok(Some(InputSource::File(path))),
+        (None, true) => Ok(Some(InputSource::Stdin)),
         (None, false) => Ok(None),
     }
 }
 
-pub(super) fn read_text_source(source: EditTextSource) -> Result<String, IdenteditError> {
+pub(super) fn read_text_source(source: &InputSource) -> Result<String, IdenteditError> {
     match source {
-        EditTextSource::File(path) => {
-            std::fs::read_to_string(&path).map_err(|error| IdenteditError::io(&path, error))
+        InputSource::File(path) => {
+            std::fs::read_to_string(path).map_err(|error| IdenteditError::io(path, error))
         }
-        EditTextSource::Stdin => {
+        InputSource::Stdin => {
             let mut buffer = String::new();
             std::io::stdin()
                 .read_to_string(&mut buffer)
@@ -43,7 +38,7 @@ pub(super) fn read_text_source(source: EditTextSource) -> Result<String, Idented
 pub(super) fn resolve_text_payload(
     flag_name: &str,
     raw_value: Option<Option<String>>,
-    text_source: Option<EditTextSource>,
+    text_source: Option<InputSource>,
 ) -> Result<Option<String>, IdenteditError> {
     match raw_value {
         None => Ok(None),
@@ -64,7 +59,7 @@ pub(super) fn resolve_text_payload(
                     "{flag_name} requires text. Provide {flag_name} <text>, {flag_name} --text-file <path>, or {flag_name} --stdin-text."
                 ),
             })?;
-            read_text_source(source).map(Some)
+            read_text_source(&source).map(Some)
         }
     }
 }
@@ -74,7 +69,7 @@ pub(super) fn text_arg_present(raw_value: &Option<Option<String>>) -> bool {
 }
 
 pub(super) fn reject_unused_text_source(
-    text_source: Option<EditTextSource>,
+    text_source: Option<InputSource>,
     valid_operations: &str,
 ) -> Result<(), IdenteditError> {
     if text_source.is_some() {

@@ -1,12 +1,11 @@
 use std::fmt::Write;
 use std::ops::Range;
-use std::path::PathBuf;
 
 use glob::Pattern;
 use serde::Serialize;
 
 use super::{LineWindow, Mode};
-use crate::cli::read_input;
+use crate::cli::InputSource;
 use crate::error::IdenteditError;
 use crate::invalid;
 use crate::nodes::{Address, ConfigPath, Node, NodeRef, ReadNodes, Selection};
@@ -16,6 +15,7 @@ use identedit_common::provider::ProviderRegistry;
 use identedit_common::source_line_spans;
 
 #[derive(Debug, clap::Args)]
+#[group(id = "node_options", multiple = true)]
 pub(super) struct Options {
     /// Filter the node list by syntax kind or configuration role (root, member, element).
     #[arg(long)]
@@ -37,7 +37,7 @@ pub(super) struct Options {
     base: Option<BaseToken>,
     /// Inspect a complete node reference from a JSON file or '-' (stdin).
     #[arg(long, requires = "base", conflicts_with_all = ["kind", "name", "symbol"], value_name = "PATH")]
-    reference: Option<PathBuf>,
+    reference: Option<InputSource>,
     /// Include node source with N lines on each side. Lists omit source by default.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
@@ -72,8 +72,8 @@ impl Options {
         if self.base.is_some() && files != 1 {
             return Err(invalid("--base requires exactly one file"));
         }
-        let selection = if let Some(path) = self.reference {
-            Selection::One(Address::Reference(NodeRef::decode(&read_input(&path)?)?))
+        let selection = if let Some(source) = self.reference {
+            Selection::One(Address::Reference(NodeRef::decode(&source.read()?)?))
         } else if let Some(symbol) = self.symbol {
             Selection::One(Address::symbol(&symbol)?)
         } else if let Some(path) = self.config_path {

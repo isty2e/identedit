@@ -394,8 +394,20 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
             &fs::File::open(&input).unwrap(),
         ))
     };
-    let literal = save("b", "./-");
     let other = save("c", "other");
+    for args in [
+        &["apply", "--save-inverse", "undo", "--", "-/"][..],
+        &["preview", "--", "-/."],
+        &["patch", "--request=-/", "--request", "-"],
+    ] {
+        let mut stdin = fs::File::open(dir.path().join("other")).unwrap();
+        let error = rejected(run(args, &stdin));
+        assert_eq!(error["type"], "io_error", "{args:?}");
+        assert_eq!(stdin.stream_position().unwrap(), 0);
+        assert_eq!(fs::read(&file).unwrap(), b"a");
+        assert!(!dir.path().join("undo").try_exists().unwrap());
+    }
+    let literal = save("b", "./-");
     let with_other = |args: &[&str]| {
         receipt(run(
             args,

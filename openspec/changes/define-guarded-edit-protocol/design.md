@@ -42,6 +42,8 @@ Use one strict JSON request shape for one file or many. The CLI adapts single-ta
 
 Use `plan --request a.json --request b.json -o change.plan`, `preview change.plan`, then `apply change.plan --expect DIGEST`. Use `patch --request a.json` for immediate execution. The verb, not a request field or output option, determines whether targets can change. Permit one stdin source (`-`) per invocation. Reject duplicate, unknown, null or incompatible fields and multiple payload sources. For option-like text accept `--replace=-value` or an explicit file/stdin source; diagnose a missing value without eating the next option.
 
+Classify each plan, request, reference, value or diff input once in the CLI. Only the exact native token `-` means stdin. Path equality ignores trailing separators and dots, so it cannot distinguish that token from `-/` or `-/.`. Check for duplicate stdin inputs and read from the same parsed sources. A failed file read never falls back to stdin. Target operands always name files.
+
 Keep request files when replanning or combining work. Retain the digest of each original request buffer (the versioned serialization for flags), input ordinal and JSON Pointers through grouping, expansion and errors. An ordinal distinguishes two identical inputs. A digest identifies input bytes; it cannot reconstruct the request. Do not embed a second executable form in the plan.
 
 ### 2. Carry the version once per file
@@ -61,6 +63,82 @@ For each nonempty code hit, show `covering_lines: [first, last]` beside `referen
 `read` and the binder share one source observation: resolved path, raw bytes and a versioned, domain-separated BLAKE3 token over the length-delimited path and full bytes. Derive displayed text, line boundaries, provider input and the token from that buffer. Do not hash normalized newlines or re-open the path to populate a reference. A page from another version cannot extend this observation.
 
 Require `base` (`--base TOKEN` or `--current`) for every source, including text move destinations. A token can accompany a query as well as a reference. `current` explicitly chooses the source at binding; it cannot qualify bare line numbers or an observed node. Resolve references by the exact ordered span list, subject and identity on the matching version. Check queries for uniqueness and every provided anchor at its original line. `LINE:HASH` uses the existing eight hex digits excluding the terminator; it cannot attest to earlier interior text. Never infer `current` from a missing or failed guard.
+
+#### Locate changed blocks before choosing edits
+
+Use `guarded read --from-diff PATH [FILE] [--json]` during development. `--from-diff` selects the view instead of `--mode`; it is not an option on a writer. Validate that choice and the operand count in `guarded::cli::read` before either reader can consume stdin. Keep ordinary `--mode` reads unchanged. See [failed-diff discovery](specs/failed-diff-discovery/spec.md).
+
+**Parse the whole diff first.** Choose the hunk grammar from the start of the header, before validating numbers or reading rows. Use the [reserved range prefix](specs/failed-diff-discovery/spec.md#requirement-distinguish-range-headers-from-labels) in every section. It takes at most two words to decide. A closing `@@` cannot distinguish `@@ ... @@` from `@@ -x +1 @@`. Trying the numbered grammar and falling back on failure would lose the obligation to validate counts.
+
+For a reserved prefix require `@@ -old +new @@`, optionally followed by a label. Each range is a decimal start with an optional `,count`. The count defaults to one. Zero is a valid start only with a zero count. Pass just the two checked counts to the body. Otherwise pass no counts and ignore the label, including any further `@@`. Neither branch uses a label or a start line to narrow the search.
+
+Distinguish boundaries from supported operations. A hunk header, a Git preamble or a patch directive (`***`) ends the body. The section parser decides whether the directive is supported. A prefixed row such as `+*** Delete File: g` is data. Diagnose an unprefixed body row before consuming it. Report the original diff line, not a source coordinate or a logical row after splitting embedded CRs.
+
+Strip one optional UTF-8 BOM from the start of the diff, before recognizing the wrapper or first header. Split records at LF. Remove exactly one trailing CR from each record, including the last when shell substitution has stripped its LF. Count records before splitting the remaining embedded CRs into logical rows. Preserve all row content, including a BOM after a row prefix. A `+` or `-` with no content still contributes a row.
+
+An end marker annotates the preceding record without consuming a row. Recognize the [marker syntax](specs/failed-diff-discovery/spec.md#scenario-counts-and-end-markers), since diff tools can translate the message. Check the last record on each side: allow a shared final context marker or matched old and new markers, never a one-sided marker.
+
+Read each file section as one or more `@@` hunks. Only the first section can omit its file header, and never inside a patch wrapper. At the start of a plain diff accept a file header or `@@`. After a file header require `@@`. Report the unexpected input line or end of input and what can appear there. An unsupported directive keeps its own diagnostic.
+
+Require at least one changed block before finishing each hunk. Checking only the whole section would silently drop a context-only hunk next to a valid one. Repeating the file header between the two must not change whether the reader accepts them.
+
+Compare removed and added rows for each block before searching. If they are identical, reject the diff. Replacing those rows with a copy cannot express an ending-only change and can rewrite mixed separators in a different way. Discovery locates logical edits; it does not replay bytes.
+
+Git can omit the space prefix on an unchanged blank row (`diff.suppressBlankEmpty`). Count a bare empty record as context only when both counts still need a row. Otherwise ask the caller to remove the blank line unless it represents context. A final LF ends a record. It does not start another one.
+
+A consecutive `--- ` / `+++ ` pair can mean either a file header or two changed rows. Within the declared counts, read the two rows as data and check each count. After both counts reach zero, parse the pair as the next section. Without counts, [reject the ambiguity](specs/failed-diff-discovery/spec.md#scenario-a-possible-file-header-in-an-unnumbered-body). A missing or truncated next hunk cannot turn a file header into an edit. A single `--- comment` can still delete a SQL comment.
+
+Check each Git preamble against its unified header pair and each patch wrapper against its update sections. Do not scan past unsupported metadata looking for the next `@@`: a creation or rename can have no hunk. Strip tab-separated timestamps from unified headers and remove `a/` and `b/` only as a matching pair. Git swaps the prefixes for a reverse diff. Never strip a real `a/` from an update path. Other prefixes can be real directories. Report unmatched paths at the header pair rather than guessing a prefix or inferring a rename.
+
+Resolve all source paths with `guarded::source`. Relative paths start at the caller's working directory, not the diff directory. Reject conflicting paths and leaf links. Use the explicit operand if present. Compare the resolved paths. A failed lookup cannot establish agreement. Search one `SourceSnapshot` and take the base and display text from it. `-` selects stdin only in the diff input position; `./-` opens a file.
+
+**Match a range or locate a gap.** Index the source once with `common::source_line_spans`. Keep each block's position in the diff, removed and added rows, and adjacent context up to the next change or hunk boundary. A context row can guide two insertions. Never search the result of another block.
+
+- With removals, find every occurrence of those rows, even when nearby lines have changed. To check context, also search for `left + removed + right` if either side was supplied. Offset those hits by the length of `left` and merge the two ordered lists. This avoids comparing a long run of context again at every hit.
+- With additions alone, first check whether either side supplies an unchanged row. If neither does, report [no context](specs/failed-diff-discovery/spec.md#scenario-no-context) without searching for an empty sequence. Otherwise search for the concatenation of the left and right context. A match starting at zero-based row `i` puts the gap after `i + len(left)` rows.
+
+An empty context row is still a row. For any candidate, report `context: "none"` if neither side was supplied, `"matches"` if all supplied context matches in full, and `"differs"` otherwise. A missing row at a file edge counts as a difference. Do not compare just the visible excerpt. A hunk label like `def f():` is not an unchanged line.
+
+**An empty file is no exception.** Its sole gap tells us where a caller can insert text, not where a failed change belonged. A hunk intended for line 6 before truncation would otherwise suggest the entire contents of the file. Keep the 0.9.0 empty-file exception in the legacy adapter only.
+
+Move the overlapping sequence search from `src/legacy/failed_diff/resolve.rs` to `guarded::discovery`. Have the old adapter call that pure matcher during migration. The 0.9.0 envelope parser, hashes, `TransformTarget` conversion and response stay on the legacy side. Guarded owns the strict input checks and its projection to request types. Keep protocol policy out of `common`.
+
+**Return alternatives, not a batch.** A single occurrence of `return None` might belong to `g` after `f` was fixed. Even matching context cannot tell whether an insertion has already happened: `left` still matches after someone inserts `new` below it. Show the actual source on both sides (up to two rows each), even on a side the diff did not supply. Never rank or preselect a location.
+
+Text shows the file and base, hunk and block numbers, candidate count, context comparison and actual locations such as `before line 3`. Show the change once per block with `-` and `+` prefixes, even for blank rows. Mark a leading BOM visibly: it belongs to the first row and inserting before that row moves the BOM away from the start. Preserve the exact strings in JSON. Count `candidates` instead of returning a second status field:
+
+```json
+{"files":[{"file":"f","base":"<read token>","changes":[
+  {"source_hunk_index":0,"block_index":0,"removed":[],
+   "added":["new"],"op":{"type":"insert_before","text":"new"},
+   "candidates":[
+     {"target":{"lines":[1,1]},"context":"matches","before":[],"after":["tag","x"]},
+     {"target":{"lines":[3,3]},"context":"matches","before":["tag","x"],"after":["tag"]}
+   ]}
+]}]}
+```
+
+Here `f` contains `"tag\r\nx\r\ntag\r\n"` and `tag` is the only context, following the insertion. Derive one operation per matched block. The same side has a real line at every match of that context:
+
+| Change | Target at the chosen location | Operation |
+| --- | --- | --- |
+| Remove rows | Inclusive `lines` | `delete` with no added rows, otherwise `replace` |
+| Insert with left context | Last line on the left | `insert_after` |
+| Insert with right context only | First line on the right | `insert_before`, even at line 1 |
+
+**Use the ordinary line operations.** Choose deletion if and only if the block adds no rows. Then join the added rows for replacements and insertions. Both `[]` and `[""]` would join to `""`, but only the latter supplies a blank line. For a nonempty list, joining with LF and [splitting the payload](specs/edit-composition/spec.md#requirement-preserve-the-composed-logical-lines) recovers every row. Never replace a neighbor to simulate insertion: that would also claim the line and could block an edit on its other side. A literal prefix would join `new` to `tag`.
+
+**Hand off the selection.** For the second alternative, copy `file` and `base`, and pair its `target` with the block's `op` in an ordinary request:
+
+```json
+{"version":1,"files":[{"file":"f","base":"<read token>","edits":[
+  {"target":{"lines":[3,3]},"op":{"type":"insert_before","text":"new"}}
+]}]}
+```
+
+Keep both `removed` and `added` on every block, even if the caller can no longer reread the input. With no candidates, return `candidates: []`, no `op` and a `reason`: `no_context` for an insertion without a search pattern or `not_found` for a pattern absent from the file. The input hunk and block numbers identify the change. An array index is not an edit address.
+
+Two blocks with one match each may claim the same line. Submit the chosen edits together to `plan` or `patch` so the ordinary binder checks the base and all conflicts. On a stale base, repeat discovery and review the new alternatives. Never substitute `current` or a token from another read.
 
 ### 3. Compose before lowering to effects
 
@@ -177,7 +255,7 @@ Choose one `gap`: `before` or `after` a single line, `{"boundary":"start"}` or `
 
 **Line range.** Take the ordered contents of the selected rows, preserving indentation and empty rows. Omit the last terminator: it does not create another row. Delete the range under the source's line rules and insert the rows under the destination's. Never use the bytes consumed by deletion as the payload: cutting an unterminated suffix can also consume the preceding break. Reject a node gap or any `prefix` or `suffix` field, even an empty one.
 
-One blank row is a nonempty block. Enforce nonempty input text at the direct insertion boundary, not on the contents of a moved row. In an empty file, start and end name one gap: use LF between rows, no leading separator and a final break only for a blank last row. Otherwise the edges mean before the first or after the last line.
+One blank row is a nonempty block. In an empty file, start and end name one gap: use LF between rows, no leading separator and a final break only for a blank last row. Otherwise the edges mean before the first or after the last line.
 
 #### Move a code fragment
 
@@ -218,11 +296,15 @@ Order accepted forward contributions by `(start, end)` in the original. A write 
 
 An empty byte span alone cannot identify an insertion. In `"\ny"`, replacing line 1 with `"x\n"` and inserting `"x"` before line 1 both emit `"x\n"` at offset 0. Only the replacement blocks an insertion at offset 1, just after the original LF.
 
-Resolve all logical line ranges on the original before choosing separators. A replacement supplies one or more lines: split on CRLF, CR or LF, retaining empty pieces including the last. Deletion supplies none. Inserting before `i+1` and after `i` names one gap; use the preceding terminator there, the first line's style at the start, or the nearest preceding style at unterminated EOF, defaulting to LF. Reject empty text for a direct insertion. A moved blank row already supplies one logical line.
+**Read text in the unit of the operation.** Require explicit text where the operation takes it. An empty argument, a zero-byte `--replace-file` and a JSON empty string all supply text. Reject a missing argument or `null`. In `guarded::request`, move the blanket empty-insertion check from `Edit::normalize` to the literal cases of `Site::insert`. The file edge and code node need actual bytes to insert. A code replacement or scoped substitution can remove text with `""`. A configuration edit that takes a value needs one encoded value, such as two quote characters for an empty string.
+
+For a line replacement or insertion, split on CRLF, CR or LF and keep empty parts. `""` supplies one blank row, `"\n"` supplies two and deletion supplies none. Validate the same way for numbers and anchors, flags and JSON, `plan` and `patch`. Keep the base checks in §2. Use `Lines::insert_lines` for both incoming rows and direct line insertions.
+
+Resolve all logical line ranges on the original before choosing separators. Inserting before `i+1` and after `i` names one gap. Use the preceding terminator there, the first line's style at the start, or the nearest preceding style at unterminated EOF, defaulting to LF.
 
 Use the first selected line's terminator between replacement lines. If it has none, use the preceding surviving line's ending or LF at the start. Keep the last selected line's terminator after the replacement.
 
-Preserve the file's final newline convention unless the last surviving line is empty: it needs a terminator to remain visible. At unterminated EOF, a payload ending in a break repeats its internal separator to terminate the final blank. An empty payload instead takes the preceding surviving line's ending or LF if none survives. For example, replacing lines 2–3 of `"a\nb\rc"` with `"x\n"` gives `"a\nx\r\r"`, while `""` gives `"a\n\n"`.
+Preserve the file's final newline convention unless the last surviving line is empty: it needs a terminator to remain visible. At unterminated EOF, a payload ending in a break repeats its internal separator to terminate the final blank. An empty replacement instead takes the preceding surviving line's ending or LF if none survives. For example, replacing lines 2–3 of `"a\nb\rc"` with `"x\n"` gives `"a\nx\r\r"`, while `""` gives `"a\n\n"`.
 
 When deleting a suffix of an unterminated file, determine the last surviving line from the original and the logical line edits alone. If it is nonempty, include its separator in the first deletion of the suffix. If it is empty, keep its separator. Deleting every line leaves zero bytes.
 
@@ -502,6 +584,7 @@ After a successful inverse, the original plan can match again. The sequence `A �
 
 - [More stale refusals] → A comment-only edit can invalidate a plan. Re-read and deliberately replan from retained requests rather than silently retargeting.
 - [Full-file work for small windows] → Pay for one observation per file per binding. Compact output saves repeated metadata, not source I/O. Measure response sizes separately from execution time.
+- [Repeated lines] → A single change can match most gaps in a file. Return all candidates, but store the row index once per file and the replacement once per block. Limit display context, not the search.
 - [Concurrent writes] → Locks can be advisory and path checks are not a filesystem compare-and-swap. Preserve guarded replacement, no-clobber plan publication and explicit incomplete recovery. Do not promise restoration of inode identity or metadata.
 - [Contention during recovery] → A preview can hold a shared lock on a newly installed file and prevent reversal. Leave that path unresolved. Locking replacements exclusively before installation would also block previews. Decide that separately after checking Windows rename and lock behavior.
 - [Unconfirmed plan installation] → On NFS, a [rename can succeed but report an error](https://man7.org/linux/man-pages/man2/rename.2.html#BUGS). A repeated operation can then find the name occupied, just as it could if another writer created the file. The publisher has closed the staged file, and identical bytes cannot identify the writer. Report [uncertainty](specs/edit-execution/spec.md#scenario-the-plan-installation-reports-an-error-with-no-conclusive-outcome) for either kind of plan.
@@ -534,7 +617,7 @@ Remove each obsolete consumer, its private types, error mappings and superseded 
 | Execute and report | `guarded::execute` owns staging, replacement and recovery. Keep no-replace publication separate from target replacement. Pass checked buffers to `common::diff`. | Changeset preflight, `apply/replacements`, whole-file move handling and vacancy ordering in `apply/move_ops`, the old transaction loop, receipts and `CommittedChanges` bridge. |
 | Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, the development feature and nested dispatch in `src/main.rs`. |
 
-Trace each command from `src/main.rs` through its own handlers, including failures and tests. Move failed-diff discovery off the old edit types before removing them. Run the migrated CLI cases in the default build before removing feature-specific CI jobs. Drop dependencies with no remaining consumer.
+Trace each command from `src/main.rs` through its own handlers, including failures and tests. Exercise [failed-diff discovery](#locate-changed-blocks-before-choosing-edits) in the development reader first. At cutover remove both old `--from-diff` handlers, their parser and response adapters, then make the matcher private to guarded. Run the migrated CLI cases in the default build before removing feature-specific CI jobs. Drop dependencies with no remaining consumer.
 
 ### Keep tests for distinct failures
 
@@ -548,6 +631,16 @@ Ask what wrong result would go undetected if a test disappeared. Keep the simple
 ### Migrate callers
 
 Update CLI help, README, the project skill and its references together. Replace line-object adapters with `first` plus an index and one `base`; use `plan -o` instead of redirecting `edit`, combine request inputs instead of `merge`, and use `preview` instead of a dry-run flag. Reject legacy preview invocations before writing. Re-read stale inputs explicitly rather than repairing them.
+
+For a [failed patch](#locate-changed-blocks-before-choosing-edits), run `read --from-diff PATH --json` with the original diff instead of translating a saved 0.9.0 handoff. Inspect `files[0].changes` and reuse that file's base. Replace scripts that copied `op` from a candidate or treated the first candidate as a default. The response itself is neither a request nor a saved plan.
+
+The 0.9.0 parser could skip a `git show` log message, file mode changes or a trailing blank record after a counted hunk. The new reader checks the entire input. Supply a content diff without the log or mode changes. Use one header per hunk instead of stacking labels. If a hunk contains only context, check its row prefixes or remove the hunk. For an unnumbered hunk whose label starts like a range, use bare `@@`. Keep all context rows and remove extra blank records outside the counts.
+
+A `---` / `+++` pair inside an unnumbered hunk is ambiguous. Supply [line counts](specs/failed-diff-discovery/spec.md#scenario-a-possible-file-header-in-an-unnumbered-body) that include the two rows if they are data. If the pair starts a new section, count only the preceding rows and include the new section's hunk.
+
+If an insertion returns `no_context`, inspect the original diff and the current file. To populate an empty file deliberately, choose `boundary: "start"` with a literal `insert` and include the final line break if wanted.
+
+Copy the whole `op` as JSON. Extracting text through shell command substitution strips trailing line breaks and can turn two blank rows into one. Audit direct line insertions such as `--insert-after "$value"`: an empty variable now inserts one blank line. If empty means skip, check the variable before calling Identedit.
 
 Read new structural references before migrating a saved address. Pass the whole `spans` list, even for a single code range. Do not wrap a legacy `span` hint in a list or infer an entry from a former literal value handle. Use a member reference for entry operations and a line edit for a raw change such as renaming a key.
 

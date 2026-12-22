@@ -1199,6 +1199,7 @@ fn logical_insertions_share_gaps_and_invert_their_exact_bytes() {
         ("a\rb\nc", "insert_after", 3, "x\r", 5, "a\rb\nc\nx\n\n"),
         ("a\r\nb", "insert_after", 2, "x", 4, "a\r\nb\r\nx"),
         ("a\r", "insert_after", 1, "x", 2, "a\rx\r"),
+        ("x", "insert_after", 1, "", 1, "x\n\n"),
         ("α", "insert_after", 1, "\n", 2, "α\n\n\n"),
         ("α", "insert_before", 1, "x", 0, "x\nα"),
     ] {

@@ -1,8 +1,8 @@
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Subcommand;
-use clap::builder::{PathBufValueParser, TypedValueParser};
+use clap::builder::{MapValueParser, PathBufValueParser, TypedValueParser, ValueParserFactory};
 use serde::Serialize;
 
 use crate::error::IdenteditError;
@@ -13,13 +13,47 @@ use identedit_common::diff::{ColorMode, render_text_diff};
 mod edits;
 mod read;
 
-fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
-    PathBufValueParser::new().try_map(|path| {
-        if path.as_os_str() == "-" {
-            Err("Use ./- for a file named -; bare - denotes stdin")
-        } else {
-            Ok(path)
+/// A file or stdin. For arguments that accept either, only the literal `-` selects stdin.
+#[derive(Debug, Clone)]
+pub enum InputSource {
+    Stdin,
+    File(PathBuf),
+}
+
+impl ValueParserFactory for InputSource {
+    type Parser = MapValueParser<PathBufValueParser, fn(PathBuf) -> Self>;
+
+    fn value_parser() -> Self::Parser {
+        PathBufValueParser::new().map(|path| {
+            // Path equality would also accept -/ and -/. as the stdin token.
+            if path.as_os_str() == "-" {
+                Self::Stdin
+            } else {
+                Self::File(path)
+            }
+        })
+    }
+}
+
+impl InputSource {
+    fn read(&self) -> Result<Vec<u8>, IdenteditError> {
+        match self {
+            Self::File(path) => std::fs::read(path).map_err(|e| IdenteditError::io(path, e)),
+            Self::Stdin => {
+                let mut bytes = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut bytes)
+                    .map_err(|source| IdenteditError::StdinRead { source })?;
+                Ok(bytes)
+            }
         }
+    }
+}
+
+fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
+    InputSource::value_parser().try_map(|source| match source {
+        InputSource::File(path) => Ok(path),
+        InputSource::Stdin => Err("Use ./- for a file named -; bare - denotes stdin"),
     })
 }
 
@@ -38,7 +72,12 @@ pub struct CommitOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Read one version per file, with optional line windows or structural references.
+    /// Read a file version with lines, structural references or possible locations for a diff.
+    #[command(
+        after_help = "Inspect a failed patch with --from-diff instead of --mode. No edits are selected or applied.
+With --json, pair a chosen candidate's target with its block's op and keep the
+returned file and base for plan or patch."
+    )]
     Read(Box<read::Args>),
     /// Save a private plan without editing targets. Print a JSON receipt with status planned.
     Plan {
@@ -53,7 +92,7 @@ pub enum Command {
     /// Inspect diagnostics on structural file_effects rows. Syntax findings do not block apply.
     Preview {
         /// Saved plan or inverse, or - for stdin.
-        plan: PathBuf,
+        plan: InputSource,
         /// Print only the unified diff on success.
         #[arg(long, conflicts_with = "no_diff")]
         diff: bool,
@@ -69,7 +108,7 @@ pub enum Command {
     /// A committed result may include syntax findings. Check status before acting on diagnostics.
     Apply {
         /// Saved plan or inverse, or - for stdin.
-        plan: PathBuf,
+        plan: InputSource,
         /// Require the exact plan_digest from a JSON preview or a saved plan receipt.
         #[arg(long, value_name = "DIGEST")]
         expect: Option<blake3::Hash>,
@@ -179,8 +218,12 @@ impl Command {
     }
 }
 
-fn load_plan(path: &Path, expected: Option<blake3::Hash>) -> Result<LoadedPlan, IdenteditError> {
-    read_input(path)
+fn load_plan(
+    source: &InputSource,
+    expected: Option<blake3::Hash>,
+) -> Result<LoadedPlan, IdenteditError> {
+    source
+        .read()
         .and_then(|bytes| LoadedPlan::decode(&bytes, expected))
         .map_err(IdenteditError::into_edit_failure)
 }
@@ -193,18 +236,6 @@ fn commit(plan: &FixedPlan, options: CommitOptions) -> Result<String, IdenteditE
     let receipt = execute(plan, mode).map_err(IdenteditError::into_edit_failure)?;
     let diff = TextDiff::for_json(&receipt, options.no_diff);
     serialize_response(&CommitResponse { receipt, diff })
-}
-
-fn read_input(path: &Path) -> Result<Vec<u8>, IdenteditError> {
-    if path == Path::new("-") {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut bytes)
-            .map_err(|source| IdenteditError::StdinRead { source })?;
-        Ok(bytes)
-    } else {
-        std::fs::read(path).map_err(|e| IdenteditError::io(path, e))
-    }
 }
 
 fn serialize_response(response: &impl serde::Serialize) -> Result<String, IdenteditError> {

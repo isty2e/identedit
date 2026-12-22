@@ -2,6 +2,7 @@ pub mod anchor;
 mod cli;
 mod compose;
 pub mod config;
+pub mod discovery;
 mod error;
 mod error_response;
 mod execute;
@@ -18,7 +19,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-pub use cli::Command;
+pub use cli::{Command, InputSource};
 use error::IdenteditError;
 pub use text::{compile_scoped_regex, compose_move_text};
 

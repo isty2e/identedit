@@ -5,6 +5,8 @@ mod code;
 mod common;
 #[path = "guarded/config.rs"]
 mod config;
+#[path = "guarded/discovery.rs"]
+mod discovery;
 #[path = "guarded/nodes.rs"]
 mod nodes;
 #[path = "guarded/observations.rs"]
@@ -470,7 +472,7 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
     let anchor = page["files"][0]["anchors"][1].as_str().unwrap();
     for flags in [
         &["--base", base, "--lines", "1", "2", "--insert-after", "x"][..],
-        &["--current", "--anchors", anchor, "--insert-before", ""],
+        &["--current", "--anchors", anchor, "--insert-before"],
         &["--current", "--boundary", "end", "--insert", ""],
         &["--current", "--boundary", "start", "--delete"],
         &["--base", base, "--lines", "1", "--insert", "x"],
@@ -483,6 +485,16 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
         assert_eq!(fs::read(&file).unwrap(), b"a\r\nb");
     }
     for (flags, offset, result) in [
+        (
+            &["--current", "--anchors", anchor, "--insert-before", ""][..],
+            3,
+            "a\r\n\r\nb",
+        ),
+        (
+            &["--base", base, "--lines", "2", "--insert-after", ""],
+            4,
+            "a\r\nb\r\n\r\n",
+        ),
         (
             &["--base", base, "--lines", "1", "--insert-before", "first"][..],
             0,
@@ -509,6 +521,48 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
         );
         assert_eq!(fs::read(&file).unwrap(), result.as_bytes());
     }
+}
+
+#[test]
+fn a_missing_insert_payload_is_not_a_blank_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source");
+    let plan = dir.path().join("test.plan");
+    let name = file.to_str().unwrap();
+    fs::write(&file, "old\nnext\n").unwrap();
+    let page = read(&["--mode", "line", "--anchors", name]);
+    let anchor = &page["files"][0]["anchors"][1];
+    let target = json!({"anchors":[anchor,anchor]});
+    for op in [
+        json!({"type":"insert_after"}),
+        json!({"type":"insert_after","text":null}),
+    ] {
+        let request = json!({"version":1,"files":[{"file":name,"base":"current","edits":[
+            {"target":{"boundary":"start"},"op":{"type":"insert","text":"prefix"}},
+            {"target":target,"op":op}
+        ]}]});
+        let result = run_identedit_with_stdin(
+            &[
+                "guarded",
+                "plan",
+                "--request",
+                "-",
+                "-o",
+                plan.to_str().unwrap(),
+            ],
+            &request.to_string(),
+        );
+        assert!(!result.status.success());
+        assert!(!plan.try_exists().unwrap());
+        assert_eq!(rejected(request)["type"], "invalid_request");
+        assert_eq!(fs::read(&file).unwrap(), b"old\nnext\n");
+    }
+    patch_json(
+        &json!({"version":1,"files":[{"file":name,"base":"current","edits":[
+            {"target":target,"op":{"type":"insert_after","text":""}}
+        ]}]}),
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"old\nnext\n\n");
 }
 
 #[test]

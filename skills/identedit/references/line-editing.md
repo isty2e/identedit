@@ -26,9 +26,12 @@ For example, deleting line 2 of `"a\rb\n\nc"` gives `"a\r\r\nc"`. Replacing line
 
 ### Guarded insertions
 
-To add lines, choose one original line and use `--insert-before TEXT` or `--insert-after TEXT`.
+To add lines, select one original line by number or anchor and use `--insert-before TEXT` or `--insert-after TEXT`.
+An explicit `''` inserts one blank line. A single LF inserts two. Omitting the value is an error.
+Check scripts that pass `--insert-after "$value"`: an empty variable now requests a write.
+
 For literal text, use `--boundary start` or `--boundary end` with `--insert TEXT`.
-Both forms require nonempty text. Only the literal form works on an empty file.
+Only this form works on an empty file. It requires nonempty text, as does insertion next to a code node.
 
 Each example starts with the same two-line file, `"a\r\nb"`, with no final newline. Substitute its read token for `TOKEN`.
 
@@ -36,6 +39,7 @@ Each example starts with the same two-line file, `"a\r\nb"`, with no final newli
 | --- | --- |
 | `--base TOKEN --lines 1 --insert-before first` | `"first\r\na\r\nb"` |
 | `--base TOKEN --lines 2 --insert-after last` | `"a\r\nb\r\nlast"` |
+| `--base TOKEN --lines 2 --insert-after ''` | `"a\r\nb\r\n\r\n"` |
 | `--current --boundary end --insert=-last` | `"a\r\nb-last"` |
 
 In a mixed file, insertion between lines uses the preceding line's ending. Before line 1 it uses that line's ending.

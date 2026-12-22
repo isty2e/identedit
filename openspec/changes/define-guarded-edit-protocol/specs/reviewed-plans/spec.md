@@ -21,6 +21,10 @@ Let a caller review fixed edits, hand them to another process and reject executi
 ### Requirement: Distinguish plan files from standard input
 `plan -o` and `--save-inverse` on `patch` and `apply` SHALL reject a bare `-` as an output argument before reading input or writing files. `./-` SHALL name a literal file subject to the ordinary publication rules. For plan input, `preview -` and `apply -` SHALL read stdin.
 
+#### Scenario: A path that resembles the stdin token
+- **WHEN** the caller runs `apply -- -/` with a valid plan on stdin and no such input file
+- **THEN** the input file read fails without consuming stdin, writing an inverse or editing a target
+
 #### Scenario: A request on stdin with an invalid output
 - **WHEN** a caller supplies `plan --request - -o -` or `patch --request - --save-inverse -`
 - **THEN** the command fails with a usage diagnostic on stderr and empty stdout without consuming stdin, saving a plan or editing targets

@@ -9,6 +9,16 @@ model {
       summary "Resolve a path, read it once and derive all views from that buffer."
       description """
         Filesystem I/O ends at [[source.snapshot]]. Never reopen for the hash or feed normalized parser text into the base token. A base-only read works on binary input.
+
+        For `guarded read --from-diff`, `guarded::discovery::parse` requires at least one hunk per section. `append_blocks` checks that each hunk contributes a change. Report missing hunk headers and row prefixes at their input positions.
+
+        Strip a BOM only at the start of the diff. A range prefix requires two checked counts. A bare blank record needs room in both counts. Count LF or CRLF data records before splitting logical rows. Labels and localized end markers contribute no rows.
+
+        `Header` recognizes patch directives independently of which ones the section parser accepts. The hunk's remaining counts distinguish a unified file header pair from changed rows. Reject the pair inside an unnumbered hunk.
+
+        Reject the entire diff if any block has identical removed and added rows, including changes to line endings alone. Validate all sections and resolve one source before searching.
+
+        `guarded::discovery` searches the original for each block. Match removed rows or, for insertions, all adjacent context on each supplied side of a gap.
       """
     }
 
@@ -36,8 +46,17 @@ model {
       description """
         - `file: Operand`
         - `base: BaseToken`
-        - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[])`
+        - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[]) | Changes(NonEmpty<BlockMatches>)`
         - `NodeHit = { reference: NodeRef, name: Text?, covering_lines: [LineNo, LineNo]?, windows: LineWindow[] }`
+        - `BlockMatches = { source_hunk_index: Index, block_index: Index, change: Change, candidates: Candidate[] }`
+        - `Change = Range(removed: NonEmpty<Text>, added: Text[]) | Insert(side: AfterLeft | BeforeRight | NoContext, added: NonEmpty<Text>)`
+        - `Candidate = { location: Lines(first, last) | Gap(rowsBefore), context: Matches | Differs | None, before: Text[], after: Text[] }`
+
+        Block indices start at zero in each hunk. Keep overlaps in source order. Count locations without selecting one. A gap ranges from zero to the source line count. Compare all supplied adjacent context with the original, independently of the two-row excerpts. A range can match on its removed rows alone (`context: None`).
+
+        Keep both `removed` and `added` in JSON, even without a match. `Insert(NoContext, …)` has no candidates, even for an empty file. Return `no_context` in that case and `not_found` when a nonempty pattern has no matches. Neither result supplies an operation.
+
+        For a match, project one operation per block and a target per location. The insertion side comes from the supplied context, not the gap number. Choose deletion before joining added rows: one blank row supplies empty text. Only the caller pairs a target and operation under this base in [[requests.file]].
 
         For a nonempty code span `[s,e)`, show the inclusive lines of bytes `s` and `e-1` from the original line index. Keep the range independent of windows, context and the reference. Omit it for gaps and settings. The caller can reuse or adjust it with the file's base for a line edit.
 

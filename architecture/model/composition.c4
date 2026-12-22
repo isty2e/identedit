@@ -63,7 +63,7 @@ model {
         - `role: Edit | Source | Destination`
         - `effect: LogicalLineEdit | LiteralEdit | FormatEdit(subject, renderScope, operation)`
 
-        Keep same-value claims. Retain the original line range and payload until the other line claims are known. A deletion supplies no lines; an empty replacement supplies one. Regex writes use original match spans.
+        Keep same-value claims. Retain the original line range and payload until the other line claims are known. A deletion supplies no lines; explicit empty text in a line replacement or insertion supplies one blank line. Regex writes use original match spans.
 
         Expand a text move into a removal and insertion with one origin. A line move transfers row contents, not the separators consumed by deletion. A code move emits literal edits at the span and gap. Check both against all writes on their originals, including each other in one file. Carry each role into [[plans.text]].
 

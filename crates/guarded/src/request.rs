@@ -377,6 +377,13 @@ impl Site {
         position: EditPosition,
         path: &str,
     ) -> Result<TextEdit, IdenteditError> {
+        let literal = |text: String| {
+            if text.is_empty() {
+                Err(position.problem("/op/text", "Literal insertion requires nonempty text"))
+            } else {
+                Ok(Content::Edit(text))
+            }
+        };
         let gap = match (self, side) {
             (Self::Boundary(edge), None) => LineGap::Boundary(edge),
             (Self::Line(lines), Some(edge)) if lines.is_single() => LineGap::At(lines, edge),
@@ -387,7 +394,7 @@ impl Site {
                             position.problem(path, "Lines require a line gap or file boundary")
                         );
                     }
-                    Insertion::Direct(text) => Content::Edit(text),
+                    Insertion::Direct(text) => literal(text)?,
                     Insertion::Code { prefix, suffix } => Content::Paste { prefix, suffix },
                 };
                 return Ok(TextEdit::Node(address, NodeOp::Insert(edge, content)));
@@ -404,7 +411,7 @@ impl Site {
             Insertion::Direct(text) if matches!(gap, LineGap::At(..)) => {
                 TextEdit::Line(LineEdit::Insert(gap, text))
             }
-            Insertion::Direct(text) => TextEdit::Literal(gap, Content::Edit(text)),
+            Insertion::Direct(text) => TextEdit::Literal(gap, literal(text)?),
             Insertion::Code { prefix, suffix } => {
                 TextEdit::Literal(gap, Content::Paste { prefix, suffix })
             }
@@ -439,10 +446,7 @@ impl Edit {
         let target =
             self.target
                 .normalize(files[position.file.index].1.base, position, "/target")?;
-        let insert = |site: Site, side, text: String| {
-            if text.is_empty() {
-                return Err(position.problem("/op/text", "Insertion requires nonempty text"));
-            }
+        let insert = |site: Site, side, text| {
             site.insert(side, Insertion::Direct(text), position, "/target")
         };
         let problem = |reason: &str| position.problem("/op", reason);
