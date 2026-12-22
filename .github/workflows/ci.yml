@@ -62,7 +62,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-15
+          - macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
