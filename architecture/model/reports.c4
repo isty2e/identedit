@@ -86,7 +86,7 @@ model {
 
         Use bound resolved paths for restored and unresolved entries. A redirected spelling may no longer identify the affected file. For a non-Unicode path, preserve the native units so the caller still receives the outcome and the exact location.
 
-        In `src/apply/preflight/guarded.rs`, `recover` visits installed text replacements in reverse order. It reports a path as restored only after checking the original bytes at that location. A failed check leaves that path unresolved and does not block independent restorations. Never return success flags or a partial success diff.
+        In `crates/guarded/src/execute.rs`, `recover` visits installed text replacements in reverse order. It reports a path as restored only after checking the original bytes at that location. A failed check leaves that path unresolved and does not block independent restorations. Never return success flags or a partial success diff.
       """
     }
 

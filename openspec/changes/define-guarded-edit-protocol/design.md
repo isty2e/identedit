@@ -199,7 +199,7 @@ In `"def g(): pass\r\n"` the gap after `g` is 13 and the gap after line 1 is 15.
 
 #### Plan both ends together
 
-In `src/guarded/plan.rs`, split source binding from finalizing `PlannedSource`. A destination can sort first, have no local edits or send another block back. Bind the originals involved before composing either file. Resolve each local or incoming address once. Share the line index and any node catalog within a file. Retain source slices rather than a copy of the file per move.
+In `crates/guarded/src/plan.rs`, split source binding from finalizing `PlannedSource`. A destination can sort first, have no local edits or send another block back. Bind the originals involved before composing either file. Resolve each local or incoming address once. Share the line index and any node catalog within a file. Retain source slices rather than a copy of the file per move.
 
 Expand each text move into an ordinary removal and insertion with the same original edit position and distinct `Source` and `Destination` roles. Send line operations through `Lines::compose`. Include literal writes in the common conflict check in `compose.rs` even at a destination with no node lookup. Carry the role through `ResolvedWrite::freeze`; ordinary writes use `Edit`. No separate text-move record or interpreter survives in the plan.
 
@@ -278,13 +278,13 @@ Resolve existing parents through the filesystem before joining the final compone
 
 Keep each supplied spelling with its input ordinal and file index, in request order at each resolved path. Preserve these pairs on save and inversion for [display](#account-for-every-checked-file) and [error attribution](#attribute-the-cause-before-reporting-recovery). Check every binding. Never use a display name for a guard.
 
-In `cli/guarded`, parse `plan -o` (`--output`) and both `--save-inverse` arguments with one [output path rule](specs/reviewed-plans/spec.md#requirement-distinguish-plan-files-from-standard-input). Reject the bare token `-` as a usage error before reading requests or plan bytes. Preserve the native spelling, including `./-` for a file named `-`. Stripping `./` would turn the returned name into stdin on `preview` or `apply`.
+In `guarded::cli`, parse `plan -o` (`--output`) and both `--save-inverse` arguments with one [output path rule](specs/reviewed-plans/spec.md#requirement-distinguish-plan-files-from-standard-input). Reject the bare token `-` as a usage error before reading requests or plan bytes. Preserve the native spelling, including `./-` for a file named `-`. Stripping `./` would turn the returned name into stdin on `preview` or `apply`.
 
 Use one publisher for forward and inverse plans. Reject target paths even when the filesystem treats different spellings as the same name. Before staging the plan, check that the output entry is absent, then recheck every target binding. In the opposite order, a target removed between checks could leave its name free for the plan.
 
 Stage a complete private file beside the requested output. Publish without replacing any entry, including an empty file or dangling symlink created after the initial check. For `plan`, proceed only on a successful `planned` receipt. Redirecting stdout saves a receipt or an error, not a plan.
 
-`guarded/plan/publish` owns the [installation evidence](#publish-before-installing-targets). Carry one of `NotInstalled`, `Unconfirmed` or `Installed` with the cause. Failures before `persist_noclobber` are `NotInstalled`. An error from that call is `Unconfirmed`, even for an apparent name conflict. Success establishes `Installed` before directory sync. On error, stop without retrying or removing the output.
+`guarded::plan::publish` owns the [installation evidence](#publish-before-installing-targets). Carry one of `NotInstalled`, `Unconfirmed` or `Installed` with the cause. Failures before `persist_noclobber` are `NotInstalled`. An error from that call is `Unconfirmed`, even for an apparent name conflict. Success establishes `Installed` before directory sync. On error, stop without retrying or removing the output.
 
 Version 1 is a private JSON artifact with `version`, `inputs` and `sources`. Encode sources as a sequence, not an object keyed by display paths. Preserve the native OS representation of each resolved path and physical working directory. Store each input’s ordinal, digest and edit count per file in request order, before routing moves. Store positions as indices and derive JSON pointers for reports.
 
@@ -305,7 +305,7 @@ Require both laws for each new edit kind. Neither extends to the transaction. An
 
 Keep no undo history by default. The `--save-inverse PATH` option on `guarded patch` and `guarded apply` uses the same destination rules as `plan -o PATH`. The caller supplies the path for this invocation. Keep it out of requests and saved plans. Managed history under XDG state would require separate opt-in and a retention policy.
 
-`apply/preflight/guarded` owns the locks and live path checks. It distinguishes preview, commit without saving and commit with an inverse path. In all three cases, `guarded/plan` verifies each snapshot’s binding and version, renders any text once and checks the result digest. This calculation needs no open file. When the caller requests an inverse, collect it during the same calculation:
+`guarded::execute` owns the locks and live path checks. It distinguishes preview, commit without saving and commit with an inverse path. In all three cases, `guarded::plan` verifies each snapshot’s binding and version, renders any text once and checks the result digest. This calculation needs no open file. When the caller requests an inverse, collect it during the same calculation:
 
 - **Text:** Derive the inverse base token from the bound path and complete proposed bytes. Compute the inverse result digest from the original bytes. Even when edits cancel, keep each inverse splice and the reporting scope. Neither direction writes unchanged text.
 - **Checks:** After verifying the bytes, carry over the original condition and all operand bindings. Keep the lock, but release the byte buffer. An all-check batch is its own inverse.
@@ -316,7 +316,7 @@ Keep inverse splices in file order. Between any two replacements the inverse see
 
 Consider two scoped substitutions with empty replacements on `abcde`: X matches `b` and `d`, Y matches `c`. The result is `ae`. All three inverse spans are `[1,1)`. A streaming renderer emits `b` (X), `c` (Y), `d` (X). An in-place renderer visits them backwards: `ae → ade → acde → abcde`. Only the final buffer is installed. Grouping by request would produce `abdce` or `acbde`. Even when the three bytes are identical, grouping loses the original attribution.
 
-Assemble `Q` in `guarded/plan` from the same traversal of `P`, keyed by resolved path. Keep every spelling and the original `inputs` table (ordinals, request digests and edit counts before routing moves). Each checked source contributes exactly one action, even a binary check with no output text. Finish only after the whole traversal succeeds. On failure discard the partial result.
+Assemble `Q` in `guarded::plan` from the same traversal of `P`, keyed by resolved path. Keep every spelling and the original `inputs` table (ordinals, request digests and edit counts before routing moves). Each checked source contributes exactly one action, even a binary check with no output text. Finish only after the whole traversal succeeds. On failure discard the partial result.
 
 The write list drops checks and unchanged text. The receipt can omit locations, and no digest supplies deleted text. Collecting inverse splices adds no target read, second render or diff. It does cost space for original slices and metadata, plus the work of hashing the text buffers, encoding the plan and publishing it.
 
@@ -338,7 +338,7 @@ After a successful save, keep the publisher’s `{output, plan_digest}` instead 
 
 The publisher rechecks bindings, not contents. Suppose C is check-only and another writer intervenes while the last replacement is being prepared. Redirect an alias of C and the publisher rejects that entry before saving. Change only C’s bytes in place and the save can succeed, but the subsequent batch recheck rejects the stale source. Both commands report `rejected`, with different publication evidence.
 
-Keep the publisher’s own errors intact. After a successful save, cover the entire batch recheck and install loop with one error path. Attach publication to the [attributed cause](#attribute-the-cause-before-reporting-recovery) before recovery classifies the outcome. `cli/error_response` reads `GuardedFailure` at the outer level. Wrapping it in `PlanPublication` would hide the recovery status and paths.
+Keep the publisher’s own errors intact. After a successful save, cover the entire batch recheck and install loop with one error path. Attach publication to the [attributed cause](#attribute-the-cause-before-reporting-recovery) before recovery classifies the outcome. `guarded::error_response` reads `GuardedFailure` at the outer level. Wrapping it in `PlanPublication` would hide the recovery status and paths.
 
 Never infer commit from publication or delete a published plan on failure. [Recover only visible writes](#recover-the-visible-prefix): if `(a, b)` should become `(x, y)` but only the first write succeeded, `Q` expects `(x, y)`, not `(x, b)`. Conversely, if all replacements became visible and recovery could not restore any, `Q` can pass every check despite `rollback_failed`.
 
@@ -416,7 +416,7 @@ Return JSON on stdout by default for edit commands. On a JSON receipt, use `jq -
 
 #### Account for every checked file
 
-In `apply/preflight/guarded`, classify each source after routing moves and assembling the proposed bytes. Use the same classification to select replacements and [report effects](specs/edit-execution/spec.md#requirement-count-net-effects-by-input-file). Preview reports the comparison after the whole batch passes. Only the transaction can confirm a commit, including any requested inverse publication even on a no-op. On failure return the cause and recovery outcome instead.
+In `guarded::execute`, classify each source after routing moves and assembling the proposed bytes. Use the same classification to select replacements and [report effects](specs/edit-execution/spec.md#requirement-count-net-effects-by-input-file). Preview reports the comparison after the whole batch passes. Only the transaction can confirm a commit, including any requested inverse publication even on a no-op. On failure return the cause and recovery outcome instead.
 
 | Checked action | `file_effects[].effect` | Needs replacement on commit |
 | --- | --- | --- |
@@ -450,22 +450,22 @@ Use the [existing provider checks](../../../skills/identedit/references/protocol
 
 #### Select the view at the CLI
 
-Pass the checked text buffers directly to `cli/diff` in file order. A move can contribute two locations but no hunks. Use the same renderer without color for JSON and `preview --diff --color never`. `--no-diff` skips rendering and omits only `diff` on JSON preview, patch and apply. Keep that option off the request parser shared with `plan`. Only `preview --diff` accepts `--color`. Reject contradictory or misplaced output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
+Pass the checked text buffers directly to `common::diff` in file order. A move can contribute two locations but no hunks. Use the same renderer without color for JSON and `preview --diff --color never`. `--no-diff` skips rendering and omits only `diff` on JSON preview, patch and apply. Keep that option off the request parser shared with `plan`. Only `preview --diff` accepts `--color`. Reject contradictory or misplaced output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
 
 #### Attribute the cause before reporting recovery
 
-Keep the failing check with its input position in `guarded/plan`. A path change can mean that an alias now leads elsewhere or that the file at the same location changed after locking. Even for the first spelling, callers need to know which check failed before reusing the name.
+Keep the failing check with its input position in `guarded::plan`. A path change can mean that an alias now leads elsewhere or that the file at the same location changed after locking. Even for the first spelling, callers need to know which check failed before reusing the name.
 
 - **Entry.** A failed resolution, binding recheck or explicit base check identifies that occurrence. If the second request's first path is redirected, `error.origins` contains `{"input":1,"pointer":"/files/0","file":"alias/a.py","scope":"entry"}`. Flags use the equivalent single-file request.
 - **Source.** For a failure reading, locking, verifying, staging, replacing or syncing a bound source, use its first entry with `scope: "source"`. That entry represents the file, even if it only requested a check. The file's action determines whether a stale saved plan can [compare the proposed bytes](specs/reviewed-plans/spec.md#requirement-diagnose-stale-input-without-claiming-prior-success). For duplicate files, report both representatives in input order, not lock order.
 
-When resolving and combining edits, `guarded/compose` keeps the positions of individual errors and conflicting edits. `FixedPlan::bind` uses the first entry for failures in text decoding, provider setup, parsing the original or validating combined settings without a more specific cause. Both ends of a move share one edit position. It identifies a missing symbol, but cannot tell callers which file failed to parse.
+When resolving and combining edits, `guarded::compose` keeps the positions of individual errors and conflicting edits. `FixedPlan::bind` uses the first entry for failures in text decoding, provider setup, parsing the original or validating combined settings without a more specific cause. Both ends of a move share one edit position. It identifies a missing symbol, but cannot tell callers which file failed to parse.
 
 Attach a representative only when the cause lacks attribution. Preserve an alias failure, a conflicting pair or an edit position through outer calls. Request shape and edit errors keep `{input, pointer}`. A digest mismatch before decoding has no file origin. Derive `error.request_pointers` from the same origins.
 
-In `cli/error_response`, omit `error.publication` if the save never started. Otherwise include the requested output and map the [three installation outcomes](#publish-before-installing-targets) to `published` without dropping a `null`. A failed binding recheck during publication still identifies the target. If B fails after a successful save, keep B’s type, message, attribution and evidence alongside `published: true`.
+In `guarded::error_response`, omit `error.publication` if the save never started. Otherwise include the requested output and map the [three installation outcomes](#publish-before-installing-targets) to `published` without dropping a `null`. A failed binding recheck during publication still identifies the target. If B fails after a successful save, keep B’s type, message, attribution and evidence alongside `published: true`.
 
-Return zero on success, nonzero on failure. Emit typed JSON on stdout for command failures and usage diagnostics on stderr for argument errors. In `cli/error_response`, render guarded causes separately from the shared 0.9.0 messages. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change in either the message or the suggestion.
+Return zero on success, nonzero on failure. Emit typed JSON on stdout for command failures and usage diagnostics on stderr for argument errors. In `guarded::error_response`, render guarded causes separately from the 0.9.0 messages. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change in either the message or the suggestion.
 
 A failure on B can mean `rejected` before any replacement, `rolled_back` after restoring A, or `rollback_failed` with A unresolved. Report restored and unresolved paths at their bound locations, even if the spelling in the cause now points elsewhere. Inspect unresolved paths before deciding what to do next.
 
@@ -486,27 +486,37 @@ After a successful inverse, the original plan can match again. The sequence `A �
 
 Ship one editing protocol in 0.10.0. The `guarded` command and Cargo feature separate development from the published 0.9.0 interface only until the switch. New operations go through request binding, `FixedPlan` and one transaction. Do not translate them into changesets or keep a second executor for old artifacts.
 
+### Isolate the two editing protocols
+
+The `identedit` binary selects a command. It owns `src/legacy/` and exposes the candidate command only with `--features guarded`. The grammar command is independent. Removing `src/legacy/` and its command dispatch must leave both internal crates buildable without edits.
+
+- `crates/common` has no internal dependencies. It supplies file locks and fingerprints, grammar installation, parser output, byte spans and text diff rendering. It does not decide which edits to accept, what a reference means or which recovery advice to give.
+- `crates/guarded` depends only on common within the workspace. It owns the guarded CLI, addresses, configuration paths and edits, plans, execution and reports. Legacy may call its reusable operations. A second caller does not make an editing rule protocol-neutral.
+- `src/legacy` projects the parsed source into selection handles, including the old JSON traversal. It builds changesets, checks proposed results, implements the old commands and formats their errors. Each protocol renders its own YAML values and diagnostics. For example, a busy file during preview is not evidence that an old apply command is running.
+
+Check internal dependencies with Cargo metadata, including optional, target-specific and test dependencies. Run `cargo test --locked -p identedit-common` and `cargo test --locked -p identedit-guarded` separately so neither needs the binary package. Exercise both CLIs through the binary while they coexist, including their separate failure and recovery paths.
+
 ### Replace each path at its last caller
 
-Move the shared behavior first. Remove each obsolete consumer, its private types, error mappings and superseded fixtures in the change that switches its last caller. While the old CLI is live, keep its dependencies on its side of the boundary. The paths below are relative to `src/`.
+Remove each obsolete consumer, its private types, error mappings and superseded fixtures in the change that switches its last caller. Below, `guarded::` and `common::` refer to modules under `crates/guarded/src/` and `crates/common/src/`. The code to retire lives under `src/legacy/` unless noted.
 
 | Step | Keep or adapt once | Retire |
 | --- | --- | --- |
-| Read and locate | Use `guarded/source` and `guarded/nodes` for both read and bind. Keep `hashline` line spans, hashes and anchors. Return read-only `failed_diff` candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based `selector`, old read selectors and `hashline` apply, check and repair paths. |
-| Plan text edits | Move `compile_scoped_regex` out of `patch/scoped_regex`. Use `guarded/request`, `lines` and `compose` for flags and JSON, including both ends of a text move. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
-| Select and edit settings | Extend the [shared traversal](#resolve-paths-on-the-original) behind `guarded/nodes`. Adapt `patch/config_path` syntax, placement, rendering and confinement for [joint edits](#plan-configuration-writes-by-parent). Feed the resulting writes directly to `guarded/compose`. | Per-format path searches, error-message tests for missing keys, `find_handle_for_span`, container-to-`EditOperation` conversions, the 0.9 append renderer and YAML line-ending policy, and separate conflict checks in `patch/config_path` and `transform`. |
-| Locate code without a grammar | Keep one candidate detector in `provider/fallback`. Project its kind, name and span directly to syntax occurrences. Derive handles only for remaining 0.9.0 callers. Keep syntax validation and named-node reporting unavailable where unsupported. | Eager copies of paths and source text for guarded lookup. Remove `SelectionHandle` once the legacy CLI and `named_structure` no longer consume it. |
-| Execute and report | Reuse locks, identity checks, staged writes and guarded recovery in `apply/preflight/guarded`. Keep no-replace publication separate from target replacement. Feed effects directly to `cli/diff`. | Changeset preflight, `apply/replacements`, whole-file move handling and vacancy ordering in `apply/move_ops`, parallel commit and rollback loops, old receipts and the `CommittedChanges` bridge. |
-| Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, development feature and nested dispatch. |
+| Read and locate | Use `guarded::source` and `guarded::nodes` for both read and bind. Keep line spans in common, hashes and anchors in `guarded::anchor`, and symbol qualification in `guarded::symbols`. Return read-only failed-diff candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based selectors, old read selectors and `hashline` apply, check and repair paths. |
+| Plan text edits | Use `guarded::request`, `guarded::lines` and `guarded::compose` for flags and JSON, including both ends of a text move. Keep regex compilation and move text in `guarded::text`. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
+| Select and edit settings | Use the [shared traversal](#resolve-paths-on-the-original) in `guarded::structure`. Plan [joint edits](#plan-configuration-writes-by-parent) in `guarded::config` and send writes directly to `guarded::compose`. | Per-format searches, missing-key decisions based on error messages, container-to-`EditOperation` conversions, the old append and YAML renderers, and separate conflict checks in `patch/config_path` and `transform`. |
+| Locate code without a grammar | Use the detector in `common::provider` to project kind, name and span directly to occurrences. Keep syntax validation and named-node reporting unavailable where unsupported. | `SelectionHandle`, its eager copies of paths and text, and the adapters used by the old named-structure report. |
+| Execute and report | `guarded::execute` owns staging, replacement and recovery. Keep no-replace publication separate from target replacement. Pass checked buffers to `common::diff`. | Changeset preflight, `apply/replacements`, whole-file move handling and vacancy ordering in `apply/move_ops`, the old transaction loop, receipts and `CommittedChanges` bridge. |
+| Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, the development feature and nested dispatch in `src/main.rs`. |
 
-Trace each path from `main.rs` through `cli/mod.rs`, including failures and tests. In particular, `error.rs` and failed-diff discovery must stop importing old edit types before the wire model can go. Run the migrated CLI cases in the default build before removing the feature-specific CI jobs. Drop dependencies with no remaining consumer.
+Trace each command from `src/main.rs` through its own handlers, including failures and tests. Move failed-diff discovery off the old edit types before removing them. Run the migrated CLI cases in the default build before removing feature-specific CI jobs. Drop dependencies with no remaining consumer.
 
 ### Keep tests for distinct failures
 
 Ask what wrong result would go undetected if a test disappeared. Keep the simplest case that exposes it. A different caller, platform or failure point can justify another case. A different helper or flag spelling alone does not. Remove unused fixtures, wrappers and test-only entry points with the tests that needed them. Apply this to the guarded path too.
 
 - **CLI.** Exercise accepted input and the output callers consume. Check that conflicting stdin options fail before reading and rejected requests leave targets untouched. Drop duplicate flag lists scraped from help and assertions about manifest text or the absence of `src/lib.rs`. Check packaging through the actual build targets.
-- **Planning.** Keep the paged read → edit workflow at the CLI. For conflict and inverse tests, bind requests directly with `FixedPlan::bind`. Drop the two-line CLI read in the shared `plan` fixture and the test-only identity resolver and changeset builders in `transform/build.rs`. A wrong edit can still round-trip. Compare the first result with expected bytes, then check restoration, order, attribution and reporting scope where relevant. Avoid blanket equality checks on private plan structs.
+- **Planning.** Keep the paged read → edit workflow at the CLI. For conflict and inverse tests, bind requests directly with `FixedPlan::bind`. Drop the two-line CLI read in the shared `plan` fixture and the test-only identity resolver and changeset builders in `src/legacy/transform/build.rs`. A wrong edit can still round-trip. Compare the first result with expected bytes, then check restoration, order, attribution and reporting scope where relevant. Avoid blanket equality checks on private plan structs.
 - **Recovery.** Check files and reported outcomes instead of counting hook calls or manufacturing dangling snapshot indices. Fail the second replacement just before and just after rename: only the first write needs undo in one case, both in the other. Also check that recovery leaves a competing write intact. Where real filesystem failures are hard to trigger, inject the failure locally at the actual I/O step. Remove chains of no-op callbacks rather than maintaining a second execution path for tests.
 - **Cutover.** Replace the whole-file move test for check-only locks with a text batch. Verify that a competing writer cannot lock the check-only file exclusively during another file's replacement and can do so afterwards. Keep the existing binary checks and stale-input cases. Remove tests, fixtures and CI filters specific to whole-file moves with the last 0.9.0 caller. In mixed suites, keep the cases that still exercise text edits, guards, publication or recovery.
 

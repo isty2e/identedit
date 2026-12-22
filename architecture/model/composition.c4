@@ -49,9 +49,9 @@ model {
 
         Check uniqueness at each step. Only a missing key under a supported mapping or a recognized empty input with no document can supply a creation site. An out-of-range index or blocked descent rules out a match but cannot authorize creation. Ambiguity or failed evaluation invalidates lookup. An explicit empty YAML document already has a scalar root.
 
-        In the guarded build, reads and edits use `Catalog` in `src/guarded/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
+        In the guarded build, reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
 
-        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `src/patch/config_path/settings.rs`, creation uses the selected parent’s syntax, including block and flow mappings in YAML. Never retry a configuration edit as Syntax.
+        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `crates/guarded/src/config/settings.rs`, creation uses the selected parent’s syntax, including block and flow mappings in YAML. Never retry a configuration edit as Syntax.
       """
     }
 
@@ -93,13 +93,13 @@ model {
         - `splices: ordered NonEmpty<Splice>`
         - `reporting: ReportScope`
 
-        `src/guarded/config.rs` binds each operation to an original entry or creation site. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
+        `crates/guarded/src/config.rs` binds each operation to an original entry or creation site. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
 
         Determine emptiness after combining the format edits. In YAML retain the mapping or sequence, even at a document root. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
-        In `src/guarded/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
+        In `crates/guarded/src/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 
-        In `src/guarded/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `check_conflicts` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
+        In `crates/guarded/src/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `check_conflicts` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
 
         When two nonempty matches meet at an empty line, place the line replacement between them, even if it emits no bytes.
 

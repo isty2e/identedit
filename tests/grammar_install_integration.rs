@@ -49,27 +49,13 @@ fn locate_tree_sitter_json_source() -> PathBuf {
         String::from_utf8_lossy(&output.stderr)
     );
     let metadata: Value = serde_json::from_slice(&output.stdout).expect("metadata should be JSON");
-    let root_id = metadata["resolve"]["root"]
-        .as_str()
-        .expect("project should have a root package");
-    let root = metadata["resolve"]["nodes"]
+    let mut grammars = metadata["packages"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|node| node["id"] == root_id)
-        .expect("root package should be resolved");
-    let dependency = root["deps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|dependency| dependency["name"] == "tree_sitter_json")
-        .expect("root should depend on tree-sitter-json");
-    let package = metadata["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|package| package["id"] == dependency["pkg"])
-        .expect("selected JSON grammar package should be present");
+        .filter(|package| package["name"] == "tree-sitter-json");
+    let package = grammars.next().expect("JSON grammar should be resolved");
+    assert!(grammars.next().is_none(), "ambiguous JSON grammar version");
     let manifest = Path::new(package["manifest_path"].as_str().unwrap());
 
     manifest

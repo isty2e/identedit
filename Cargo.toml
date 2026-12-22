@@ -1,22 +1,19 @@
-[package]
-name = "identedit"
-version = "0.9.0"
+[workspace]
+members = ["crates/common", "crates/guarded"]
+default-members = [".", "crates/common", "crates/guarded"]
+resolver = "3"
+
+[workspace.package]
 edition = "2024"
 rust-version = "1.88"
-autolib = false
 
-[features]
-# Exercise the candidate protocol without switching the installed commands.
-guarded = []
-
-[dependencies]
+[workspace.dependencies]
+identedit-common = { path = "crates/common" }
 blake3 = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
 glob = "0.3"
-libloading = "0.8"
 libc = "0.2"
-miette = { version = "7", features = ["fancy"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -25,47 +22,46 @@ tempfile = "3"
 thiserror = "2"
 toml = "0.8"
 tree-sitter = "0.26"
-tree-sitter-language = "0.1"
-tree-sitter-c = "0.24.1"
-tree-sitter-cpp = "0.23.4"
-tree-sitter-c-sharp = "0.23.1"
-tree-sitter-bash = "0.25.1"
-tree-sitter-zsh = "0.53.0"
-tree-sitter-fish = "3.6.0"
-tree-sitter-css = "0.25"
-tree-sitter-dockerfile = { package = "tree-sitter-dockerfile-updated", version = "0.2.0" }
-tree-sitter-go = "0.25"
-tree-sitter-html = "0.23.2"
-tree-sitter-javascript = "0.25"
-tree-sitter-java = "0.23.5"
-tree-sitter-kotlin = { package = "tree-sitter-kotlin-ng", version = "1.1.0" }
-tree-sitter-hcl = "1.1.0"
-tree-sitter-lua = "0.4.1"
-tree-sitter-markdown = { package = "tree-sitter-md", version = "0.5.2" }
-# Git-only until a registry release includes the upstream exponent fix.
-# Crates.io publishing is unsupported; a version fallback would use unfixed 0.24.8.
-tree-sitter-json = { git = "https://github.com/tree-sitter/tree-sitter-json", rev = "f1e41601eccfb5864e6eb90d23a2f21087f67d9f" }
-tree-sitter-proto = "0.2.0"
-tree-sitter-php = "0.24.2"
-tree-sitter-perl = "1.1.2"
 tree-sitter-python = "0.25"
-tree-sitter-ruby = "0.23.1"
-tree-sitter-sequel = "0.3.11"
-tree-sitter-scss = "1.0.0"
-tree-sitter-swift = "0.7.1"
-tree-sitter-rust = "0.24"
-tree-sitter-toml = { package = "tree-sitter-toml-ng", version = "0.7.0" }
-tree-sitter-typescript = "0.23.2"
-tree-sitter-xml = "0.7.0"
-tree-sitter-yaml = "0.7.2"
-similar = { version = "3.2", default-features = false, features = ["std"] }
-
-[target.'cfg(windows)'.dependencies]
+proptest = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_SystemServices",
 ] }
 
+[package]
+name = "identedit"
+version = "0.9.0"
+edition.workspace = true
+rust-version.workspace = true
+autolib = false
+
+[features]
+# Exercise the candidate protocol without switching the installed commands.
+guarded = []
+
+[dependencies]
+identedit-common.workspace = true
+identedit-guarded = { path = "crates/guarded" }
+blake3.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+glob.workspace = true
+libc.workspace = true
+regex.workspace = true
+serde_yaml.workspace = true
+toml.workspace = true
+miette = { version = "7", features = ["fancy"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
-proptest = "1"
+fs2.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

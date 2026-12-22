@@ -74,7 +74,7 @@ model {
 
         Match the complete list, subject and identity under the enclosing base. Even identical ranges and roles can name different parents of a dotted key. The identity distinguishes them across invocations. Bind to [[composition.selection]] without using a process-local ID as the wire identity.
 
-        In the guarded build, `src/provider/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `src/guarded/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
+        In the guarded build, `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
       """
     }
 

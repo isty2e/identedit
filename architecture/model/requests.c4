@@ -78,7 +78,7 @@ model {
 
         Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
 
-        In `src/guarded/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::gap` in `src/guarded/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
+        In `crates/guarded/src/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::gap` in `crates/guarded/src/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
       """
     }
 
@@ -113,7 +113,7 @@ model {
         - `LineGap = Before(SingleLine) | After(SingleLine) | Start | End`
         - `CodeNode = StructuralAddress selecting one syntax node`
 
-        Index the original request's files from zero, even for a move within one entry. In the guarded build, `Edit::normalize` in `src/guarded/request.rs` checks the gap against the receiving entry’s base and routes the insertion there before grouping. The removal and insertion retain the same edit position.
+        Index the original request's files from zero, even for a move within one entry. In the guarded build, `Edit::normalize` in `crates/guarded/src/request.rs` checks the gap against the receiving entry’s base and routes the insertion there before grouping. The removal and insertion retain the same edit position.
 
         A line begins before indentation and ends after its terminator, if any. Transfer rows using destination line endings. A node gap uses the exact start or end offset. Move nonempty code bytes literally at any permitted gap, with optional affixes defaulting to empty. Never infer whole lines from a node.
       """
