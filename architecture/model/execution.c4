@@ -38,7 +38,7 @@ model {
         - `originalIdentity: Known(LiveIdentity) | Unavailable`
         - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions)`
 
-        Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still request observations.
+        Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still require diagnostics.
 
         Borrow all operand spellings from the admitted plan. A duplicate key is not a live identity. A reserved Windows file ID gives no evidence that a path still names the locked object. Report a failing spelling as supplied and stale bytes with path-bound source tokens.
       """
@@ -49,7 +49,7 @@ model {
       description """
         Check each changed file’s spellings and locked identity before staging it. Prepare and sync all replacements beside their targets. Keep each temporary name, open file and identity with a reference to the checked text. With all files still open, check access to each directory that needs syncing. Preparation failure leaves all targets untouched and publishes nothing.
 
-        Publish the requested inverse through [[plans.codec]] under the same locks. A no-op goes straight from preflight to this step. Stop on any save error. On success keep the receipt, not the inverse plan, through installation or recovery.
+        Publish the requested inverse through [[plans.codec]] under the same locks. A no-op skips replacement preparation, not diagnostics or publication. Stop on any save error. On success keep the receipt, not the inverse plan, through installation or recovery.
 
         If there are replacements, recheck the full [[execution.checked]] under the original locks: all spellings, live identities and complete versions. Finish with the first target. Repeat that check on each later target just before its turn. This does not provide a global snapshot.
 

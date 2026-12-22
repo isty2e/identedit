@@ -69,7 +69,7 @@ views {
 
   view receipt-models of reports {
     title '06 · Which answer can the caller rely on?'
-    description 'Status comes from execution. Diagnostics and structure changes have independent coverage, even when they use the same parser.'
+    description 'Execution determines status. Each structural file carries syntax diagnostics, even when no bytes changed.'
     include reports.*
     rank same { reports.facts, reports.render, reports.result }
     autoLayout TopBottom 75 100

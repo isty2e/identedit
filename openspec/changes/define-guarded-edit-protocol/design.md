@@ -30,7 +30,7 @@ read → observation ─┐
 explicit current ───┘                                                       └→ commit → receipt
 ```
 
-`patch` follows the same path as `plan` then `apply`, keeping the plan in memory. Given the same bound originals, saving and loading must preserve paths, guards, proposed bytes, splice order, attribution and which observations to request. Only compare findings under the same checkers. A fresh `patch --current` after another writer intervenes is a different operation. Preview checks a plan but does not grant a later write.
+`patch` follows the same path as `plan` then `apply`, keeping the plan in memory. Given the same bound originals, saving and loading must preserve paths, guards, proposed bytes, splice order, attribution and which files need syntax checks. Only compare findings under the same checkers. A fresh `patch --current` after another writer intervenes is a different operation. Preview checks a plan but does not grant a later write.
 
 Use one strict JSON request shape for one file or many. The CLI adapts single-target flags to the same shape. This example replaces three original lines:
 
@@ -272,7 +272,7 @@ A text effect contains a nonempty sequence of literal splices: `{span, replaceme
 
 The conflict rules in §3 govern independent requests. A fixed plan already orders its edits, including several insertions at one gap or an insertion touching a replacement. Preserve that sequence through saving, loading, preview, execution and inversion. The origin identifies the contributing request, not the execution order. Do not group by origin, merge adjacent edits or check request conflicts again.
 
-Before lowering, mark each file touched by a structural operation, including both ends of a code move and creation on an empty file. A line move alone requests no structural reports, even if it inserts exactly the same bytes. Choose the provider family and grammar policy per file, independently of whether locating a gap required parsing. Record that choice even for a fallback with no parser. The syntax check and named-node comparison use it independently (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
+Before lowering, mark each file touched by a structural operation, including both ends of a code move and creation on an empty file. A line move alone requests no diagnostics, even if it inserts exactly the same bytes. Choose the provider family and grammar policy per file, independently of whether locating a gap required parsing. Record that choice even for a fallback with no parser. Use this policy for diagnostics on the proposed text (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
 
 Resolve existing parents through the filesystem before joining the final component. Reject final links and unresolvable parents. Bind relative operands to the physical invocation directory, not the plan directory. Recheck every spelling, including aliases grouped together, and compare resolved paths without lossy display conversion. Distinct paths identified as the same underlying file by the platform's duplicate check conflict within a batch. Between commands an inode change alone is harmless. A missing source fails the check even if the original was empty.
 
@@ -346,7 +346,7 @@ Never infer commit from publication or delete a published plan on failure. [Reco
 
 In `apply change.plan --expect P_DIGEST --save-inverse undo.plan`, `--expect` pins the bytes read from `change.plan`. The committed `inverse.plan_digest` identifies the bytes written to `undo.plan`. Pass it as `Q_DIGEST` in `apply undo.plan --expect Q_DIGEST`. Two edits can both produce `b` at the same path, one from `a`, one from `c`. Both inverses accept `b`, but only one restores `a`.
 
-Use ordinary preview and apply for `Q`, with fresh preflight against all of `B`. Render the complete restoration before any target write. Assess the new before/after pair under the recorded policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
+Use ordinary preview and apply for `Q`, with fresh preflight against all of `B`. Render the complete restoration before any target write. For JSON, check the proposed restoration under the recorded syntax policy. Do not rerun selectors or require a successful parse in either direction. Undoing a repair can restore a broken file.
 
 For redo, a retained `P` with its own digest can be checked again on `A`. Otherwise, for example after an immediate patch, request an inverse at a new path when applying `Q`. Use the new receipt’s digest. Even whitespace in the original serialized `P` affects its digest, so the new plan need not match it.
 
@@ -379,7 +379,7 @@ An identical copy at the same path before `apply` can satisfy the plan. Substitu
 
 Compare device and inode on Unix, or volume and file ID on Windows. Windows reserves [128-bit IDs with all bits zero or all bits one](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/98860416-1caf-4c80-a9ab-8d61e1ccf5a5). Two unavailable IDs never prove a match. In that case fall back to canonical paths only for duplicate detection. Size and timestamp changes can flag a mismatch but equal metadata cannot establish identity. Preserve actual I/O errors.
 
-Derive the ordered writes from the checked sources whose proposed bytes differ. Keep the entire checked batch: `edit A` and `edit A, check B` have the same writes but different conditions. An unchanged text edit keeps its exclusive lock, locations and reporting scope. If no target needs replacement, finish after preflight and any requested inverse publication (§5).
+Derive the ordered writes from the checked sources whose proposed bytes differ. Keep the entire checked batch: `edit A` and `edit A, check B` have the same writes but different conditions. An unchanged text edit keeps its exclusive lock, locations and reporting scope. After preflight, collect [diagnostics](#keep-diagnostics-independent-of-commit) for JSON results. If no target needs replacement, publish the inverse if requested (§5) and return.
 
 If a commit needs any replacement, require a usable identity for **every** locked source at preflight. Reject before staging if one is unavailable. A new check-only file with the same bytes would otherwise pass while the lock still protects the old file. Distinguish unavailable identity from an observed path change: rereading the same file may never supply an ID. This requirement does not apply to preview or commits without replacements.
 
@@ -387,7 +387,7 @@ If a commit needs any replacement, require a usable identity for **every** locke
 
 Suppose A and B will change and C is check-only. B can pass preflight even though its directory cannot accommodate a temporary file. Installing A before preparing B turns that failure into a rollback. Checking C before preparing B can also miss a change to C during that work.
 
-Use the following order for `patch` and `apply`, including a saved inverse:
+After collecting diagnostics, use the following order for `patch` and `apply`, including a saved inverse:
 
 1. **Prepare every changed file.** Before creating each adjacent temporary file, recheck the target’s spellings and locked identity without rereading its bytes. Write the proposed text, apply permissions from the locked source and sync the temporary file. Keep its handle open in a mode that permits rename. Establish its identity now, while the transaction still knows which file it created. Once all replacements are ready, briefly open each directory that needs syncing without closing any source or staged file. This catches missing read access or a shortage of file descriptors before the first replacement. The later sync can still fail.
 2. **Publish the inverse if requested.** Preparation failure leaves the targets untouched and publishes nothing. A successful save (§5) survives a later failure.
@@ -424,33 +424,58 @@ In `guarded::execute`, classify each source after routing moves and assembling t
 | Text, original and proposed bytes equal | `same_bytes` | No |
 | Text, original and proposed bytes differ | `different_bytes` | Yes |
 
-List `{file, effect}` once per resolved path in the [lock order](#what-survives-review), using the first spelling in request order. `checked_files` is the list length. Count `different_bytes` rows for `change_count` and use `change_count > 0` for the phase's flag. Inversion swaps the buffers, preserving their equality. A file with no local edits can receive a move. A JSON replacement can preserve the numeric value but change the whitespace. Compare bytes, not edit counts or parsed values.
+Give each resolved path one row with `file`, `effect` and [reporting scope](#keep-diagnostics-independent-of-commit) in the [lock order](#what-survives-review), using the first spelling in request order. `checked_files` is the list length. Count `different_bytes` rows for `change_count` and use `change_count > 0` for the phase's flag. Inversion swaps the buffers, preserving their equality. A file with no local edits can receive a move. A JSON replacement can preserve the numeric value but change the whitespace. Compare bytes, not edit counts or parsed values.
 
 Even with `--no-diff`, a caller can list the files a commit changed. A changed-files list alone cannot tell whether B received an edit with identical output or only a check once A fills the location list. Keep one row per file. Output grows with the number of files and the lengths of their first spellings. Listing all aliases would also let callers look up a later spelling, but would make the report grow with the number of aliases. Keep that mapping in the plan.
 
 Keep the [existing 16-entry limit](../../../skills/identedit/references/protocol.md#resolved-edit-locations) across the batch for `locations`. Sum the splice counts without materializing every location. Take the prefix in file order, then stored splice order within each file. Report each included splice's half-open input byte span, origin and role, even for ties. The span describes the write, not the selected subject or a diagnostic on the proposed text. Inverses use their own input spans and roles but retain the original edit positions. Neither inversion nor reporting scope depends on which locations fit.
 
-#### Keep observations independent
+#### Keep diagnostics independent of commit
 
-Keep three decisions separate:
+Selection, operation constraints, conflicts and transaction guards decide whether an edit can proceed. [Diagnostics](specs/edit-execution/spec.md#requirement-attach-diagnostics-to-the-checked-source) describe the complete proposed text. They cannot establish whether the edit preserved the intended structure.
 
-| Question | Evidence | Consequence |
-| --- | --- | --- |
-| Can we perform this operation? | Original selection, operation constraints, conflicts, fixed plan integrity and current guards | Missing required evidence rejects the batch before writing. |
-| What did the checker find? | The complete proposed buffer and the applicable grammar or rule | Report findings, no findings, or why the check was unavailable. |
-| What structure changed? | Comparable observations of both original and proposed buffers | Report the delta or why it could not be measured. |
+Guarded omits `structure_changes` by design. A parser can name a Python keyword argument but expose no name for a C function. Counting those names can report a change for a call and none for a deleted function. Configuration paths have a similar problem: deleting the first item in a list can make only the last path disappear. Use the diff and source context to review placement. Do not infer a rename, a move or a safety verdict from parser names.
 
-For JSON preview and commit, run the recorded checks on the admitted buffers during preflight, before preparing replacements or publishing an inverse. Keep findings with their source and release them to the caller only on success. Use the `file_effects` names and relative order for both reports. Associate observations by bound source, never by matching display strings.
+For JSON, `guarded::execute` builds one row per source after the entire batch passes locked preflight, before filtering replacements, staging or publishing an inverse. Return the rows only on successful preview or commit.
 
-For each structural file, apply the recorded provider's syntax rules to the complete proposed buffer and its named-node projection to both buffers. This applies to configuration files too. A format check on the provider's own edits in §3 cannot substitute for the final syntax check, and the final check does not repeat the format constraints on raw input.
+```text
+Checked action                effect                    scope and diagnostics
+Check                         check_only                out_of_scope
+Text(A, B, Plain)             compare_bytes(A, B)       out_of_scope
+Text(A, B, Structural(P))     compare_bytes(A, B)       structural(P, diagnose(B))
+```
 
-Record coverage independently. A syntax finding survives a failed structure comparison. If the selected provider lacks one capability or it cannot run, mark that observation `unavailable` with a reason. Do not silently switch providers. Plain line or boundary edits alone request neither observation (`out_of_scope`), but their bytes participate in a structural edit's result. Report the check, file and proposed location when known; a finding may predate this edit.
+`A` is the original, `B` the complete proposal including raw edits, and `P` the recorded provider and grammar policy. A code move and a line move can produce identical bytes. Only the code move requests diagnostics on both files. Use the plan to determine scope, even on a no-op.
 
-Use the [existing provider checks](../../../skills/identedit/references/protocol.md#node-result-parsing) as evidence, not write gates. Report a bundled Python empty block on the assembled file. For headers, acceptance by either C or C++ suffices to avoid a joint syntax finding; if neither accepts and one could not run, report unavailable rather than joint rejection. No checker establishes language-wide validity. Losing a provider needed for selection blocks planning. Losing it after planning affects reporting, not the ability to apply exact bytes.
+Deleting `A.f` from `class A:\n    def f(self): pass\n` leaves `class A:\n    \n`. The same `file_effects` row can appear in a preview or a committed receipt:
+
+```json
+{
+  "file": "example.py", "effect": "different_bytes", "scope": "structural",
+  "provider": "tree-sitter-python", "grammar": "bundled",
+  "diagnostics": {
+    "status": "checked", "total": 1, "omitted": 0,
+    "entries": [{"kind": "empty_block", "span": {"start": 0, "end": 8}}]
+  }
+}
+```
+
+#### Share parser evidence, not verdicts
+
+`common::provider` exposes the parse tree, including error nodes, or reports that no tree was available. Selection still requires a successful parse where applicable. For diagnostics, `guarded` parses only `B`. Do not reopen files, reuse an intermediate rendering or rerun selection. On undo, `B` is the proposed restoration, even if the input no longer parses.
+
+Resolve each recorded `(provider, grammar)` pair once per execution. A new extension lookup can silently substitute a fallback. The name `tree-sitter-python` alone cannot distinguish `installed` from `bundled`. The plan pins the policy, not checker availability, versions or findings.
+
+- Plain edits and checks alone need no checker lookup. `no_parser` means a structural operation used a provider without a parser: report `unavailable` with `unsupported_provider`.
+- One accepting grammar suffices. For `c_or_cpp`, stop at the first acceptance. If none accepts and any required grammar or tree is missing, report `unavailable` with `checker_unavailable`.
+- If every candidate rejects the proposal, report one `syntax_error`. Use the first error or missing node in preorder when available. Omit the span on joint header rejection because neither tree supplies a location for both.
+- Only on an accepted bundled Python tree, report every zero-width named `block` as `empty_block` at its owner’s span. Use zero-based, half-open byte spans in `B`, counting any BOM. A missing token can have an empty span.
+
+Count all findings in tree preorder and keep the first 16 per file, independently of `locations`. Drop each tree after use. `checked` carries `total`, `omitted` and `entries`. `unavailable` carries only the reason alongside its status. Given the same bindings, buffers, policy and checker evidence, preview, `patch` and saved `apply` produce the same rows.
 
 #### Select the view at the CLI
 
-Pass the checked text buffers directly to `common::diff` in file order. A move can contribute two locations but no hunks. Use the same renderer without color for JSON and `preview --diff --color never`. `--no-diff` skips rendering and omits only `diff` on JSON preview, patch and apply. Keep that option off the request parser shared with `plan`. Only `preview --diff` accepts `--color`. Reject contradictory or misplaced output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
+Select JSON or text before preflight. Text-only `preview --diff` needs the same checks and proposed bytes but no parser work just for reporting. Pass the checked text buffers directly to `common::diff` in file order. A move can contribute two locations but no hunks. Use the same renderer without color for JSON and `preview --diff --color never`. `--no-diff` skips rendering and omits only `diff` on JSON preview, patch and apply. Keep that option off the request parser shared with `plan`. Only `preview --diff` accepts `--color`. Reject contradictory or misplaced output flags before effects. Discovery, including failed-diff lookup, belongs to `read` and never reports execution.
 
 #### Attribute the cause before reporting recovery
 
@@ -505,7 +530,7 @@ Remove each obsolete consumer, its private types, error mappings and superseded 
 | Read and locate | Use `guarded::source` and `guarded::nodes` for both read and bind. Keep line spans in common, hashes and anchors in `guarded::anchor`, and symbol qualification in `guarded::symbols`. Return read-only failed-diff candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based selectors, old read selectors and `hashline` apply, check and repair paths. |
 | Plan text edits | Use `guarded::request`, `guarded::lines` and `guarded::compose` for flags and JSON, including both ends of a text move. Keep regex compilation and move text in `guarded::text`. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
 | Select and edit settings | Use the [shared traversal](#resolve-paths-on-the-original) in `guarded::structure`. Plan [joint edits](#plan-configuration-writes-by-parent) in `guarded::config` and send writes directly to `guarded::compose`. | Per-format searches, missing-key decisions based on error messages, container-to-`EditOperation` conversions, the old append and YAML renderers, and separate conflict checks in `patch/config_path` and `transform`. |
-| Locate code without a grammar | Use the detector in `common::provider` to project kind, name and span directly to occurrences. Keep syntax validation and named-node reporting unavailable where unsupported. | `SelectionHandle`, its eager copies of paths and text, and the adapters used by the old named-structure report. |
+| Locate code without a grammar | Use the detector in `common::provider` to project kind, name and span directly to occurrences. Report `unsupported_provider` for result diagnostics. | `SelectionHandle`, its eager copies of paths and text, and the adapters used by the old named-structure report. |
 | Execute and report | `guarded::execute` owns staging, replacement and recovery. Keep no-replace publication separate from target replacement. Pass checked buffers to `common::diff`. | Changeset preflight, `apply/replacements`, whole-file move handling and vacancy ordering in `apply/move_ops`, the old transaction loop, receipts and `CommittedChanges` bridge. |
 | Switch the CLI | Promote the guarded handlers to `read`, `plan`, `patch`, `preview` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, the development feature and nested dispatch in `src/main.rs`. |
 
@@ -538,7 +563,9 @@ Replace `.transaction.status` and `.changed == true` as completion tests with th
 
 For callers of earlier development builds, use `./-` instead of `-` to save a literal file or reopen one named `-` in an old receipt. Accept `null` in addition to booleans for `published`. First check whether `error.publication` exists, then test `published` explicitly. A default such as `// false` in jq loses the distinction between no attempt, a known refusal and an unconfirmed install. Older builds reported `false` even for an unconfirmed install.
 
-Callers that treated a proposed-result parse error as proof that nothing changed must branch on transaction status first. Inspect `diagnostics` in JSON preview before applying if findings should stop a write. After a commit, correct the result or apply a previously requested inverse. Do not repeat a committed edit because of a finding.
+A proposed-result parse error used to imply no writes. Check `status` first. To stop on findings, inspect `file_effects[].diagnostics` on structural rows in JSON preview before applying. Decide separately whether to proceed when a check is unavailable. After a commit, correct the result or apply a previously requested inverse. Do not retry a committed edit because of a finding.
+
+Remove checks for the 0.9.0 `structure_changes` summary. Guarded has no equivalent. Its absence says nothing about changes to declarations or nesting. A missing `scope` in an older development receipt does not mean `out_of_scope`.
 
 Old changesets lack the necessary path and version evidence. Finish them with the matching old CLI or migrate the supported edits to new requests. On rollback restore the previous binary and matching caller guidance together, discard incompatible artifacts and inspect any uncertain effects before issuing new writes. Switching binaries never undoes edits.
 

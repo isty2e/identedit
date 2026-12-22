@@ -12,7 +12,14 @@ jq . "$work/preview.json"
 
 Use `-` instead of the path to read the plan from stdin. Preview takes shared locks, checks every target against the saved path and bytes, and reconstructs the edits without reopening the requests. It writes nothing to the targets and releases the locks before returning.
 
-On success, JSON reports `status: "preview"`, `would_change` and the [file effects and locations](protocol.md#reading-a-guarded-receipt). This build does not yet report syntax diagnostics or structural changes for the proposed files.
+On success, JSON reports `status: "preview"`, `would_change` and the [file effects and locations](protocol.md#reading-a-guarded-receipt). To review [syntax diagnostics](protocol.md#guarded-syntax-diagnostics) before writing, inspect each structural row:
+
+```bash
+jq '.file_effects[] | select(.scope == "structural") |
+    {file, diagnostics}' "$work/preview.json"
+```
+
+Decide whether to proceed if a checker is unavailable. Neither findings nor unavailable checks stop `apply`. A plan pins the provider and grammar policy, not an installed grammar version. If a grammar disappears after planning, `apply` can still commit and report `checker_unavailable`.
 
 Compare `plan_digest` with the planning receipt. Keep the JSON containing both the digest and the diff: a later preview could read a different plan.
 
@@ -57,6 +64,8 @@ Recovery works backward through visible replacements. It skips a file if it cann
 ### Undo and redo
 
 An inverse is a plan that restores the original bytes. Before undoing an edit, `apply` checks the entire batch, including unchanged and check-only files. A stale input at this stage stops the undo before any writes.
+
+Undo checks the text it would restore. A saved inverse can repair a syntax error even when the edited file no longer parses.
 
 If any target path was relative, run `preview` and `apply` for both undo and redo from the directory where you ran the original `plan` or `patch` command.
 

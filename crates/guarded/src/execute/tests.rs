@@ -535,7 +535,7 @@ fn the_same_inverse_can_pass_after_failed_recovery_or_commit() {
 fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let [a, b, check] = ["a.py", "b.txt", "guard"].map(|name| root.join(name));
+    let [a, b, check] = ["a.py", "b", "guard"].map(|name| root.join(name));
     fs::write(&a, "def f(): pass\n").unwrap();
     fs::write(&b, "x").unwrap();
     fs::write(&check, [0xff]).unwrap();
@@ -597,13 +597,21 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
         let report = json!(execute(&plan, mode).unwrap());
         assert_eq!(report["checked_files"], 3);
         assert_eq!(report["change_count"], 2);
+        let rows = &report["file_effects"];
+        assert_eq!(rows[0]["file"], json!(a));
+        assert_eq!(rows[0]["effect"], "different_bytes");
+        assert_eq!(rows[0]["diagnostics"]["total"], 0);
+        assert_eq!(rows[1]["file"], json!(b));
+        assert_eq!(rows[1]["effect"], "different_bytes");
+        assert_eq!(rows[1]["scope"], "structural");
+        assert_eq!(rows[1]["grammar"], "no_parser");
         assert_eq!(
-            report["file_effects"],
-            json!([
-                {"file":a,"effect":"different_bytes"},
-                {"file":b,"effect":"different_bytes"},
-                {"file":check,"effect":"check_only"}
-            ])
+            rows[1]["diagnostics"],
+            json!({"status":"unavailable","reason":"unsupported_provider"})
+        );
+        assert_eq!(
+            rows[2],
+            json!({"file":check,"effect":"check_only","scope":"out_of_scope"})
         );
     }
 }

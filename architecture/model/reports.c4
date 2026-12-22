@@ -13,23 +13,25 @@ model {
     }
 
     observe = operation "Assess proposed buffers" {
-      summary "Diagnose the result and compare structure. Neither decision controls commit."
+      summary "Check proposed syntax before staging. Findings never decide whether to commit."
       description """
-        Apply [[plans.policy]] to the verified buffers during preflight, before preparing replacements or publishing an inverse. Diagnose the entire proposal, including raw edits in configuration files. Compare structure only if both projections are available and comparable. Keep a finding even if comparison fails. Never reopen targets or treat a planning check as a result observation.
+        For JSON results use [[plans.policy]] after locked preflight and before preparing replacements or publishing an inverse. Keep each grammar's accepted tree, rejected tree or lack of a tree distinct. Never reopen a target or use planning checks as findings.
+
+        Check the whole proposed file, including raw edits. Undo checks the text it would restore, even if the current file no longer parses. Use the diff and surrounding source to review where an edit landed.
       """
     }
 
     facts = local "EffectFacts" {
-      summary "per-source effects · locations · observations"
+      summary "per-source effects · locations · syntax diagnostics"
       description """
         - `files: NonEmptyMap<ResolvedPath, FileFacts>`
-        - `FileFacts = { file: Operand, effect: FileEffect, diagnostics: Observation<Finding>, structure: Observation<NamedDelta> }`
-        - `FileEffect = Check | Text(before, after)`
+        - `FileFacts = { file: Operand, action: Check | Text(before, after, Reporting) }`
         - `locations: Bounded<LocatedOrigin>`
         - `LocatedOrigin = { file, origin, role, span }`
-        - `Observation<T> = OutOfScope | Unavailable(reason) | Checked(T[])`
+        - `Reporting = OutOfScope | Structural(Policy, Diagnostics)`
+        - `Diagnostics = Unavailable(reason) | Checked(Bounded<Finding>)`
 
-        Use the first spelling of each [[plans.file]] for display. Classify the locked action before filtering replacements. Byte equality rules out a write but does not turn text into a check. Only the transaction establishes success. Keep both observations per source, including exclusions for checks.
+        Use the first spelling of each [[plans.file]] for display. Classify the locked action before filtering replacements. Equal bytes do not turn text into a check. Report diagnostics for each structurally edited file, even a no-op. Only the transaction establishes success.
       """
     }
 
@@ -49,12 +51,12 @@ model {
     report = exchange "Effect report" {
       summary "checked_files · change_count · detail · optional diff"
       description """
-        - `file_effects: NonEmpty<{ file: Operand, effect: check_only | same_bytes | different_bytes }>`
+        - `file_effects: NonEmpty<FileRow>`
+        - `FileRow = { file: Operand, effect: check_only | same_bytes | different_bytes, scope: out_of_scope | structural }`
+        - Checks always have `out_of_scope`. Only `structural` rows carry `provider`, `grammar` and `diagnostics` (see [[reports.coverage]]).
         - `checked_files: Count`
         - `change_count: Count`
         - `locations: Bounded<LocatedOrigin>`
-        - `diagnostics: Coverage<Finding>`
-        - `structure_changes: Coverage<NamedDelta>`
         - `diff: { text }?`
 
         List every source in the same order for preview, immediate and saved commits and inverses. Count the rows and the subset with different bytes before limiting detail. Project [[plans.text]] splices in that file order, then stored order within each file. Take the first 16 locations across the batch, with totals and omissions. An omitted location says nothing about a file's effect.
@@ -63,17 +65,16 @@ model {
       """
     }
 
-    coverage = exchange "Observation coverage" {
+    coverage = exchange "Syntax diagnostics" {
       summary "checked · unavailable · out of scope"
       description """
-        - `checked: Count`
-        - `unavailable: Count`
-        - `out_of_scope: Count`
-        - `files: Bounded<FileObservation>`
-        - `entries: Bounded<T>`
-        - `Finding = { file, check, kind, proposedLocation? }`
+        - `checked: { total, omitted, entries: Finding[] }`
+        - `Finding = SyntaxError(ProposedByteRange?) | EmptyBlock(ProposedByteRange)`
+        - `unavailable: { reason: unsupported_provider | checker_unavailable }`
 
-        Count coverage separately for each report. Keep the names and relative order from `file_effects` for included files. Retain per-file status, reasons, totals and omissions. No entries may mean no findings, incomplete coverage or omitted detail. A finding names the check, not the validity of the program. Named deltas compare provider observations, not inferred renames.
+        For each structural file, return `diagnostics.status` with the matching fields. Count all findings and keep the first 16 in tree preorder for that file. Checks and plain edits alone are `out_of_scope`.
+
+        The fallback provider has no parser. Otherwise one accepting grammar suffices. If all reject, return one syntax error. If none accepts and a tree is missing, the check is unavailable. Only the bundled Python checker looks for empty blocks on an accepted tree.
       """
     }
 
@@ -109,12 +110,12 @@ model {
       """
     }
 
-    observe -> facts "per-file observations"
+    observe -> facts "per-file diagnostics"
     facts -> render "preview / commit"
     render -> result "one status"
     result -> report "preview or commit"
     result -> error "failure only"
-    report -> coverage "observations"
+    report -> coverage "structural files"
     error -> diagnostic "cause"
   }
 }

@@ -116,6 +116,26 @@ Recovery lists `restored` and `unresolved` files by resolved path. Paths are str
 If a parent link leads to a non-Unicode path, the entry carries the native units instead: `{"Unix":[...]}` for bytes or `{"Windows":[...]}` for UTF-16 code units.
 A missing receipt does not tell you which writes took effect.
 
+### Guarded syntax diagnostics
+
+Check `status` first. A `committed` edit can leave invalid syntax. To stop on findings, [preview the plan as JSON](transactions.md#preview-a-saved-plan-development-builds-only) before applying it. If the edit already committed, inspect the result rather than repeating the edit.
+
+Read `scope` on each `file_effects` row:
+
+- `out_of_scope`: the file has only checks, line edits or literal boundary insertions. The row has no checker fields.
+- `structural`: a code or configuration edit, including either end of a code move. The row gives `provider`, `grammar` and `diagnostics` even on a no-op. The checker sees the complete proposed file, including any line edits.
+
+When `diagnostics.status` is `checked`, `total` counts findings. `entries` lists the first 16 in tree preorder for this file and `omitted` counts the rest.
+
+- `syntax_error`: all candidate grammars rejected the proposal. The checker reports one finding, not every parse error. For C/C++ headers, either grammar can accept the text. If both reject it, the finding has no span.
+- `empty_block`: the bundled Python checker found an empty required suite in an otherwise accepted tree. It reports each such block at its enclosing statement, including pre-existing ones.
+
+A `span`, when present, gives zero-based byte offsets in the proposed file, from `start` up to but excluding `end`, counting any BOM. A missing token can have equal offsets.
+
+When `diagnostics.status` is `unavailable`, read `reason` instead of counts. `unsupported_provider` means the fallback provider has no parser. `checker_unavailable` means no grammar accepted the file and at least one required checker could not load or produce a tree. Do not treat an unavailable check as zero findings.
+
+Guarded omits the 0.9.0 `structure_changes` summary. To check where an edit landed, inspect the diff and the surrounding source. Zero findings do not establish that code still belongs to the intended block or that it compiles. Older development receipts without `scope` tell you nothing about coverage.
+
 ### Moving text between files
 
 This request moves lines 2–3 of `a.py` to the end of an existing `b.py`. Replace `<read token>` with the base from reading `a.py`.

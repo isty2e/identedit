@@ -325,6 +325,34 @@ fn create_only_the_missing_key_suffix_and_undo_the_exact_insertion() {
 }
 
 #[test]
+fn diagnosis_includes_raw_edits_outside_the_checked_configuration_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.json", "{\r\"n\":1\r}\r");
+    let plan = plan_requests(&input, &[set(json!(["n"]), "2"), delete(3)]).unwrap();
+    let result = json!(execute(&plan, Mode::Commit).unwrap());
+    assert_eq!(result["status"], "committed");
+    assert_eq!(
+        fs::read_to_string(&input.binding.file).unwrap(),
+        "{\r\"n\":2\r"
+    );
+    let row = &result["file_effects"][0];
+    assert_eq!(row["diagnostics"]["entries"][0]["kind"], "syntax_error");
+}
+
+#[test]
+fn creating_the_first_key_checks_the_result_even_in_an_empty_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let create = edit(json!(["x"]), json!({"type":"replace_or_create","text":"1"}));
+    for source in ["", "{}"] {
+        let input = original(&dir, "a.json", source);
+        let plan = plan_requests(&input, std::slice::from_ref(&create)).unwrap();
+        let receipt = json!(execute(&plan, Mode::Preview).unwrap());
+        let row = &receipt["file_effects"][0];
+        assert_eq!(row["diagnostics"]["total"], 0);
+    }
+}
+
+#[test]
 fn scattered_toml_owners_survive_exactly_while_declared() {
     let dir = tempfile::tempdir().unwrap();
     let input = original(&dir, "s.toml", "a.x = 1\nother = 3\na.y = 2\n");

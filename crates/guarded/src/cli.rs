@@ -6,7 +6,7 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use serde::Serialize;
 
 use crate::error::IdenteditError;
-use crate::execute::{Mode, Receipt, execute};
+use crate::execute::{Mode, Receipt, execute, preview_text};
 use crate::plan::{FixedPlan, LoadedPlan, PublishedPlan};
 use identedit_common::diff::{ColorMode, render_text_diff};
 
@@ -31,7 +31,7 @@ pub struct CommitOptions {
     /// leave the plan in place. Check error.publication before retrying.
     #[arg(long, value_name = "PATH", value_parser = plan_output())]
     save_inverse: Option<PathBuf>,
-    /// Omit the diff but keep file_effects and locations.
+    /// Omit the diff but keep file effects, diagnostics and locations.
     #[arg(long)]
     no_diff: bool,
 }
@@ -49,6 +49,8 @@ pub enum Command {
         edits: Box<edits::Args>,
     },
     /// Check a saved plan without writing. JSON reports status preview, plan_digest, file_effects and would_change.
+    ///
+    /// Inspect diagnostics on structural file_effects rows. Syntax findings do not block apply.
     Preview {
         /// Saved plan or inverse, or - for stdin.
         plan: PathBuf,
@@ -63,6 +65,8 @@ pub enum Command {
         no_diff: bool,
     },
     /// Recheck and commit a saved plan without reopening the requests. A no-op reports status committed.
+    ///
+    /// A committed result may include syntax findings. Check status before acting on diagnostics.
     Apply {
         /// Saved plan or inverse, or - for stdin.
         plan: PathBuf,
@@ -73,6 +77,8 @@ pub enum Command {
         options: CommitOptions,
     },
     /// Commit line, boundary, code and configuration edits. A no-op reports status committed.
+    ///
+    /// Check file_effects for syntax diagnostics. Findings do not prevent a commit.
     #[command(
         after_help = r#"Check Cargo.toml without editing it (from the repository root):
   echo '{"version":1,"files":[{"file":"Cargo.toml","base":"current","edits":[]}]}' |
@@ -146,14 +152,13 @@ impl Command {
                 no_diff,
             } => {
                 let loaded = load_plan(&plan, None)?;
+                if diff {
+                    let text =
+                        preview_text(&loaded.plan).map_err(IdenteditError::into_edit_failure)?;
+                    return Ok(render_text_diff(&text, color.unwrap_or(ColorMode::Auto)));
+                }
                 let receipt = execute(&loaded.plan, Mode::Preview)
                     .map_err(IdenteditError::into_edit_failure)?;
-                if diff {
-                    return Ok(render_text_diff(
-                        &receipt.text,
-                        color.unwrap_or(ColorMode::Auto),
-                    ));
-                }
                 let diff = TextDiff::for_json(&receipt, no_diff);
                 serialize_response(&PreviewResponse {
                     plan_digest: loaded.digest.to_string(),
