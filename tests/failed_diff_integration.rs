@@ -128,6 +128,9 @@ fn stdin_diff_input_is_supported_and_remains_preview_only() {
     let value = response(&output);
 
     assert_eq!(value["summary"]["unique"], 1);
+    let invalid =
+        common::run_identedit_with_stdin(&["edit", "--from-diff=-/.", source_arg.as_ref()], diff);
+    assert_eq!(error(&invalid)["error"]["type"], "io_error");
     assert_source_unchanged(&source, original);
 }
 

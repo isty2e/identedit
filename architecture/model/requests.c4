@@ -12,6 +12,8 @@ model {
 
         Only patch and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
 
+        Parse each plan, request, diff, reference or value-file argument as `InputSource = Stdin | File(native path)`. Only the exact argument `-` selects stdin. Reject multiple stdin sources before reading from these parsed inputs. Target operands always name files.
+
         Plan and inverse outputs must be file paths. Reject a bare `-` before reading input. Preserve `./-` as a literal name so the returned path selects the same file rather than stdin on preview or apply.
 
         Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
@@ -78,7 +80,7 @@ model {
 
         Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
 
-        In `crates/guarded/src/request.rs`, `Edit::normalize` checks each entry before grouping. Direct before/after inserts take one line and nonempty text. A moved range carries at least one row, which can be blank. `Lines::gap` in `crates/guarded/src/lines.rs` maps both spellings of a gap to one original boundary. Literal file-boundary text bypasses line-ending adjustments.
+        In `crates/guarded/src/request.rs`, distinguish line and literal insertions in `Site::insert` before grouping. Inserting empty text before or after a single line adds one blank row, just like line replacement. Direct insertion at a code or file boundary needs nonempty literal text. `Lines::gap` in `crates/guarded/src/lines.rs` maps both spellings of a gap to one original boundary.
       """
     }
 

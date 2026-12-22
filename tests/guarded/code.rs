@@ -431,6 +431,10 @@ fn structural_failures_never_commit_valid_siblings_or_fall_back_to_raw_ranges() 
             {"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":pattern,"replacement":"2"}}
         ]})
     };
+    let blank_insert = json!({"file":file,"base":"current","edits":[
+        {"target":{"symbol":"f"},"op":{"type":"insert_after","text":""}}
+    ]});
+    assert_eq!(rejected(request(blank_insert))["type"], "invalid_request");
     for pattern in ["(", "absent"] {
         assert_eq!(
             rejected(request(scoped(pattern)))["type"],

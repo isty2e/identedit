@@ -1,3 +1,5 @@
+use identedit_guarded::discovery::find_overlapping_sequences;
+
 use crate::legacy::changeset::TransformTarget;
 use crate::legacy::hash::hash_bytes;
 use crate::legacy::hashline::{HashedLine, LineAnchor, show_hashed_lines};
@@ -197,48 +199,6 @@ fn insertion_boundaries(source: &[&str], before: &[&str], after: &[&str]) -> Vec
             (before_matches && after_matches).then_some(boundary)
         })
         .collect()
-}
-
-fn find_overlapping_sequences(source: &[&str], pattern: &[&str]) -> Vec<usize> {
-    if pattern.is_empty() || source.len() < pattern.len() {
-        return Vec::new();
-    }
-
-    let prefix = build_prefix_table(pattern);
-    let mut matches = Vec::new();
-    let mut matched = 0usize;
-
-    for (index, line) in source.iter().enumerate() {
-        while matched > 0 && pattern[matched] != *line {
-            matched = prefix[matched - 1];
-        }
-        if pattern[matched] == *line {
-            matched += 1;
-        }
-        if matched == pattern.len() {
-            matches.push(index + 1 - pattern.len());
-            matched = prefix[matched - 1];
-        }
-    }
-
-    matches
-}
-
-fn build_prefix_table(pattern: &[&str]) -> Vec<usize> {
-    let mut prefix = vec![0usize; pattern.len()];
-    let mut matched = 0usize;
-
-    for index in 1..pattern.len() {
-        while matched > 0 && pattern[index] != pattern[matched] {
-            matched = prefix[matched - 1];
-        }
-        if pattern[index] == pattern[matched] {
-            matched += 1;
-            prefix[index] = matched;
-        }
-    }
-
-    prefix
 }
 
 fn build_candidate_preview(

@@ -1,7 +1,7 @@
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::read_input;
+use super::InputSource;
 use crate::anchor::LineAnchor;
 use crate::error::IdenteditError;
 use crate::invalid;
@@ -19,7 +19,7 @@ pub struct Args {
         conflicts_with = "inline",
         required_unless_present = "file"
     )]
-    request: Vec<PathBuf>,
+    request: Vec<InputSource>,
     #[command(flatten)]
     inline: Inline,
 }
@@ -52,7 +52,7 @@ struct Inline {
         conflicts_with = "current",
         value_name = "PATH"
     )]
-    reference: Option<PathBuf>,
+    reference: Option<InputSource>,
     /// Select one code symbol by local or qualified name.
     #[arg(long, group = "target")]
     symbol: Option<String>,
@@ -73,13 +73,13 @@ struct Inline {
     replace: Option<String>,
     /// Read replacement text from a UTF-8 file or '-' (stdin), including any trailing break.
     #[arg(long, group = "operation", value_name = "PATH")]
-    replace_file: Option<PathBuf>,
+    replace_file: Option<InputSource>,
     /// Append one value to a configuration sequence.
     #[arg(long, group = "operation", value_name = "TEXT")]
     append: Option<String>,
     /// Read the value to append from a UTF-8 file or '-' (stdin).
     #[arg(long, group = "operation", value_name = "PATH")]
-    append_file: Option<PathBuf>,
+    append_file: Option<InputSource>,
     /// Replace a value or create missing keys under --config-path.
     #[arg(
         long,
@@ -95,17 +95,17 @@ struct Inline {
         requires = "config_path",
         value_name = "PATH"
     )]
-    replace_or_create_file: Option<PathBuf>,
+    replace_or_create_file: Option<InputSource>,
     /// Delete the selected lines, code node or configuration entry.
     #[arg(long, group = "operation")]
     delete: bool,
-    /// Insert logical lines before one line, or literal text before a node.
+    /// Insert before one line ('' adds a blank line) or before a code node (nonempty literal).
     #[arg(long, group = "operation", value_name = "TEXT")]
     insert_before: Option<String>,
-    /// Insert logical lines after one line, or literal text after a node.
+    /// Insert after one line ('' adds a blank line) or after a code node (nonempty literal).
     #[arg(long, group = "operation", value_name = "TEXT")]
     insert_after: Option<String>,
-    /// Insert literal text at --boundary.
+    /// Insert nonempty literal text at --boundary.
     #[arg(long, group = "operation", requires = "boundary", value_name = "TEXT")]
     insert: Option<String>,
     /// Move whole lines or an exact code node before one original line. Numbers require --base.
@@ -140,6 +140,17 @@ fn move_to_line(value: &str, side: fn(Target) -> Gap) -> Result<Operation, Ident
     })
 }
 
+fn check_stdin<'a>(inputs: impl Iterator<Item = &'a InputSource>) -> Result<(), IdenteditError> {
+    if inputs
+        .filter(|source| matches!(source, InputSource::Stdin))
+        .count()
+        > 1
+    {
+        return Err(invalid("Only one input can read stdin"));
+    }
+    Ok(())
+}
+
 impl Args {
     pub(super) fn bind(self) -> Result<FixedPlan, IdenteditError> {
         FixedPlan::bind(self.inputs()?)
@@ -147,21 +158,14 @@ impl Args {
 
     fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
         if !self.request.is_empty() {
-            if self
-                .request
-                .iter()
-                .filter(|p| p.as_path() == Path::new("-"))
-                .count()
-                > 1
-            {
-                return Err(invalid("Only one request can read stdin"));
-            }
+            check_stdin(self.request.iter())?;
             return self
                 .request
                 .iter()
                 .enumerate()
-                .map(|(ordinal, path)| {
-                    let bytes = read_input(path)
+                .map(|(ordinal, source)| {
+                    let bytes = source
+                        .read()
                         .map_err(|e| e.with_origins([crate::plan::Origin::new(ordinal, "")]))?;
                     Input::decode(ordinal, &bytes)
                 })
@@ -195,20 +199,18 @@ impl Args {
         }
         let value_file = args
             .replace_file
-            .as_deref()
-            .or(args.append_file.as_deref())
-            .or(args.replace_or_create_file.as_deref());
-        if args.reference.as_deref() == Some(Path::new("-")) && value_file == Some(Path::new("-")) {
-            return Err(invalid("Only one input can read stdin"));
-        }
+            .as_ref()
+            .or(args.append_file.as_ref())
+            .or(args.replace_or_create_file.as_ref());
+        check_stdin(args.reference.iter().chain(value_file))?;
         let target = if let [first, rest @ ..] = args.lines.as_slice() {
             Target::Lines([*first, *rest.first().unwrap_or(first)])
         } else if let [first, rest @ ..] = args.anchors.as_slice() {
             Target::Anchors([first.clone(), rest.first().unwrap_or(first).clone()])
         } else if let Some(name) = args.boundary {
             Target::Boundary(name)
-        } else if let Some(path) = args.reference {
-            Target::Reference(NodeRef::decode(&read_input(&path)?)?)
+        } else if let Some(source) = args.reference {
+            Target::Reference(NodeRef::decode(&source.read()?)?)
         } else if let Some(symbol) = args.symbol {
             Target::Symbol(symbol)
         } else if let Some(path) = args.config_path {
@@ -222,10 +224,8 @@ impl Args {
         };
         let value = |text: Option<String>| match text {
             Some(text) => Ok(text),
-            None => String::from_utf8(read_input(
-                value_file.ok_or_else(|| invalid("Missing value"))?,
-            )?)
-            .map_err(|_| invalid("Value must be UTF-8")),
+            None => String::from_utf8(value_file.ok_or_else(|| invalid("Missing value"))?.read()?)
+                .map_err(|_| invalid("Value must be UTF-8")),
         };
         let op = if let Some(text) = args.insert {
             Operation::Insert { text }

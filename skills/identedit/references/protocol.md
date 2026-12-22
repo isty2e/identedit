@@ -20,8 +20,11 @@ Run `identedit <command> --help` for the complete flag surface. Identedit does n
 In this checkout, `cargo run --features guarded -- guarded patch --request request.json` commits immediately.
 To save the edits without changing targets, run `cargo run --features guarded -- guarded plan --request request.json -o change.plan`.
 Choose a new path outside the target list. Both `plan -o` and `--save-inverse` reject a bare `-` before reading input.
-Use `./-` to save a file named `-` or to reopen one listed as `-` in an earlier development build’s receipt. `preview -` and `apply -` read stdin.
 Keep plans private: they contain paths and replacement text, including deleted text in an inverse.
+
+Only a bare `-` selects stdin for `preview`, `apply`, `--request`, `--from-diff`, `--reference` and value options such as `--replace-file`. Use stdin at most once per command.
+Use `./-` to save or reopen a file named `-`. Other spellings, including `-/`, are file paths. A failed file read never falls back to stdin.
+A target operand always names a file. Inline values such as `--replace=-` are literal text.
 
 On success, `guarded plan` prints a JSON receipt with `status: "planned"`, `output` and `plan_digest` (BLAKE3 of the exact saved bytes).
 [Preview the saved plan](transactions.md#preview-a-saved-plan-development-builds-only) only after a successful `planned` receipt.
@@ -37,6 +40,7 @@ A text commit requires read and write access and an exclusive lock, even if the 
 The installed 0.9.0 commands below use a different protocol.
 
 Copy `file` and `base` from the same [compact read](line-editing.md#compact-reads-in-a-development-build).
+For [failed-diff discovery](failed-diff-handoff.md#guarded-discovery-development-builds-only), take the chosen candidate’s `target` and its block’s `op` from the same file entry.
 Use inclusive, one-based line numbers from that read. Both edits here address the original file:
 
 ```json
@@ -70,7 +74,8 @@ Several spellings can resolve to one path. If two *distinct* resolved paths iden
 For [insertions](line-editing.md#guarded-insertions), choose a single original line or a file boundary:
 
 - `{"target":{"lines":[2,2]},"op":{"type":"insert_after","text":"last"}}` adds a line. Use `insert_before` for the gap before the line.
-- `{"target":{"boundary":"end"},"op":{"type":"insert","text":"-last"}}` appends the literal text. Use `"start"` to prepend it.
+  With a line number or anchor, `"text":""` inserts one blank line. Missing or null text is invalid.
+- `{"target":{"boundary":"end"},"op":{"type":"insert","text":"-last"}}` appends nonempty literal text. Use `"start"` to prepend it.
 
 ### Reading a guarded receipt
 
@@ -168,7 +173,7 @@ Use the [same request envelope and receipt](#guarded-line-requests-development-b
 
 Each `target` selects one code node. Use a `symbol` as above, `{"selector":{"kind":"function_definition","name":"process_*"}}`, or `{"reference":…}` with the complete [node reference](structural-pipeline.md#node-references-in-a-development-build). References require the file's observed `base`. Queries also accept `"current"` and must match uniquely across the file.
 
-`replace`, `delete`, `insert_before` and `insert_after` use the same `op` fields as line edits. Node text is literal: no indentation or newline adjustments. `scoped_regex` contributes one location per match on the original node, including matches in strings and comments. A zero-width match claims an insertion gap.
+`replace`, `delete`, `insert_before` and `insert_after` use the same `op` fields as line edits. Node insertions require nonempty text. Node text is literal: no indentation or newline adjustments. `scoped_regex` contributes one location per match on the original node, including matches in strings and comments. A zero-width match claims an insertion gap.
 
 Disjoint matches compose in either order. Replacing the whole method conflicts with either substitution, even if the replacement repeats the original text. An insertion conflicts with another insertion at the same gap or with a rewrite touching it. A line rewrite blocks insertions from the start of the first line through the end of the last, including inside or just after its terminator. Any conflict rejects the whole batch before writing.
 

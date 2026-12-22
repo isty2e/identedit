@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -10,6 +9,7 @@ use crate::legacy::failed_diff::{
 };
 
 use super::EditIntentArgs;
+use super::text::read_text_source;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct FailedDiffResponse {
@@ -23,9 +23,9 @@ pub(crate) struct FailedDiffResponse {
 pub(crate) fn prepare_failed_diff_handoff(
     args: &EditIntentArgs,
 ) -> Result<FailedDiffResponse, IdenteditError> {
-    let diff_path = args
+    let diff_input = args
         .from_diff
-        .as_deref()
+        .as_ref()
         .ok_or_else(|| IdenteditError::InvalidRequest {
             message: "Internal CLI error: failed-diff handoff requires --from-diff.".to_string(),
         })?;
@@ -37,7 +37,7 @@ pub(crate) fn prepare_failed_diff_handoff(
         });
     }
 
-    let diff_text = read_diff_input(diff_path)?;
+    let diff_text = read_text_source(diff_input)?;
     let parsed = parse_failed_diff(&diff_text).map_err(map_failed_diff_error)?;
     let file = resolve_source_file(args.file.as_deref(), parsed.header_file.as_deref())?;
     let source = fs::read_to_string(&file).map_err(|error| IdenteditError::io(&file, error))?;
@@ -49,18 +49,6 @@ pub(crate) fn prepare_failed_diff_handoff(
         preview_only: true,
         analysis,
     })
-}
-
-fn read_diff_input(path: &Path) -> Result<String, IdenteditError> {
-    if path == Path::new("-") {
-        let mut input = String::new();
-        io::stdin()
-            .read_to_string(&mut input)
-            .map_err(|source| IdenteditError::StdinRead { source })?;
-        Ok(input)
-    } else {
-        fs::read_to_string(path).map_err(|error| IdenteditError::io(path, error))
-    }
 }
 
 fn resolve_source_file(
