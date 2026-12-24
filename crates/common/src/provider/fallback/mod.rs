@@ -31,10 +31,6 @@ impl StructureProvider for FallbackProvider {
         Ok(ParsedSource::fallback(path, text))
     }
 
-    fn supports_syntax_validation(&self) -> bool {
-        false
-    }
-
     fn can_handle(&self, _path: &Path) -> bool {
         true
     }

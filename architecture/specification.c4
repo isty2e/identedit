@@ -1,6 +1,6 @@
 specification {
   element boundary {
-    notation 'Responsibility within the proposed CLI'
+    notation 'Responsibility within the CLI'
     style { color indigo }
   }
   element participant {

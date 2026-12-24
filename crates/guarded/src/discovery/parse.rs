@@ -146,9 +146,8 @@ fn section<'a>(lines: &mut &[&'a str], wrapped: bool) -> Result<Option<&'a Path>
     let Some(Header::Unified(old, new)) = marker else {
         return Err("Expected --- and +++ headers for an existing file");
     };
-    let path = |name: &'a str| file_name(name.split_once('\t').map_or(name, |(path, _)| path));
-    let old = path(old)?;
-    let new = path(new)?;
+    let old = unified_path(old)?;
+    let new = unified_path(new)?;
     // Git leaves spaces in unquoted paths. The two headers give the split.
     if let Some(pair) = git_paths
         && pair.strip_prefix(old).and_then(|s| s.strip_prefix(' ')) != Some(new)
@@ -172,6 +171,17 @@ fn section<'a>(lines: &mut &[&'a str], wrapped: bool) -> Result<Option<&'a Path>
     };
     *lines = &lines[2..];
     Ok(Some(Path::new(name)))
+}
+
+fn unified_path(field: &str) -> Result<&str, &'static str> {
+    // External unified headers may include a timestamp. Its format is producer-specific.
+    match field.split_once('\t') {
+        Some((_, timestamp)) if timestamp.contains('\t') => {
+            Err("Extra tab in unified header; supply bare hunks and an explicit FILE")
+        }
+        Some((path, _)) => file_name(path),
+        None => file_name(field),
+    }
 }
 
 fn file_name(name: &str) -> Result<&str, &'static str> {
@@ -256,6 +266,9 @@ fn body<'a>(
                 Some([0, 0]) => break,
                 Some(_) => {} // The pair belongs to the counted rows.
             },
+            Some(Header::Hunk) if ended == [true; 2] => {
+                return Err("Unexpected hunk after a no-newline marker");
+            }
             Some(_) => break,
             None => {}
         }

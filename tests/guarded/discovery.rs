@@ -3,19 +3,12 @@ use std::io::Seek;
 use std::path::Path;
 use std::process::Command;
 
-use super::{patch_json, plan::receipt, read, rejected, run_identedit, run_identedit_with_stdin};
+use super::{plan::receipt, read, rejected, run_identedit, run_identedit_with_stdin, write_json};
 use serde_json::{Value, json};
 
 fn discover(path: &Path, diff: &str) -> Value {
     let mut result = receipt(run_identedit_with_stdin(
-        &[
-            "guarded",
-            "read",
-            "--json",
-            "--from-diff",
-            "-",
-            path.to_str().unwrap(),
-        ],
+        &["read", "--json", "--from-diff", "-", path.to_str().unwrap()],
         diff,
     ));
     assert_eq!(result["files"].as_array().unwrap().len(), 1);
@@ -58,14 +51,7 @@ fn choose_a_gap_under_the_base_of_the_entire_file() {
     let changed = original.replace("\nunseen", "\r\nunseen");
     fs::write(&path, &changed).unwrap();
     let result = run_identedit_with_stdin(
-        &[
-            "guarded",
-            "plan",
-            "--request",
-            "-",
-            "-o",
-            plan.to_str().unwrap(),
-        ],
+        &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
         &second.to_string(),
     );
     assert!(!result.status.success());
@@ -75,13 +61,13 @@ fn choose_a_gap_under_the_base_of_the_entire_file() {
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
 
     fs::write(&path, original).unwrap();
-    patch_json(&second);
+    write_json(&second);
     assert_eq!(
         fs::read(&path).unwrap(),
         b"tag\r\nx\nnew\n\ntag\rz\naway\nunseen"
     );
     fs::write(&path, original).unwrap();
-    patch_json(&select(&file, &[(0, 0)]));
+    write_json(&select(&file, &[(0, 0)]));
     assert_eq!(
         fs::read(&path).unwrap(),
         b"new\r\n\r\ntag\r\nx\ntag\rz\naway\nunseen"
@@ -105,12 +91,17 @@ fn empty_payloads_and_deletion_survive_selection_and_joint_planning() {
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
     let output = plan.to_str().unwrap();
-    receipt(run_identedit_with_stdin(
-        &["guarded", "plan", "--request", "-", "-o", output],
+    let saved = receipt(run_identedit_with_stdin(
+        &["plan", "--request", "-", "-o", output],
         &select(&file, &[(0, 0), (2, 0)]).to_string(),
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    receipt(run_identedit(&["guarded", "apply", output]));
+    receipt(run_identedit(&[
+        "apply",
+        output,
+        "--expect",
+        saved["plan_digest"].as_str().unwrap(),
+    ]));
     assert_eq!(fs::read(&path).unwrap(), b"\nkeep\r\ntag\r\n\r\n");
 }
 
@@ -121,7 +112,7 @@ fn a_crlf_deletion_without_its_final_lf_does_not_take_the_next_blank_line() {
     fs::write(&path, "x\r\n\r\ny\r\n").unwrap();
     let file = discover(&path, "@@ -1 +0,0 @@\r\n-x\r");
     assert_eq!(file, discover(&path, "@@ -1 +0,0 @@\r\n-x\r\n"));
-    patch_json(&select(&file, &[(0, 0)]));
+    write_json(&select(&file, &[(0, 0)]));
     assert_eq!(fs::read(&path).unwrap(), b"\r\ny\r\n");
 }
 
@@ -144,7 +135,7 @@ fn no_context_is_different_from_searching_for_one_blank_row() {
             assert!(blocks[1].get("op").is_none());
         } else {
             assert!(blocks[1].get("reason").is_none());
-            patch_json(&select(&file, &[(1, 0)]));
+            write_json(&select(&file, &[(1, 0)]));
             assert_eq!(fs::read(&path).unwrap(), b"\n\n");
         }
     }
@@ -180,7 +171,7 @@ fn text_and_json_show_locations_without_choosing_for_the_caller() {
     assert_eq!(changes[3]["source_hunk_index"], 2);
     assert_eq!(changes[3]["reason"], "not_found");
     assert_eq!(changes[3]["added"], json!([]));
-    let output = run_identedit(&[&["guarded", "read"][..], &args].concat());
+    let output = run_identedit(&[&["read"][..], &args].concat());
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains(observed["base"].as_str().unwrap()));
@@ -207,6 +198,30 @@ fn text_and_json_show_locations_without_choosing_for_the_caller() {
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_header_is_a_literal_path_even_when_it_looks_like_a_native_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = r#"{"Unix":[97]}"#;
+    fs::write(dir.path().join(file), "old\n").unwrap();
+    fs::write(dir.path().join("a"), "other\n").unwrap();
+    fs::write(
+        dir.path().join("diff"),
+        format!("--- {file}\n+++ {file}\n@@ -1 +1 @@\n-old\n+new\n"),
+    )
+    .unwrap();
+    let found = receipt(
+        Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .current_dir(dir.path())
+            .args(["read", "--from-diff", "diff", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let hit = &found["files"][0];
+    assert_eq!(hit["file"], file);
+    assert_eq!(hit["changes"][0]["candidates"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn all_headers_and_the_operand_must_name_the_same_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -220,7 +235,7 @@ fn all_headers_and_the_operand_must_name_the_same_source() {
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(root)
-            .args(["guarded", "read", "--from-diff", "diff", "--json"])
+            .args(["read", "--from-diff", "diff", "--json"])
             .args(extra)
             .output()
             .unwrap()
@@ -235,6 +250,7 @@ fn all_headers_and_the_operand_must_name_the_same_source() {
     for headers in [
         "diff --git b/a/f name a/a/f name\n--- b/a/f name\t\n+++ a/a/f name\t",
         "--- a/f name\n+++ a/f name",
+        "--- a/f name\t2026-02-01 01:02:03 +0000\n+++ a/f name\t2026-02-02 04:05:06 +0000",
         "*** Update File: a/f name",
     ] {
         fs::write(
@@ -243,6 +259,27 @@ fn all_headers_and_the_operand_must_name_the_same_source() {
         )
         .unwrap();
         assert_eq!(receipt(run(&[])), forward);
+    }
+
+    for headers in [
+        "--- a/f name\tother\t\n+++ a/f name",
+        "--- a/f name\n+++ a/f name\tother\t",
+    ] {
+        fs::write(root.join("diff"), format!("{headers}\n@@\n-old\n+new\n")).unwrap();
+        let error = crate::common::failure(run(&[]));
+        assert_eq!(error["error"]["type"], "invalid_request");
+    }
+
+    #[cfg(unix)]
+    {
+        let name = "a/f name\tother";
+        fs::write(root.join(name), "old\n").unwrap();
+        fs::write(
+            root.join("diff"),
+            format!("*** Update File: {name}\n@@\n-old\n+new\n"),
+        )
+        .unwrap();
+        assert_eq!(receipt(run(&[]))["files"][0]["file"], name);
     }
 
     let mixed = "@@\n-old\n*** Update File: a/f name\n@@\n-old\n";
@@ -273,14 +310,7 @@ fn all_headers_and_the_operand_must_name_the_same_source() {
 
 fn invalid_diff(path: &Path, diff: &str) -> String {
     let result = run_identedit_with_stdin(
-        &[
-            "guarded",
-            "read",
-            "--from-diff",
-            "-",
-            path.to_str().unwrap(),
-            "--json",
-        ],
+        &["read", "--from-diff", "-", path.to_str().unwrap(), "--json"],
         diff,
     );
     assert!(!result.status.success(), "{diff:?}");
@@ -308,6 +338,25 @@ fn unmatched_paths_require_the_caller_to_identify_the_update() {
         file["changes"][0]["candidates"][0]["target"]["lines"],
         json!([1, 1])
     );
+}
+
+#[test]
+fn end_markers_close_the_file_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, "one\ntwo\nthree").unwrap();
+    let end = "\\ No newline at end of file\n";
+    let first = "@@ -1 +1 @@\n-one\n+ONE\n";
+    let last = format!("@@ -3 +3 @@\n-three\n{end}+THREE\n{end}");
+
+    invalid_diff(&path, &format!("@@ -1 +1 @@\n-one\n{end}+ONE\n{end}{last}"));
+    invalid_diff(
+        &path,
+        "@@\n-one\n+ONE\n two\n\\ 파일 끝에 줄바꿈 없음\n@@\n-three\n+THREE\n",
+    );
+
+    let file = discover(&path, &format!("{first}{last}"));
+    assert_eq!(file["changes"][1]["added"], json!(["THREE"]));
 }
 
 #[test]
@@ -384,13 +433,13 @@ fn invalid_options_and_failed_file_reads_leave_stdin_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     fs::write(&path, "@@\n-old\n+new\n").unwrap();
-    let base = read(&["--mode", "base", path.to_str().unwrap()]);
+    let base = read(&["--base-only", path.to_str().unwrap()]);
     let token = base["files"][0]["base"].as_str().unwrap();
     let check = |source: &str, args: &[&str]| {
         let mut input = fs::File::open(&path).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(dir.path())
-            .args(["guarded", "read", source])
+            .args(["read", source])
             .args(args)
             .stdin(input.try_clone().unwrap())
             .output()
@@ -400,13 +449,13 @@ fn invalid_options_and_failed_file_reads_leave_stdin_untouched() {
     };
     check("--from-diff=-/", &["input"]);
     for args in [
-        &["--mode", "node", "--base", token, "--reference", "-"][..],
+        &["--list"][..],
         &["--base", token, "--reference", "-"],
         &["--kind", "function_definition"],
-        &["--limit", "2"],
-        &["--offset", "1"],
-        &["--anchors"],
-        &["--insert-after", "x"],
+        &["--lines", "1-2"],
+        &["--lines", "1-"],
+        &["--show-anchors"],
+        &["--insert-after", "--text", "x"],
         &["--save-inverse", "inv"],
         &["a", "b"],
     ] {

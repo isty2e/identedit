@@ -123,10 +123,6 @@ impl StructureProvider for HeaderTreeSitterProvider {
         Ok(ParsedSource::tree_sitter(path, tree, source))
     }
 
-    fn supports_syntax_validation(&self) -> bool {
-        true
-    }
-
     fn can_handle(&self, path: &Path) -> bool {
         let requested = path
             .extension()
@@ -164,10 +160,6 @@ impl StructureProvider for TreeSitterProvider {
     ) -> Result<ParsedSource<'source>, IdenteditError> {
         let tree = parse_with_spec(self.spec, source)?;
         Ok(ParsedSource::tree_sitter(path, tree, source))
-    }
-
-    fn supports_syntax_validation(&self) -> bool {
-        true
     }
 
     fn can_handle(&self, path: &Path) -> bool {

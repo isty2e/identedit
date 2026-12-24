@@ -1,24 +1,12 @@
-use std::fs;
-use std::process::Output;
-
-use serde_json::{Value, json};
-use tempfile::tempdir;
-
 mod common;
 
-fn successful_json(output: &Output) -> Value {
-    assert!(
-        output.status.success(),
-        "{} {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
+use common::{failure, read_file, run_identedit, run_identedit_with_stdin, success};
+use std::fs;
 
 #[test]
-fn symbol_targets_preserve_nested_and_provider_names_across_commands() {
-    let fixtures = [
+fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, source, query, name) in [
         (
             "py",
             "class Outer:\n    class Inner:\n        def target(self):\n            return 1\n",
@@ -37,44 +25,123 @@ fn symbol_targets_preserve_nested_and_provider_names_across_commands() {
             "api.v1:target.leaf",
             "leaf",
         ),
-    ];
-    let dir = tempdir().unwrap();
-
-    for (extension, source, query, name) in fixtures {
+    ] {
         let file = dir.path().join(format!("fixture.{extension}"));
-        fs::write(&file, source).unwrap();
         let file = file.to_str().unwrap();
-        let read = successful_json(&common::run_identedit(&[
-            "read",
+        fs::write(file, source).unwrap();
+        let read = read_file(file, &["--symbol", query]);
+        let node = &read["nodes"][0];
+        assert_eq!(node["name"], name);
+        let reference = &node["reference"];
+        let span = &reference["spans"][0];
+        let body = source
+            [span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize]
+            .replace("return 1", "return 2");
+        let preview = success(run_identedit_with_stdin(
+            &[
+                "preview",
+                file,
+                "--base",
+                read["base"].as_str().unwrap(),
+                "--reference",
+                "-",
+                "--replace",
+                "--text",
+                &body,
+            ],
+            &reference.to_string(),
+        ));
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+        let write = success(run_identedit(&[
+            "write",
             file,
+            "--current",
             "--symbol",
             query,
-            "--json",
-            "--verbose",
+            "--replace",
+            "--text",
+            &body,
         ]));
-        assert_eq!(read["summary"]["matches"], 1);
-        let handle = &read["handles"][0];
-        assert_eq!(handle["name"], name);
-        let identity = handle["identity"].as_str().unwrap();
-        let replacement = handle["text"].as_str().unwrap();
+        assert_eq!(write["locations"]["entries"][0]["span"], *span);
+        assert_eq!(write["diff"], preview["diff"]);
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            source.replace("return 1", "return 2")
+        );
+    }
+}
 
-        for command in ["edit", "patch"] {
-            let mut args = vec![command, file, "--replace", replacement];
-            if command == "patch" {
-                args.push("--dry-run");
-            }
-            let mut by_identity = args.clone();
-            by_identity.extend(["--at", identity]);
-            args.extend(["--symbol", query]);
-
-            let actual = successful_json(&common::run_identedit(&args));
-            let expected = successful_json(&common::run_identedit(&by_identity));
-            assert_eq!(actual, expected, "{command}: {query}");
-            if command == "edit" {
-                assert_eq!(
-                    actual["files"][0]["operations"][0]["target"]["identity"],
-                    identity
-                );
+#[test]
+fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, source, query, count) in [
+        (
+            "py",
+            "def target(): return 0\nclass Box:\n    def target(self): return 1\nclass Box:\n    def target(self): return 2\n",
+            "target",
+            3,
+        ),
+        (
+            "py",
+            "class Box:\n    def target(self): return 1\nclass Box:\n    def target(self): return 2\n",
+            "Box.target",
+            2,
+        ),
+        (
+            "cs",
+            "class Box { int target(int x) { return x; } string target(string x) { return x; } }\n",
+            "Box.target",
+            2,
+        ),
+        (
+            "lua",
+            "function api.v1.target() return 1 end\nfunction api.v1()\n    local function target() return 2 end\nend\n",
+            "api.v1.target",
+            2,
+        ),
+        (
+            "lua",
+            "function api.v1.target() return 1 end\n",
+            "v1.target",
+            0,
+        ),
+        (
+            "py",
+            "class Box:\n    def target(self): return 1\n",
+            "Other.target",
+            0,
+        ),
+    ] {
+        let file = dir.path().join(format!("fixture.{extension}"));
+        let file = file.to_str().unwrap();
+        fs::write(file, source).unwrap();
+        let mut expected = None;
+        for args in [
+            &["read", file, "--json", "--symbol", query][..],
+            &["preview", file, "--current", "--symbol", query, "--delete"],
+            &["write", file, "--current", "--symbol", query, "--delete"],
+        ] {
+            let result = failure(run_identedit(args));
+            let error = &result["error"];
+            if count == 0 {
+                assert_eq!(error["type"], "target_missing");
+                assert!(error.get("candidates").is_none());
+            } else {
+                assert_eq!(error["type"], "ambiguous_target");
+                let candidates = error["candidates"].as_array().unwrap();
+                assert_eq!(candidates.len(), count);
+                let starts: Vec<_> = candidates
+                    .iter()
+                    .map(|candidate| {
+                        candidate["reference"]["spans"][0]["start"]
+                            .as_u64()
+                            .unwrap()
+                    })
+                    .collect();
+                assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+                if let Some(previous) = expected.replace(candidates.clone()) {
+                    assert_eq!(&previous, candidates);
+                }
             }
             assert_eq!(fs::read_to_string(file).unwrap(), source);
         }
@@ -82,132 +149,59 @@ fn symbol_targets_preserve_nested_and_provider_names_across_commands() {
 }
 
 #[test]
-fn symbol_errors_preserve_ordered_duplicate_and_overload_candidates_across_commands() {
-    let fixtures: &[(&str, &str, &str, &[&str])] = &[
-        (
-            "py",
-            "def target():\n    return 0\nclass Box:\n    def target(self):\n        return 1\nclass Box:\n    def target(self):\n        return 2\n",
-            "target",
-            &["target", "Box.target", "Box.target"],
-        ),
-        (
-            "py",
-            "class Box:\n    def target(self):\n        return 1\nclass Box:\n    def target(self):\n        return 2\n",
-            "Box.target",
-            &["Box.target", "Box.target"],
-        ),
-        (
-            "cs",
-            "class Box { int target(int x) { return x; } string target(string x) { return x; } }\n",
-            "Box.target",
-            &["Box.target", "Box.target"],
-        ),
-        (
-            "json",
-            "{\"outer.part\":{\"inner::target\":1}}\n",
-            "outer.part.inner::target",
-            &["outer.part.inner::target", "outer.part.inner::target"],
-        ),
-        (
-            "json",
-            "{\"literal.dot\":1}\n",
-            "literal.dot",
-            &["literal.dot", "literal.dot"],
-        ),
-        (
-            "lua",
-            "function api.v1.target() return 1 end\nfunction api.v1()\n    local function target() return 2 end\nend\n",
-            "api.v1.target",
-            &["api.v1.target", "api.v1.target"],
-        ),
-        (
-            "lua",
-            "function api.v1.target() return 1 end\n",
-            "v1.target",
-            &[],
-        ),
-        (
-            "py",
-            "class Box:\n    def target(self):\n        return 1\n",
-            "Other.target",
-            &[],
-        ),
-    ];
-    let dir = tempdir().unwrap();
-
-    for (extension, source, query, qualified_names) in fixtures {
-        let file = dir.path().join(format!("fixture.{extension}"));
-        fs::write(&file, source).unwrap();
-        let file = file.to_str().unwrap();
-        let mut expected_error = None;
-
-        for command in ["read", "edit", "patch"] {
-            let mut args = vec![command, file, "--symbol", query];
-            if command == "read" {
-                args.push("--json");
-            } else {
-                args.extend(["--replace", "unused"]);
-            }
-            let output = common::run_identedit(&args);
-            assert!(!output.status.success(), "{command}: {query}");
-            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let error = &response["error"];
-            if qualified_names.is_empty() {
-                assert_eq!(error["type"], "target_missing");
-            } else {
-                assert_eq!(error["type"], "ambiguous_target");
-                let candidates = error["candidates"].as_array().unwrap();
-                let actual_names = candidates
-                    .iter()
-                    .map(|candidate| candidate["qualified_name"].as_str().unwrap())
-                    .collect::<Vec<_>>();
-                assert_eq!(&actual_names, qualified_names, "{command}: {query}");
-                assert!(
-                    candidates
-                        .windows(2)
-                        .all(|pair| pair[0]["span"]["start"].as_u64()
-                            < pair[1]["span"]["start"].as_u64())
-                );
-            }
-            if let Some(expected) = &expected_error {
-                assert_eq!(error, expected, "{command}: {query}");
-            } else {
-                expected_error = Some(error.clone());
-            }
-            assert_eq!(fs::read_to_string(file).unwrap(), *source);
-        }
-    }
+fn late_qualified_match_is_not_limited_by_the_candidate_display_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many.py");
+    let source: String = (0..150)
+        .map(|i| format!("class C{i}:\n    def target(self): return {i}\n"))
+        .collect();
+    fs::write(&path, &source).unwrap();
+    success(run_identedit(&[
+        "write",
+        path.to_str().unwrap(),
+        "--current",
+        "--symbol",
+        "C149.target",
+        "--replace",
+        "--text",
+        "def target(self): pass",
+    ]));
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        source.replace("return 149", "pass")
+    );
 }
 
 #[test]
-fn identical_top_level_symbols_report_the_first_sixteen_occurrences_without_writing() {
-    let dir = tempdir().unwrap();
-    let file = dir.path().join("duplicates.py");
-    let file = file.to_str().unwrap();
-    let source = "def duplicate(): return 0\n".repeat(17);
-    fs::write(file, &source).unwrap();
-
-    for (command, flag) in [
-        ("read", "--json"),
-        ("edit", "--delete"),
-        ("patch", "--delete"),
+fn fallback_recognizes_extensionless_and_hidden_files_and_preserves_backslashes_in_names() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source, glob, expected) in [
+        (
+            "script",
+            "def process_data(value):\n    return value + 1\n",
+            "process_*",
+            "process_data",
+        ),
+        (
+            ".json",
+            "def process_data(value):\n    return value + 1\n",
+            "process_*",
+            "process_data",
+        ),
+        (
+            "sample.txt",
+            "function \\u0066oo(value) {\n  return value + 1;\n}\n",
+            r"\u0066*",
+            r"\u0066oo",
+        ),
     ] {
-        let output = common::run_identedit(&[command, file, "--symbol", "duplicate", flag]);
-        assert_eq!(output.status.code(), Some(1), "{command}");
-        assert!(output.stderr.is_empty(), "{command}");
-        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let error = &response["error"];
-        assert_eq!(error["type"], "ambiguous_target");
-        assert_eq!(
-            error["candidate_summary"],
-            json!({"total": 17, "omitted": 1})
+        let path = dir.path().join(name);
+        fs::write(&path, source).unwrap();
+        let page = read_file(
+            path.to_str().unwrap(),
+            &["--list", "--kind", "function_definition", "--name", glob],
         );
-        let candidates = error["candidates"].as_array().unwrap();
-        assert_eq!(candidates.len(), 16);
-        for (index, candidate) in candidates.iter().enumerate() {
-            assert_eq!(candidate["qualified_name"], "duplicate");
-            assert_eq!(candidate["line"], index + 1);
-        }
-        assert_eq!(fs::read_to_string(file).unwrap(), source);
+        assert_eq!(page["match_count"], 1);
+        assert_eq!(page["nodes"][0]["name"], expected);
     }
 }

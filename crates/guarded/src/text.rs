@@ -1,23 +1,30 @@
-use std::borrow::Cow;
-
 use regex::Regex;
 
-use identedit_common::Error as IdenteditError;
-
-pub fn compile_scoped_regex(pattern: &str) -> Result<Regex, IdenteditError> {
-    Regex::new(pattern).map_err(|error| IdenteditError::InvalidRequest {
-        message: format!("Invalid scoped regex pattern: {error}"),
-    })
-}
-
-pub fn compose_move_text<'a>(
-    selected: impl Into<Cow<'a, str>>,
-    prefix: &str,
-    suffix: &str,
-) -> String {
-    let selected = selected.into();
-    if prefix.is_empty() && suffix.is_empty() {
-        return selected.into_owned();
+pub(crate) fn validate_replacement(pattern: &Regex, replacement: &str) -> Result<(), String> {
+    // Use the same interpolation grammar as Captures::expand, including greedy
+    // names and escaped dollars. Membership is independent of any one match.
+    let mut missing_index = None;
+    let mut missing_name = None;
+    regex_automata::util::interpolate::string(
+        replacement,
+        |index, _| {
+            if index >= pattern.captures_len() {
+                missing_index = Some(index);
+            }
+        },
+        |name| {
+            let index = pattern.capture_names().position(|n| n == Some(name));
+            if index.is_none() {
+                missing_name = Some(name.to_owned());
+            }
+            index
+        },
+        &mut String::new(),
+    );
+    if let Some(group) = missing_name.or_else(|| missing_index.map(|i| i.to_string())) {
+        return Err(format!(
+            "Undefined capture '{group}'; use braces around a capture before a suffix, or $$ for a literal dollar"
+        ));
     }
-    format!("{prefix}{selected}{suffix}")
+    Ok(())
 }

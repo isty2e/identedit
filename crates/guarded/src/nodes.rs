@@ -11,6 +11,7 @@ use crate::error::IdenteditError;
 use crate::structure::{Occurrence, Occurrences, Shape, Subject};
 use crate::symbols::{Entry, QualifiedNames, symbol_matches};
 use identedit_common::Span;
+use identedit_common::path::PathValue;
 use identedit_common::provider::{ParsedSource, ProviderRegistry};
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,17 +44,59 @@ impl NodeRef {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Node {
     pub(crate) reference: NodeRef,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct Header {
+    #[serde(flatten)]
+    node: Node,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    covering_lines: Option<[usize; 2]>,
+}
+
+pub(crate) fn line_range(lines: &[Span], span: &Span) -> std::ops::Range<usize> {
+    let first = lines.partition_point(|line| line.end <= span.start);
+    let end = lines.partition_point(|line| line.start < span.end);
+    first..end
+}
+
+impl Header {
+    pub(crate) fn new(node: Node, lines: &[Span]) -> Self {
+        let covering_lines = node.reference.has_code_bytes().then(|| {
+            let rows = line_range(lines, &node.reference.spans[0]);
+            [rows.start + 1, rows.end]
+        });
+        Self {
+            node,
+            covering_lines,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Candidates {
+    file: PathValue,
+    base: String,
+    candidates: Vec<Header>,
+    candidate_summary: CandidateSummary,
+}
+
+#[derive(Debug, Serialize)]
+struct CandidateSummary {
+    total: usize,
+    omitted: usize,
+}
+
 pub(crate) enum Selection {
     Inventory {
         kind: Option<String>,
         name: Option<Pattern>,
+        exclude: Vec<String>,
     },
     One(Address),
 }
@@ -70,38 +113,36 @@ pub(crate) enum Address {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfigPath {
     pub(super) path: Vec<PathToken>,
-    #[serde(
-        default,
-        deserialize_with = "super::request::present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    document_index: Option<usize>,
+}
+
+impl std::fmt::Display for ConfigPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&path_tokens_display(&self.path))
+    }
 }
 
 impl ConfigPath {
-    pub(crate) fn parse(
-        query: &str,
-        document_index: Option<usize>,
-    ) -> Result<Self, IdenteditError> {
+    pub(crate) fn parse(query: &str) -> Result<Self, IdenteditError> {
         let path = if query.trim() == "[]" {
             Vec::new()
         } else {
             parse_config_path(query)?
         };
-        Ok(Self {
-            path,
-            document_index,
-        })
+        Ok(Self { path })
     }
+}
+
+pub(crate) fn symbol_name(query: &str) -> Result<String, IdenteditError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(invalid("Expected a nonempty symbol"));
+    }
+    Ok(query.to_owned())
 }
 
 impl Address {
     pub(crate) fn symbol(query: &str) -> Result<Self, IdenteditError> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Err(invalid("Expected a nonempty symbol"));
-        }
-        Ok(Self::Symbol(query.to_owned()))
+        symbol_name(query).map(Self::Symbol)
     }
 }
 
@@ -135,12 +176,19 @@ impl Selection {
                         .expose(index, catalog.occurrences.nodes.swap_remove(index)),
                 ]
             }
-            Self::Inventory { kind, name } => catalog
+            Self::Inventory {
+                kind,
+                name,
+                exclude,
+            } => catalog
                 .occurrences
                 .nodes
                 .into_iter()
                 .enumerate()
-                .filter(|(_, node)| matches_filter(node, kind.as_deref(), name.as_ref()))
+                .filter(|(_, node)| {
+                    !exclude.iter().any(|k| k == node.subject.kind())
+                        && matches_filter(node, kind.as_deref(), name.as_ref())
+                })
                 .map(|(index, node)| catalog.scope.expose(index, node))
                 .collect(),
         };
@@ -251,11 +299,11 @@ impl Resolver<'_> {
         let source = self.catalog.source;
         match address {
             Address::Reference(reference) => self.catalog.scope.bind(nodes, reference),
-            Address::ConfigPath(query) => match self.config_lookup(query, false)? {
+            Address::ConfigPath(query) => match self.config_lookup(query)? {
                 Lookup::Hit(id) => Ok(id),
                 Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
-                    selector: format!("config-path={}", path_tokens_display(&query.path)),
-                    file: source.binding.file.display().to_string(),
+                    selector: format!("config-path={query}"),
+                    file: source.binding.file.clone(),
                 }),
             },
             Address::Symbol(query) => {
@@ -269,99 +317,116 @@ impl Resolver<'_> {
                     })
                     .then_some(index)
                 });
-                unique(matches, || format!("symbol='{query}'"), source)
+                self.unique_match(matches, || format!("symbol='{query}'"))
             }
             Address::Selector { kind, name } => {
                 let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
                     matches_filter(node, Some(kind), Some(name)).then_some(index)
                 });
-                unique(matches, || format!("kind='{kind}', name='{name}'"), source)
+                self.unique_match(matches, || format!("kind='{kind}', name='{name}'"))
             }
         }
     }
 
-    pub(super) fn config_lookup(
+    fn unique_match(
         &self,
-        query: &ConfigPath,
-        create: bool,
-    ) -> Result<Lookup, IdenteditError> {
+        mut matches: impl Iterator<Item = usize>,
+        selector: impl Fn() -> String,
+    ) -> Result<usize, IdenteditError> {
+        let catalog = self.catalog;
+        let source = catalog.source;
+        let Some(first) = matches.next() else {
+            return Err(IdenteditError::TargetMissingSelector {
+                selector: selector(),
+                file: source.binding.file.clone(),
+            });
+        };
+        let Some(second) = matches.next() else {
+            return Ok(first);
+        };
+        const LIMIT: usize = 16;
+        let indices = [first, second]
+            .into_iter()
+            .chain(matches.by_ref())
+            .take(LIMIT)
+            .collect::<Vec<_>>();
+        let omitted = matches.count();
+        let total = indices.len() + omitted;
+        let lines = identedit_common::source_line_spans(source.text()?).collect::<Vec<_>>();
+        let candidates = indices
+            .into_iter()
+            .map(|index| {
+                let node = catalog
+                    .scope
+                    .expose(index, catalog.occurrences.nodes[index].clone());
+                Header::new(node, &lines)
+            })
+            .collect();
+        Err(IdenteditError::AmbiguousTargetSelector {
+            selector: selector(),
+            file: source.binding.file.clone(),
+            candidates: total,
+            details: Some(Box::new(Candidates {
+                file: source.binding.file.clone(),
+                base: source.base.to_string(),
+                candidates,
+                candidate_summary: CandidateSummary { total, omitted },
+            })),
+        })
+    }
+
+    pub(super) fn config_lookup(&self, query: &ConfigPath) -> Result<Lookup, IdenteditError> {
         use Shape::{Mapping, Sequence};
         use Subject::Config;
 
         let tree = &self.catalog.occurrences;
         let source = self.catalog.source;
         let path = &query.path;
-        let roots = tree.roots(query.document_index)?;
-        if create && roots.len() > 1 {
-            return Err(invalid(
-                "Choose a YAML document before replacing or creating a key",
-            ));
-        }
-        if path.is_empty() {
-            return unique(roots.iter().copied(), || "config-path=[]".into(), source)
-                .map(Lookup::Hit);
-        }
-        if roots.is_empty() {
+        let missing = || IdenteditError::TargetMissingSelector {
+            selector: format!("config-path={query}"),
+            file: source.binding.file.clone(),
+        };
+        let Some(mut current) = tree.root()? else {
+            if path.is_empty() {
+                return Err(missing());
+            }
             return Ok(Lookup::Missing {
                 parent: None,
                 first: 0,
             });
-        }
+        };
 
-        let mut hits = Vec::new();
-        'document: for &root in roots {
-            let mut current = root;
-            for (step, token) in path.iter().enumerate() {
-                let children = tree.children(current);
-                let next = match (token, &tree.nodes[current].subject) {
-                    (
-                        PathToken::Index(index),
-                        Config {
-                            shape: Sequence, ..
-                        },
-                    ) => children.get(*index).copied(),
-                    (PathToken::Key(key), Config { shape: Mapping, .. }) => {
-                        let found = one_or_none(
-                            children
-                                .iter()
-                                .copied()
-                                .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
-                            || format!("config-path={}", path_tokens_display(&path[..=step])),
-                            source,
-                        )?;
-                        if found.is_none() && roots.len() == 1 {
-                            return Ok(Lookup::Missing {
-                                parent: Some(current),
-                                first: step,
-                            });
-                        }
-                        found
-                    }
-                    _ => None,
-                };
-                let Some(next) = next else { continue 'document };
-                current = next;
-            }
-            hits.push(current);
+        for (step, token) in path.iter().enumerate() {
+            let children = tree.children(current);
+            current = match (token, &tree.nodes[current].subject) {
+                (
+                    PathToken::Index(index),
+                    Config {
+                        shape: Sequence, ..
+                    },
+                ) => *children.get(*index).ok_or_else(missing)?,
+                (PathToken::Key(key), Config { shape: Mapping, .. }) => {
+                    let Some(id) = one_or_none(
+                        children
+                            .iter()
+                            .copied()
+                            .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
+                        || format!("config-path={}", path_tokens_display(&path[..=step])),
+                        source,
+                    )?
+                    else {
+                        return Ok(Lookup::Missing {
+                            parent: Some(current),
+                            first: step,
+                        });
+                    };
+                    id
+                }
+                _ => return Err(missing()),
+            };
         }
-        unique(
-            hits.into_iter(),
-            || format!("config-path={}", path_tokens_display(path)),
-            source,
-        )
-        .map(Lookup::Hit)
+        Ok(Lookup::Hit(current))
     }
-}
-
-fn unique(
-    matches: impl Iterator<Item = usize>,
-    selector: impl Fn() -> String,
-    source: &SourceSnapshot,
-) -> Result<usize, IdenteditError> {
-    one_or_none(matches, &selector, source)?.ok_or_else(|| IdenteditError::TargetMissingSelector {
-        selector: selector(),
-        file: source.binding.file.display().to_string(),
-    })
 }
 
 fn one_or_none(
@@ -374,8 +439,9 @@ fn one_or_none(
     if rest > 0 {
         return Err(IdenteditError::AmbiguousTargetSelector {
             selector: selector(),
-            file: source.binding.file.display().to_string(),
+            file: source.binding.file.clone(),
             candidates: 1 + rest,
+            details: None,
         });
     }
     Ok(first)

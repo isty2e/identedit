@@ -5,6 +5,15 @@ use serde_json::{Value, json};
 use super::*;
 use crate::plan::LoadedPlan;
 use crate::request::Input;
+use crate::tests::execute;
+
+fn execute_with_hook<'a>(
+    plan: &'a FixedPlan,
+    mode: Mode<'a>,
+    hook: impl FnMut(Step, &Path) -> io::Result<()>,
+) -> Result<Receipt<'a>, IdenteditError> {
+    super::execute_with_hook(plan, mode, true, hook)
+}
 
 fn batch(files: Value) -> FixedPlan {
     let bytes = serde_json::to_vec(&json!({"version": 1, "files": files})).unwrap();
@@ -129,7 +138,7 @@ fn missing_check_identity_only_prevents_a_commit_with_replacements() {
             let CheckedBatch {
                 mut sources,
                 action,
-            } = preflight(&plan, mode).unwrap();
+            } = preflight(&plan, mode, true).unwrap();
             sources
                 .iter_mut()
                 .find(|s| s.plan.is_check_only())
@@ -159,7 +168,7 @@ fn an_all_check_commit_can_save_an_inverse_without_file_ids() {
     let CheckedBatch {
         mut sources,
         action,
-    } = preflight(&plan, Mode::CommitWithInverse(&undo)).unwrap();
+    } = preflight(&plan, Mode::CommitWithInverse(&undo), true).unwrap();
     sources[0].identity = None;
     let (count, outcome) = apply_checked(&sources, action, &mut |step, _| {
         assert!(matches!(step, Step::Inverse(_)));
@@ -318,12 +327,80 @@ fn last_preparation_can_invalidate_any_source_before_the_first_install() {
                 IdenteditError::FilePreconditionFailed { .. }
             ));
         } else {
-            assert!(matches!(error, IdenteditError::StaleText { path, .. } if &path == stale));
+            assert!(
+                matches!(error, IdenteditError::StaleText { path, .. } if path.as_os_str() == stale.as_os_str())
+            );
         }
         assert_eq!(identity(&a), original);
         assert_eq!(fs::read(stale).unwrap(), [0xfe]);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_hard_link_created_while_staging_rejects_the_batch_after_inverse_publication() {
+    for index in 0..2 {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let [a, b, undo, other] = ["a", "b", "undo", "other"].map(|name| root.join(name));
+        fs::write(&a, "old").unwrap();
+        fs::write(&b, "old").unwrap();
+        let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
+        let linked = [&a, &b][index];
+        let originals = [&a, &b].map(|path| identity(path));
+        let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, file| {
+            if step == Step::SyncTemp && file == b {
+                fs::hard_link(linked, &other)?;
+            }
+            assert_ne!(step, Step::Install);
+            Ok(())
+        })
+        .unwrap_err();
+        let failure = edit_failure(error);
+        assert_eq!(failure["status"], "rejected");
+        assert_eq!(failure["error"]["type"], "hard_linked");
+        assert_eq!(failure["error"]["origins"][0]["file"], json!(linked));
+        assert_eq!(
+            failure["error"]["publication"],
+            json!({"output":undo,"published":true})
+        );
+        LoadedPlan::decode(&fs::read(&undo).unwrap(), None).unwrap();
+        assert_eq!([&a, &b].map(|path| identity(path)), originals);
+        assert_eq!(identity(&other), originals[index]);
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_late_hard_link_blocks_the_next_write_but_not_recovery_of_the_installed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let [a, b, installed, original] =
+        ["a", "b", "installed", "original"].map(|name| root.join(name));
+    fs::write(&a, "old").unwrap();
+    fs::write(&b, "old").unwrap();
+    let plan = batch(json!([replace(&a, "A"), replace(&b, "B")]));
+    let failure = failed_commit(&plan, |step, file| {
+        if step == Step::SyncInstall && file == a {
+            fs::hard_link(&a, &installed)?;
+            fs::hard_link(&b, &original)?;
+        }
+        Ok(())
+    });
+    assert_eq!(failure["error"]["type"], "hard_linked");
+    assert_eq!(
+        failure["error"]["origins"],
+        json!([
+            {"input":0,"pointer":"/files/1","file":b,"scope":"source"}
+        ])
+    );
+    assert_eq!(failure["status"], "rolled_back");
+    assert_eq!(failure["restored"], json!([a]));
+    assert_eq!(fs::read(a).unwrap(), b"old");
+    assert_eq!(fs::read(installed).unwrap(), b"A");
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+    assert_eq!(identity(&b), identity(&original));
 }
 
 fn substitute(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -358,6 +435,27 @@ fn identical_copy_is_allowed_before_locking_but_not_after() {
         IdenteditError::Common(identedit_common::Error::PathChanged { .. })
     ));
     assert_eq!(fs::read(&a).unwrap(), b"old");
+
+    let undo = root.join("undo");
+    let other = root.join("other");
+    let error = execute_with_hook(&plan, Mode::CommitWithInverse(&undo), |step, _| {
+        if step == Step::SyncTemp {
+            substitute(&a, b"old")?;
+            fs::hard_link(&a, &other)?;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    let failure = edit_failure(error);
+    assert_eq!(failure["status"], "rejected");
+    assert_eq!(failure["error"]["type"], "path_changed");
+    assert_eq!(
+        failure["error"]["publication"],
+        json!({"output":undo,"published":true})
+    );
+    assert_eq!(identity(&a), identity(&other));
+    fs::remove_file(other).unwrap();
+
     execute(&plan, Mode::Commit).unwrap();
     assert_eq!(fs::read(a).unwrap(), b"new");
 }
@@ -401,7 +499,8 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
 fn edit_failure(error: IdenteditError) -> Value {
     let error = error.into_edit_failure();
     let failure: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error)).unwrap();
+        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
+            .unwrap();
     for field in [
         "inverse",
         "changed",
@@ -698,6 +797,7 @@ fn later_target_is_rechecked_after_the_first_visible_write() {
         if step == Step::SyncInstall && file == a {
             assert_eq!(mode(&a), 0o750);
             fs::write(&b, "other")?;
+            fs::hard_link(&b, root.join("other"))?;
         }
         Ok(())
     });
@@ -887,7 +987,7 @@ fn final_byte_check_reports_the_supplied_operand_and_both_read_versions() {
         };
         let after = SourceSnapshot::read(&file).unwrap();
         assert_eq!(after.bytes, changed.as_bytes());
-        assert_eq!(path, file);
+        assert_eq!(path.as_os_str(), file.as_os_str());
         assert_eq!(expected, before.base);
         assert_eq!(actual, after.base);
         assert_eq!(matches_proposed, changed.is_empty());

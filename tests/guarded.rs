@@ -1,5 +1,3 @@
-#![cfg(feature = "guarded")]
-
 #[path = "guarded/code.rs"]
 mod code;
 mod common;
@@ -20,7 +18,7 @@ use common::{compute_line_hash, run_identedit, run_identedit_with_stdin};
 use serde_json::{Value, json};
 
 fn read(args: &[&str]) -> Value {
-    let output = run_identedit(&[&["guarded", "read", "--json"][..], args].concat());
+    let output = run_identedit(&[&["read", "--json"][..], args].concat());
     assert!(output.status.success(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -33,11 +31,9 @@ fn windows_keep_original_numbers_whitespace_and_full_file_bases() {
     fs::write(&a, "zero\r\n\tfirst \r\n\nthird\rfourth").unwrap();
     fs::write(&b, "one\n").unwrap();
     let paths = [a.to_str().unwrap(), b.to_str().unwrap()];
-    let args = [
-        "--mode", "line", "--offset", "2", "--limit", "3", paths[0], paths[1],
-    ];
+    let args = ["--lines", "2-4", paths[0], paths[1]];
     let page = read(&args);
-    let base = read(&["--mode", "base", paths[0], paths[1]]);
+    let base = read(&["--base-only", paths[0], paths[1]]);
     let files = page["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     for (i, file) in files.iter().enumerate() {
@@ -53,7 +49,7 @@ fn windows_keep_original_numbers_whitespace_and_full_file_bases() {
     assert_eq!(files[1].get("first"), Some(&Value::Null));
     assert_eq!(files[1]["lines"], json!([]));
 
-    let anchored = read(&[args.as_slice(), &["--anchors"]].concat());
+    let anchored = read(&[args.as_slice(), &["--show-anchors"]].concat());
     let anchors = &anchored["files"][0]["anchors"];
     for (i, line) in files[0]["lines"].as_array().unwrap().iter().enumerate() {
         let number = files[0]["first"].as_u64().unwrap() + i as u64;
@@ -63,7 +59,7 @@ fn windows_keep_original_numbers_whitespace_and_full_file_bases() {
         );
     }
     assert_eq!(anchored["files"][1]["anchors"], json!([]));
-    let output = run_identedit(&[&["guarded", "read"][..], &args].concat());
+    let output = run_identedit(&[&["read"][..], &args].concat());
     assert!(output.status.success());
     let display = String::from_utf8(output.stdout).unwrap();
     assert!(display.contains(files[0]["base"].as_str().unwrap()));
@@ -76,12 +72,12 @@ fn base_only_does_not_decode_binary_input() {
     let file = dir.path().join("data");
     fs::write(&file, [0xff, 0]).unwrap();
     let name = file.to_str().unwrap();
-    let base = read(&["--mode", "base", name]);
+    let base = read(&["--base-only", name]);
     assert!(base["files"][0]["base"].is_string());
     assert!(base["files"][0].get("lines").is_none());
     let request =
         json!({"version":1,"files":[{"file":name,"base":base["files"][0]["base"],"edits":[]}]});
-    let receipt = patch_json(&request);
+    let receipt = write_json(&request);
     assert_eq!(receipt["changed"], false);
     assert_eq!(receipt["locations"]["total"], 0);
 
@@ -96,18 +92,11 @@ fn base_only_does_not_decode_binary_input() {
         json!([{"input":0,"pointer":"/files/0","file":name,"scope":"source"}])
     );
     assert_eq!(fs::read(&file).unwrap(), [0xff, 0]);
-    assert!(
-        !run_identedit(&["guarded", "read", "--mode", "line", name])
-            .status
-            .success()
-    );
+    assert!(!run_identedit(&["read", name]).status.success());
 }
 
-fn patch_json(request: &Value) -> Value {
-    let output = run_identedit_with_stdin(
-        &["guarded", "patch", "--request", "-"],
-        &request.to_string(),
-    );
+fn write_json(request: &Value) -> Value {
+    let output = run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
     assert!(output.status.success(), "{output:?}");
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["status"], "committed");
@@ -115,10 +104,7 @@ fn patch_json(request: &Value) -> Value {
 }
 
 fn rejected(request: Value) -> Value {
-    let output = run_identedit_with_stdin(
-        &["guarded", "patch", "--request", "-"],
-        &request.to_string(),
-    );
+    let output = run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
     assert!(!output.status.success(), "{output:?}");
     let mut failure: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(failure["status"], "rejected", "{failure}");
@@ -134,14 +120,7 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         for file in [&a, &b] {
             fs::write(file, "one\ntwo\nthree\n").unwrap();
         }
-        let page = read(&[
-            "--mode",
-            "line",
-            "--limit",
-            "2",
-            a.to_str().unwrap(),
-            b.to_str().unwrap(),
-        ]);
+        let page = read(&["--lines", "1-2", a.to_str().unwrap(), b.to_str().unwrap()]);
         let files = &page["files"];
         assert_ne!(files[0]["base"], files[1]["base"]);
         let edit = |i: usize, line: usize, text: &str| {
@@ -161,7 +140,6 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         fs::write(&request, inputs[0].to_string()).unwrap();
         let run = |command, options: &[&str]| {
             let args = [
-                "guarded",
                 command,
                 "--request",
                 request.to_str().unwrap(),
@@ -176,10 +154,18 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         let saved = dir.path().join("change.plan");
         let path = saved.to_str().unwrap();
         let preview = (!swapped).then(|| {
-            run("plan", &["-o", path]);
-            plan::receipt(run_identedit(&["guarded", "preview", path]))
+            let mut fresh = run("preview", &[]);
+            assert_eq!(fresh["source"], "request");
+            assert!(fresh.get("plan_digest").is_none());
+            let saved = run("plan", &["-o", path]);
+            let checked = plan::receipt(run_identedit(&["preview", "--plan", path]));
+            assert_eq!(checked["source"], "plan");
+            fresh["source"] = json!("plan");
+            fresh["plan_digest"] = saved["plan_digest"].clone();
+            assert_eq!(checked, fresh);
+            checked
         });
-        let receipt = run("patch", &[]);
+        let receipt = run("write", &[]);
         assert_eq!(receipt["status"], "committed");
         assert_eq!(receipt["checked_files"], 3);
         assert_eq!(
@@ -214,9 +200,11 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
                 fs::write(file, "one\ntwo\nthree\n").unwrap();
             }
             let digest = preview["plan_digest"].as_str().unwrap();
-            let applied = plan::receipt(run_identedit(&[
-                "guarded", "apply", path, "--expect", digest,
-            ]));
+            let mut applied = plan::receipt(run_identedit(&["apply", path, "--expect", digest]));
+            assert_eq!(
+                applied.as_object_mut().unwrap().remove("plan_digest"),
+                Some(json!(digest))
+            );
             assert_eq!(applied, receipt);
             assert_eq!(preview["would_change"], applied["changed"]);
             for field in ["checked_files", "change_count", "locations", "diff"] {
@@ -237,7 +225,7 @@ fn the_location_limit_does_not_hide_file_effects() {
     for file in &files {
         fs::write(file, &original).unwrap();
     }
-    let mut args = vec!["--mode", "base"];
+    let mut args = vec!["--base-only"];
     args.extend(files.iter().map(|p| p.to_str().unwrap()));
     let page = read(&args);
     let replace = |n: usize| json!({"target":{"lines":[n,n]},"op":{"type":"replace","text":"x"}});
@@ -261,7 +249,7 @@ fn the_location_limit_does_not_hide_file_effects() {
             requests.push(json!({"file":file,"base":page["files"][i]["base"],"edits":edits}));
         }
         let receipt = plan::receipt(run_identedit_with_stdin(
-            &["guarded", "patch", "--request", "-", "--no-diff"],
+            &["write", "--request", "-", "--no-diff"],
             &json!({"version":1,"files":requests}).to_string(),
         ));
         assert_eq!(receipt["file_effects"], json!(effects));
@@ -293,14 +281,7 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
     let [a, b, request] = ["a", "b", "request"].map(|name| dir.path().join(name));
     fs::write(&a, "old\n").unwrap();
     fs::write(&b, "top\nchanged\n").unwrap();
-    let page = read(&[
-        "--mode",
-        "line",
-        "--limit",
-        "1",
-        a.to_str().unwrap(),
-        b.to_str().unwrap(),
-    ]);
+    let page = read(&["--lines", "1", a.to_str().unwrap(), b.to_str().unwrap()]);
     let files = &page["files"];
     let deletion = json!({"target":{"lines":[1,1]},"op":{"type":"delete"}});
     let original = json!({"file":a,"base":files[0]["base"],"edits":[deletion]});
@@ -331,8 +312,7 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
     ] {
         let output = run_identedit_with_stdin(
             &[
-                "guarded",
-                "patch",
+                "write",
                 "--request",
                 request.to_str().unwrap(),
                 "--request",
@@ -350,11 +330,11 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
 }
 
 #[test]
-fn patch_uses_the_read_version_and_the_original_request_positions() {
+fn write_uses_the_read_version_and_the_original_request_positions() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source");
     fs::write(&file, "a\nb\nc\n").unwrap();
-    let page = read(&["--mode", "line", "--limit", "2", file.to_str().unwrap()]);
+    let page = read(&["--lines", "1-2", file.to_str().unwrap()]);
     let window = &page["files"][0];
     assert_eq!(window["lines"], json!(["a", "b"]));
     let first = window["first"].as_u64().unwrap();
@@ -362,7 +342,7 @@ fn patch_uses_the_read_version_and_the_original_request_positions() {
         {"target":{"lines":[first+1,first+1]},"op":{"type":"delete"}},
         {"target":{"lines":[first,first]},"op":{"type":"replace","text":"a\nz"}}
     ]}]});
-    let result = patch_json(&request);
+    let result = write_json(&request);
     assert_eq!(result["changed"], true);
     assert_eq!(
         result["locations"]["entries"][0]["origin"],
@@ -379,7 +359,7 @@ fn reject_positional_operations_without_committing_valid_siblings() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source");
     fs::write(&file, "one\ntwo\n").unwrap();
-    let page = read(&["--mode", "base", file.to_str().unwrap()]);
+    let page = read(&["--base-only", file.to_str().unwrap()]);
     let request = json!({"version":1,"files":[{"file":file,"base":page["files"][0]["base"],"edits":[
         {"target":{"lines":[1,1]},"op":{"type":"replace","text":"new"}},
         {"target":{"lines":[2,2]},"op":["delete"]}
@@ -401,26 +381,24 @@ fn replacing_an_unterminated_range_preserves_the_last_payload_line() {
         ("x\n", "a\nx\r\r", json!(["a", "x", ""])),
     ] {
         fs::write(&file, "a\nb\rc").unwrap();
-        let page = read(&["--mode", "base", name]);
+        let page = read(&["--base-only", name]);
         let base = page["files"][0]["base"].as_str().unwrap();
+        let body = if payload.is_empty() {
+            &["--empty-text"][..]
+        } else {
+            &["--text-file", "-"]
+        };
         let output = run_identedit_with_stdin(
             &[
-                "guarded",
-                "patch",
-                name,
-                "--base",
-                base,
-                "--lines",
-                "2",
-                "3",
-                "--replace-file",
-                "-",
-            ],
+                &["write", name, "--base", base, "--lines", "2-3", "--replace"][..],
+                body,
+            ]
+            .concat(),
             payload,
         );
         assert!(output.status.success(), "{output:?}");
         assert_eq!(fs::read(&file).unwrap(), expected.as_bytes());
-        let page = read(&["--mode", "line", name]);
+        let page = read(&[name]);
         assert_eq!(page["files"][0]["lines"], lines);
     }
 }
@@ -431,7 +409,7 @@ fn current_moves_the_new_interior_only_if_all_three_anchors_match() {
     let file = dir.path().join("test");
     let path = file.to_str().unwrap();
     fs::write(path, "one\nold\nthree\nfour\nfive").unwrap();
-    let page = read(&["--mode", "line", "--anchors", path]);
+    let page = read(&["--show-anchors", path]);
     let anchors = &page["files"][0]["anchors"];
     let request = |base: &Value| {
         json!({"version":1,"files":[{"file":path,"base":base,"edits":[
@@ -454,7 +432,7 @@ fn current_moves_the_new_interior_only_if_all_three_anchors_match() {
         rejected(request(&page["files"][0]["base"]))["type"],
         "precondition_failed"
     );
-    patch_json(&current);
+    write_json(&current);
     assert_eq!(
         fs::read_to_string(path).unwrap(),
         "four\nfive\none\nnew\nthree"
@@ -467,18 +445,26 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
     let file = dir.path().join("source");
     let name = file.to_str().unwrap();
     fs::write(&file, "a\r\nb").unwrap();
-    let page = read(&["--mode", "line", "--anchors", name]);
+    let page = read(&["--show-anchors", name]);
     let base = page["files"][0]["base"].as_str().unwrap();
     let anchor = page["files"][0]["anchors"][1].as_str().unwrap();
     for flags in [
-        &["--base", base, "--lines", "1", "2", "--insert-after", "x"][..],
+        &[
+            "--base",
+            base,
+            "--lines",
+            "1-2",
+            "--insert-after",
+            "--text",
+            "x",
+        ][..],
         &["--current", "--anchors", anchor, "--insert-before"],
-        &["--current", "--boundary", "end", "--insert", ""],
+        &["--current", "--boundary", "end", "--insert", "--empty-text"],
         &["--current", "--boundary", "start", "--delete"],
-        &["--base", base, "--lines", "1", "--insert", "x"],
+        &["--base", base, "--lines", "1", "--insert", "--text", "x"],
     ] {
         assert!(
-            !run_identedit(&[&["guarded", "patch", name][..], flags].concat())
+            !run_identedit(&[&["write", name][..], flags].concat())
                 .status
                 .success()
         );
@@ -486,33 +472,61 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
     }
     for (flags, offset, result) in [
         (
-            &["--current", "--anchors", anchor, "--insert-before", ""][..],
+            &[
+                "--current",
+                "--anchors",
+                anchor,
+                "--insert-before",
+                "--empty-text",
+            ][..],
             3,
             "a\r\n\r\nb",
         ),
         (
-            &["--base", base, "--lines", "2", "--insert-after", ""],
+            &[
+                "--base",
+                base,
+                "--lines",
+                "2",
+                "--insert-after",
+                "--empty-text",
+            ],
             4,
             "a\r\nb\r\n\r\n",
         ),
         (
-            &["--base", base, "--lines", "1", "--insert-before", "first"][..],
+            &[
+                "--base",
+                base,
+                "--lines",
+                "1",
+                "--insert-before",
+                "--text",
+                "first",
+            ][..],
             0,
             "first\r\na\r\nb",
         ),
         (
-            &["--current", "--anchors", anchor, "--insert-after", "last"],
+            &[
+                "--current",
+                "--anchors",
+                anchor,
+                "--insert-after",
+                "--text",
+                "last",
+            ],
             4,
             "a\r\nb\r\nlast",
         ),
         (
-            &["--current", "--boundary", "end", "--insert=-last"],
+            &["--current", "--boundary", "end", "--insert", "--text=-last"],
             4,
             "a\r\nb-last",
         ),
     ] {
         fs::write(&file, "a\r\nb").unwrap();
-        let output = run_identedit(&[&["guarded", "patch", name][..], flags].concat());
+        let output = run_identedit(&[&["write", name][..], flags].concat());
         assert!(output.status.success(), "{output:?}");
         let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
@@ -530,7 +544,7 @@ fn a_missing_insert_payload_is_not_a_blank_line() {
     let plan = dir.path().join("test.plan");
     let name = file.to_str().unwrap();
     fs::write(&file, "old\nnext\n").unwrap();
-    let page = read(&["--mode", "line", "--anchors", name]);
+    let page = read(&["--show-anchors", name]);
     let anchor = &page["files"][0]["anchors"][1];
     let target = json!({"anchors":[anchor,anchor]});
     for op in [
@@ -542,14 +556,7 @@ fn a_missing_insert_payload_is_not_a_blank_line() {
             {"target":target,"op":op}
         ]}]});
         let result = run_identedit_with_stdin(
-            &[
-                "guarded",
-                "plan",
-                "--request",
-                "-",
-                "-o",
-                plan.to_str().unwrap(),
-            ],
+            &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
             &request.to_string(),
         );
         assert!(!result.status.success());
@@ -557,7 +564,7 @@ fn a_missing_insert_payload_is_not_a_blank_line() {
         assert_eq!(rejected(request)["type"], "invalid_request");
         assert_eq!(fs::read(&file).unwrap(), b"old\nnext\n");
     }
-    patch_json(
+    write_json(
         &json!({"version":1,"files":[{"file":name,"base":"current","edits":[
             {"target":target,"op":{"type":"insert_after","text":""}}
         ]}]}),
@@ -571,7 +578,7 @@ fn single_target_flags_and_rejections_preserve_payload_boundaries() {
     let file = dir.path().join("source");
     let name = file.to_str().unwrap();
     fs::write(&file, "old\r\nnext").unwrap();
-    let page = read(&["--mode", "line", "--anchors", name]);
+    let page = read(&["--show-anchors", name]);
     let base = page["files"][0]["base"].as_str().unwrap();
     for flags in [
         &["--lines", "1", "--delete"][..],
@@ -584,24 +591,25 @@ fn single_target_flags_and_rejections_preserve_payload_boundaries() {
             "--lines",
             "1",
             "--replace",
+            "--text",
             "a",
-            "--replace-file",
+            "--text-file",
             "-",
         ],
     ] {
-        let output = run_identedit(&[&["guarded", "patch", name][..], flags].concat());
+        let output = run_identedit(&[&["write", name][..], flags].concat());
         assert!(!output.status.success(), "{flags:?}");
         assert_eq!(fs::read(&file).unwrap(), b"old\r\nnext");
     }
     let flags = [
-        "guarded",
-        "patch",
+        "write",
         name,
         "--base",
         base,
         "--lines",
         "1",
-        "--replace=-new",
+        "--replace",
+        "--text=-new",
     ];
     let output = run_identedit(&flags);
     assert!(output.status.success(), "{output:?}");
@@ -609,13 +617,13 @@ fn single_target_flags_and_rejections_preserve_payload_boundaries() {
     let last = page["files"][0]["anchors"][1].as_str().unwrap();
     let output = run_identedit_with_stdin(
         &[
-            "guarded",
-            "patch",
+            "write",
             name,
             "--current",
             "--anchors",
             last,
-            "--replace-file",
+            "--replace",
+            "--text-file",
             "-",
         ],
         "one\ntwo",

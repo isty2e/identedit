@@ -9,6 +9,8 @@ model {
       summary "Resolve on shared originals. Check claims and operation contracts before freezing effects."
       description """
         Resolve request-local indices before grouping. Bind each original once and check every guard. Collect incoming text moves before deciding which files need only checks. Resolve both ends before composing either file, even for opposite transfers. Reject the batch or emit one [[plans.fixed]]. A syntax finding about the result is not a planning failure.
+
+        Before publishing a forward plan, check for duplicate files across the batch, then require one hard link at each resolved path whose composed bytes differ. Keep this observation out of the plan. Preview and commit check the locked files in [[execution.preflight]].
       """
     }
 
@@ -41,17 +43,17 @@ model {
         - `Syntax(span: ByteSpan, kind)`
         - `Config(occurrence, spans: NonEmpty<ByteSpan>, role, shape)`
         - `CreationSite(at: MappingOccurrence | FirstMapping, missingKeys: NonEmpty<Key>)`
-        - `occurrence: (document, providerLocalId)`
+        - `occurrence: (source, providerLocalId)`
         - `role = Root | Member | Element`
         - `shape = Scalar | Mapping | Sequence`
 
         Resolve queries and [[source.node]] to the same occurrence in the bound document. Preserve parent links and child order during binding. Equal keys, values or span lists do not imply equal occurrences. Exact references do not need a path lookup.
 
-        Check uniqueness at each step. Only a missing key under a supported mapping or a recognized empty input with no document can supply a creation site. An out-of-range index or blocked descent rules out a match but cannot authorize creation. Ambiguity or failed evaluation invalidates lookup. An explicit empty YAML document already has a scalar root.
+        Check uniqueness at each step. Only a missing key under a supported mapping or empty JSON input can supply a creation site. An out-of-range index or blocked descent rules out a match but cannot authorize creation. Ambiguity or failed evaluation invalidates lookup.
 
-        In the guarded build, reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
+        Reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
 
-        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `crates/guarded/src/config/settings.rs`, creation uses the selected parent’s syntax, including block and flow mappings in YAML. Never retry a configuration edit as Syntax.
+        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `crates/guarded/src/config/settings.rs`, creation uses the selected parent’s syntax. `config/layout/json.rs` and `config/layout/toml.rs` return the insertion offset and fragment, not a rewritten buffer. TOML uses declaration lines or EOF, without inferring key groups or comment ownership. Never retry a configuration edit as Syntax.
       """
     }
 
@@ -75,13 +77,13 @@ model {
       summary "Spans and gaps · line boundaries · logical targets"
       description """
         - `Span(start, endExclusive) | Gap(offset) | LineRange(first, last)`
-        - `Entry(occurrence) | Tail(occurrence) | Missing(CreationSite)`
+        - `Entry(occurrence) | Tail(occurrence) | Missing(parent | FirstMapping, firstMissingKey)`
 
         Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
 
         Keep the `LineRange` even when the selected line has no content. Its replacement is not a `Gap`. A nonempty span can end or start at that position, but cannot cross it. The range blocks insertions from its start through the end of its final terminator, inclusive.
 
-        Reserve an opaque root rewrite in full. Claim the insertion gap for a zero-width root or a first mapping. Sharing rendering context alone creates no claim.
+        Creation claims the first missing key under its original parent and one physical gap. Distinct array elements can receive the same key. Two creations under the same table can coexist if they claim different keys and different gaps. Sharing rendering context alone creates no claim.
       """
     }
 
@@ -93,9 +95,13 @@ model {
         - `splices: ordered NonEmpty<Splice>`
         - `reporting: ReportScope`
 
-        `crates/guarded/src/config.rs` binds each operation to an original entry or creation site. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
+        `crates/guarded/src/config.rs` binds each operation to an original entry or creation site. Keep the original address with the edit position for diagnostics. Only a path query supplies a path. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
 
-        Determine emptiness after combining the format edits. In YAML retain the mapping or sequence, even at a document root. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
+        `ConfigFormat::parser_text` treats bare CR as LF for TOML document checks, just as lookup does. This includes checking whether a new header can declare an implicit table. Offsets stay valid in the bytes of each document. The parser copy never supplies bytes for writes or undo.
+
+        Track each changed part on the original and the proposal separately from the supplied value.
+
+        Determine emptiness after combining the format edits. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. Count new declarations when finding the first surviving position of each ancestor. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
         In `crates/guarded/src/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 
@@ -110,10 +116,12 @@ model {
     failure = local "PlanningFailure" {
       summary "Version · selection · conflict · operation contract"
       description """
-        - `Input(origin, cause) | Conflict(witnesses)`
+        - `Input(origins, cause) | Conflict(witnesses)`
         - `Source(firstOperand, cause)`
 
-        A conflict reports the original positions in input order, not file order. When no edit or pair identifies the cause, `FixedPlan::bind` names the first operand for the affected file. This includes provider setup, parsing the original and checking combined settings. Preserve the distinction between setup and parse failures.
+        Report each responsible edit once in input order, not file order. If a value check fails, name the edit that supplied it. For a changed scalar, include the edits that changed its extent. When no edit explains the failure, `FixedPlan::bind` names the first operand for the affected file. This includes provider setup, parsing the original and unattributed failures in combined settings. Preserve the distinction between setup and parse failures.
+
+        `config/layout/confinement.rs` allows a trailing TOML comment to cover only spaces and tabs beyond the supplied value. On rejection, `config/layout/toml.rs` applies the same rule to each value and the rest of its line in the combined configuration. One comment can hide another, so `config/validate.rs` reports each offending edit independently.
       """
     }
 

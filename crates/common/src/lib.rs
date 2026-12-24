@@ -2,6 +2,7 @@ pub mod diff;
 mod error;
 pub mod file;
 pub mod grammar;
+pub mod path;
 pub mod provider;
 #[cfg(windows)]
 pub mod windows_file;

@@ -42,7 +42,7 @@ pub fn parse_config_path(raw_path: &str) -> Result<Vec<PathToken>, IdenteditErro
                     return Err(IdenteditError::InvalidRequest {
                         message: format!(
                             "Invalid config path '{path}': unsupported character '{}' at byte offset {index}",
-                            bytes[index] as char
+                            path[index..].chars().next().unwrap()
                         ),
                     });
                 }
@@ -77,6 +77,9 @@ pub fn parse_config_path(raw_path: &str) -> Result<Vec<PathToken>, IdenteditErro
 }
 
 pub fn path_tokens_display(path: &[PathToken]) -> String {
+    if path.is_empty() {
+        return "[]".into();
+    }
     let mut output = String::new();
     for token in path {
         match token {

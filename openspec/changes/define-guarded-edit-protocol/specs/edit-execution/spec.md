@@ -6,15 +6,109 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 
 ## ADDED Requirements
 
+### Requirement: Reject invalid command forms before input
+`read`, `preview`, `write`, `plan` and `apply` SHALL consume every argument in exactly one valid command form before opening inputs, reading stdin or writing files. They SHALL reject missing, conflicting, repeated non-repeatable or unused options, invalid argument syntax and multiple stdin sources. Among input paths only the exact token `-` SHALL select stdin. A target operand SHALL always name a file. No option SHALL silently override another.
+
+#### Scenario: A conflicting option cannot excuse a missing prerequisite
+- **WHEN** a caller uses `preview --request - --expect DIGEST`, `preview --plan - --no-diff --color always` or `write f --current --lines 1 --replace --text-file -`
+- **THEN** each fails as usage with empty stdout and leaves stdin unread
+- **AND** a saved preview with the same valid digest, or a numeric replacement with the matching base, can consume its input
+
+#### Scenario: Two arguments claim the same stream
+- **WHEN** the caller supplies `--request -` twice or combines `--reference -` with `--text-file -`
+- **THEN** the command fails as usage without reading either input
+
+### Requirement: Resolve file entries without changing the selected name
+Targets and plan outputs SHALL name individual file entries. Reject a directory suffix or any spelling that would select a different entry when resolving the parent separately. On Windows this includes alternate data streams and ordinary names that lose trailing periods or spaces. Preserve explicit verbatim names.
+
+#### Scenario: Windows interprets a file name differently after resolving its parent
+- **WHEN** the directory contains both `report` and a literal `report.` and a caller selects `report.` as the only target under ordinary Windows path rules
+- **THEN** Identedit rejects the operand without reading either file’s contents, changing either file or publishing an inverse
+- **AND** an explicit verbatim path to the literal entry selects only that entry
+
+### Requirement: Preserve native filesystem paths
+`read`, `preview`, `write`, `plan` and `apply` SHALL accept native path arguments and preserve their spelling. In public JSON, emit a string for Unicode paths. Otherwise emit an object with exactly one member: `{"Unix":[...]}` with unsigned bytes on Unix or `{"Windows":[...]}` with unsigned 16-bit code units on Windows. Preserve the full sequence, including unpaired Windows surrogates. A name alone SHALL NOT turn a result or error into a delivery failure.
+
+#### Scenario: Name the file that actually needs recovery
+- **WHEN** a Unicode operand leads through a directory link to a non-Unicode path and rollback cannot restore the file
+- **THEN** `unresolved` contains the native object for the bound path, even if the link now points elsewhere
+- **AND** a verified restoration would use that same path in `restored`
+
+#### Scenario: Save an inverse under a non-Unicode name
+- **WHEN** a caller supplies a non-Unicode output path to `--save-inverse`
+- **THEN** `inverse.output` on success or `error.publication.output` on a publication failure preserves that spelling
+- **AND** the same rule applies to the output of `plan -o`
+
+#### Scenario: A later spelling could fit the header
+- **WHEN** the first spelling for a source is non-Unicode and an edit through a Unicode alias changes that source
+- **THEN** a requested diff fails for the batch before any replacement or inverse publication, without substituting the alias
+- **AND** `--no-diff` retains the first spelling in file effects and locations
+
+### Requirement: Accept one path value per target
+Version 1 requests SHALL accept `file` as a Unicode string or a native object for the host OS family, even for Unicode names. Array elements MUST be integers in range. Reject empty paths, NUL units, foreign tags, duplicate or extra members, invalid units and all other shapes as `invalid_request` before binding targets or publishing plans. Flags and JSON SHALL use the same decoded spelling. A target always names a file, including `-`.
+
+#### Scenario: Two encodings of one spelling
+- **WHEN** a Unix request checks `{"Unix":[46,47,97]}` and edits `"./a"` under the same base
+- **THEN** both entries name `./a` and the one file effect reports `"./a"`, not `"a"`
+- **AND** `{"Unix":[45]}` and `"-"` both name the file `-`
+
+#### Scenario: A Windows code unit is not a byte
+- **WHEN** a Windows request supplies `{"Windows":[256]}` or `{"Windows":[55296]}`
+- **THEN** the first decodes to `Ā` and the second retains the lone surrogate `0xD800`
+- **AND** `{"Windows":[0]}` is invalid before any target lookup
+
+#### Scenario: One invalid target in a batch
+- **WHEN** a second entry on Unix has `{"Unix":[256]}`, `{"Windows":[97]}`, `{"Unix":[97],"Unix":[98]}`, `null` or a string containing `\u0000`
+- **THEN** the command reports `invalid_request` at `/files/1` without a target origin, even if the first entry names a missing file
+- **AND** the message distinguishes an out-of-range unit, a tag for the wrong OS and a value of the wrong shape
+- **AND** no target, plan or inverse is written
+
+### Requirement: Quote paths in text reports
+In `read`, `preview`, `write`, `plan` and `apply`, Identedit SHALL render each path it inserts in a text read header, diagnostic notice or decoded `error.message` as one compact JSON path value, without additional quoting. Escape strings as in JSON. This rule does not apply to source text, configuration keys, diff headers or messages supplied by the OS or a library.
+
+#### Scenario: An unchanged structural file still needs a notice
+- **WHEN** the only edit preserves the bytes of a file with a non-Unicode name and the structural checker reports a finding
+- **THEN** `preview --diff` succeeds with empty stdout and identifies the file by its native object in the stderr notice
+
+#### Scenario: A literal replacement character and two invalid bytes
+- **WHEN** a Unix read reports an I/O error for a missing name consisting of one byte `FE` or `FF` (hex), or the character `U+FFFD`
+- **THEN** the respective path in the message is `{"Unix":[254]}`, `{"Unix":[255]}` or `"�"`
+
+#### Scenario: A name spans two lines
+- **WHEN** a text read succeeds on a file with a line feed between `a` and `b`
+- **THEN** the header starts with `# "a\nb" base=` on one line
+
+### Requirement: Retire the old editing commands together
+At cutover the CLI SHALL reject `patch`, `edit`, `merge`, the development `guarded` prefix and `--dry-run` as usage errors. It SHALL NOT reinterpret an old preview as a commit. Fresh edits SHALL enter `write` explicitly; only `apply` SHALL commit a saved plan.
+
+#### Scenario: A former preview cannot change a target
+- **WHEN** a caller supplies `patch --json --dry-run --diff` or adds `--dry-run` to an otherwise valid apply
+- **THEN** the command exits 2 without reading stdin, saving an inverse or changing targets
+
+### Requirement: Preview a request or a saved plan
+`preview` SHALL accept exactly one input form: a target with edit flags, one or more `--request` inputs, or a single `--plan PATH`. It SHALL reject incomplete or mixed forms, `--expect` without `--plan`, and plan or inverse output options before reading files or stdin. It SHALL NOT infer the form from a path or its contents. A JSON preview SHALL report `source: "request"` without `plan_digest` for a fresh request or `source: "plan"` with `plan_digest` for a saved plan.
+
+#### Scenario: Compare immediate and saved previews
+- **WHEN** a caller previews a request, saves it with `plan` and previews the saved plan under the same bindings, effects and checkers
+- **THEN** the previews agree on file effects, locations, counts and diff; only the saved preview identifies an artifact
+
+#### Scenario: Ambiguous or mixed inputs
+- **WHEN** a caller supplies only `preview change.plan` or mixes `preview --plan change.plan` with `--request -`
+- **THEN** the command reports a usage error before opening the file or consuming stdin and points to `preview --plan PATH` for saved plans
+
+#### Scenario: A later write reads a different replacement
+- **WHEN** a caller previews and saves a request using replacement text A, then changes the replacement file to B without changing the target
+- **THEN** `preview --plan` still shows A, but a fresh `write` with the same target base reads B
+
 ### Requirement: Separate preview from completion
-`preview` SHALL report the checked proposal without changing targets or reserving a write. `patch` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. Only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
+`preview` SHALL report the checked proposal without changing targets, publishing a plan, staging replacements or reserving a write. `write` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. Only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
 
 #### Scenario: One predicate for every target
 - **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, text move or mixed batch
 - **THEN** it is true for every completed commit including no-ops, and false for planning, preview, discovery and failure
 
 #### Scenario: Files changed since preview
-- **WHEN** preview reports `would_change: true` but an unrelated comment in a source changes before apply
+- **WHEN** `preview --plan PATH` reports `would_change: true` but an unrelated comment in a source changes before apply
 - **THEN** apply rejects the stale plan and reports no committed effect
 
 ### Requirement: Match lock access to the requested action
@@ -48,7 +142,7 @@ JSON preview and commit SHALL list every distinct checked source once in `file_e
 - **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Preserve reporting scope across execution paths
-JSON preview and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request diagnostics even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request none. Saved and inverse plans SHALL preserve this scope and policy.
+Preview in either format and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request diagnostics even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request none. Saved and inverse plans SHALL preserve this scope and policy.
 
 #### Scenario: Same inserted bytes, different operation
 - **WHEN** moving a one-line function to an empty file by reference or by line number would insert the same bytes
@@ -65,7 +159,7 @@ JSON preview and commit SHALL use the recorded provider policy for `diagnostics`
 - **AND** the finding alone does not reject the batch
 
 ### Requirement: Report findings independently of the edit outcome
-A finding or unavailable checker SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. JSON preview and commit SHALL derive diagnostics from verified buffers before staging or publishing an inverse, without reopening targets. A failure SHALL NOT return a partial success report. A clean diagnostic does not establish compiler acceptance or correct placement.
+A finding or unavailable checker SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. Preview in either format and commit SHALL derive diagnostics from verified buffers before staging or publishing an inverse, without reopening targets. A failure SHALL NOT return a partial success report. A clean diagnostic does not establish compiler acceptance or correct placement.
 
 #### Scenario: Two deletions empty a Python suite
 - **WHEN** deleting both methods leaves a class with an empty required block under the bundled Python check
@@ -119,7 +213,7 @@ Checked diagnostics SHALL give `total`, `omitted` and the first 16 `entries` in 
 - **AND** the second lists its finding even with `--no-diff` and no remaining location entries
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. `--no-diff` on `preview`, `patch` or `apply` SHALL omit `diff` and preserve every other field, including any inverse receipt. Only `preview --diff` selects text output on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
+JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. `--no-diff` on `preview`, `write` or `apply` SHALL omit `diff` and preserve every other field, including any inverse receipt. Only `preview --diff` selects a text diff on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
 
 #### Scenario: A cross-file move in both views
 - **WHEN** a batch moves a block of lines between files and checks a binary file
@@ -135,6 +229,26 @@ JSON preview and commit SHALL include the full, uncolored text diff in `diff.tex
 - **WHEN** a caller uses `--no-diff` for a batch with an empty Python block and a second file with an unavailable checker
 - **THEN** the first file retains the finding and the second retains its reason for unavailability
 
+### Requirement: Emit unambiguous unified paths
+For changed bytes, `preview`, `write` and `apply` SHALL use the first spelling in both `---` and `+++`: unquoted UTF-8 followed by tab and LF. Keep internal spaces. Reject empty paths, ASCII controls (including DEL), and an ASCII space or double quote at either end. Reject the whole batch with `invalid_request` at that source before staging, publishing an inverse or emitting a diff. Skip this check for `--no-diff`, plan creation, checks and unchanged bytes.
+
+#### Scenario: A tab in the name of a changed file
+- **WHEN** a request or saved plan would change `base<TAB>other` and a sibling `base` exists
+- **THEN** both JSON with a diff and text preview fail without identifying `base` as an edit target or publishing an inverse
+- **AND** `--no-diff` permits the same edit and reports `base<TAB>other` in `file_effects`
+
+#### Scenario: A name needs no header
+- **WHEN** a batch checks a file whose name contains a tab and edits another such file without changing its bytes
+- **THEN** the diff is empty and the receipt reports both effects
+
+### Requirement: Keep diagnostics in the diff view
+`preview --diff` SHALL use the same checked proposal and diagnostic policy as JSON. On success it SHALL write only the diff to stdout. On stderr it SHALL summarize each structural file with findings or an unavailable check, identifying the file with the finding count and first kind or the reason for unavailability. It SHALL NOT warn for clean or out-of-scope files. Only `--diff` SHALL accept `--color always|auto|never`. `--diff` and `--no-diff` SHALL be mutually exclusive.
+
+#### Scenario: Warnings are not hunks or failures
+- **WHEN** an edit leaves an empty Python block, a second file’s checker is unavailable and a third file has only a line edit
+- **THEN** `preview --diff --color never` exits 0 with stdout byte-for-byte equal to JSON `diff.text`
+- **AND** stderr identifies the first two files with the finding count and unavailability reason respectively, with no warning for the third
+
 ### Requirement: Distinguish displayed and bound paths
 `file_effects` SHALL use the first spelling supplied for each bound path, even if that entry only contributed a check. Diff headers, locations and per-file observations SHALL follow the same order and use those names for the files they include. Preview, immediate and saved commits and inverses SHALL agree on names and order for the same bindings. Recovery SHALL identify restored and unresolved entries by bound path.
 
@@ -145,6 +259,34 @@ JSON preview and commit SHALL include the full, uncolored text diff in `diff.tex
 
 ### Requirement: Identify the file entry behind a source error
 For target file errors, `error.origins` SHALL give `{input, pointer, file, scope}`: zero-based request ordinal, `/files/i`, supplied spelling and scope. Use `entry` for a failed spelling or its supplied base. Use `source` with the first entry for a source-wide failure. A duplicate-file conflict SHALL report both representatives in input order. Request shape and edit errors SHALL retain their own positions. Errors without a known target SHALL NOT invent one.
+
+#### Scenario: An unrelated edit shares a configuration file
+- **WHEN** the first input only checks a file, a second edits `c` and a third supplies a value for `s` that fails validation in context
+- **THEN** the error identifies the edit in the third input, not the check or the other edit
+- **AND** a path query retains its path in the diagnostic, but a reference or selector does not acquire an invented path
+
+#### Scenario: A path targets an unsupported format
+- **WHEN** a request checks a file and a later input addresses a YAML file by configuration path
+- **THEN** the refusal identifies the edit in the later input
+
+#### Scenario: The combined document cannot be parsed
+- **WHEN** the rendered configuration fails to parse
+- **THEN** if only one edit changed any bytes, the refusal names that edit
+- **AND** if several edits changed bytes and the cause cannot be attributed, the first entry represents the source
+
+#### Scenario: A TOML comment hides other text on the same line
+- **WHEN** replacing `ports[0]` with `9 # old` in `ports = [1, 2]` hides `, 2]` and another edit updates a separate key
+- **THEN** the refusal identifies the replacement, not the other edit
+- **AND** the refusal lists offending edits once each in input order. A comment followed only by spaces or tabs on its line does not count.
+
+#### Scenario: One comment hides another on the same line
+- **WHEN** two replacements in `a = [1, 2, 3]` supply `9 # first` and `8 # second` for the first two elements
+- **THEN** the refusal identifies both edits in input order because each comment would hide a comma, even though the first also hides the second
+- **AND** a `#` inside a supplied string does not count as a comment
+
+#### Scenario: Parsing a supplied table fails
+- **WHEN** the planner cannot parse the inline table supplied for an append to `[[items]]`
+- **THEN** it reports `invalid_request` at the append, not a parse failure of the source
 
 #### Scenario: The redirected spelling comes first or last
 - **WHEN** two requests name `src/a.py` and `alias/a.py` at `/files/0` and the alias points elsewhere after preview
@@ -169,6 +311,32 @@ JSON preview and commit SHALL list splice locations in `file_effects` order and 
 #### Scenario: Repeated inverse locations
 - **WHEN** a saved inverse inserts three contributions from X, Y and X at the same offset and all three fit in the report
 - **THEN** preview and commit show three locations at that offset in order X, Y, X and count the changed file once
+
+### Requirement: Refuse to split a hard link
+For requests and saved plans, including inverses, preview and commit SHALL require one hard link on each locked file whose final bytes differ. Commit SHALL check at preflight before any preparation or inverse publication, at the batch recheck and just before each replacement. The first target’s final check MAY finish the batch recheck. Link count alone SHALL NOT block reads, check-only sources or unchanged bytes.
+
+#### Scenario: A check cannot establish a single link
+- **WHEN** path and version checks pass but the live count is not one or cannot be obtained
+- **THEN** a count above one produces `hard_linked` with the observed count
+- **AND** a zero count or failed query instead produces `link_count_unavailable` with the zero or the query failure
+- **AND** both errors identify the source and explain how to check the target and prepare an independent file if separation is intended
+
+#### Scenario: A link appears outside the observation window
+- **WHEN** a link is created after the last check or the filesystem reports an inaccurate count
+- **THEN** the check does not guarantee that replacement will preserve the link
+
+#### Scenario: A link appears after preview
+- **WHEN** a saved inverse previews successfully and a second name is then linked to the target
+- **THEN** both another preview and an apply reject it as `hard_linked` even though the bytes and base still match
+- **AND** apply neither writes a target nor attempts to save a requested redo plan
+
+#### Scenario: A link appears while staging
+- **WHEN** a target gains a second name during preparation and still has it at the batch recheck after inverse publication
+- **THEN** the command reports `rejected` with `hard_linked` and `error.publication.published: true` without replacing any target
+
+#### Scenario: An edit cancels out
+- **WHEN** one file changes but the combined edits on a shared file leave its bytes unchanged
+- **THEN** the link does not prevent the commit and the shared file is not replaced
 
 ### Requirement: Prepare the whole batch before replacing any target
 Before staging replacements, the executor SHALL establish every locked source’s identity. It SHALL stage all replacements, then open each directory that needs syncing with all source and staged files open. After preparation and any inverse publication, but before the first replacement, it SHALL verify that each spelling resolves to its bound path, which still names the locked file whose complete bytes match the plan. Failure or uncertainty SHALL reject the batch without replacing a target.
@@ -207,6 +375,31 @@ If a forward rename reports an error, the executor SHALL compare the destination
 #### Scenario: A rename takes effect but reports an error
 - **WHEN** A has been replaced, renaming B reports an error and B now names the held staged file
 - **THEN** the executor stops and attempts to restore B and then A, preserving the rename error as the cause
+
+### Requirement: Route command results by the chosen view
+The five read and edit commands SHALL exit 0 on success, 1 on input or execution failure and 2 on usage error, subject to delivery. Success SHALL use stdout for the selected result. Usage errors SHALL use stderr with empty stdout. Exit 1 SHALL return one typed JSON error on stdout for JSON commands, or on stderr with empty stdout for text `read` and `preview --diff`. Warnings SHALL NOT accompany an error. Exit 1 alone SHALL NOT imply that no effects occurred.
+
+#### Scenario: The same stale plan in two views
+- **WHEN** a changed source invalidates a saved plan
+- **THEN** JSON preview reports the failure on stdout and `preview --diff` reports it on stderr without producing a diff
+- **AND** both exit 1 with the same cause and no success warnings
+
+#### Scenario: Required selection versus optional diagnostics
+- **WHEN** a provider required to select a symbol cannot load
+- **THEN** preview fails with exit 1, unlike a missing result checker after successful selection
+
+### Requirement: Keep delivery separate from the command outcome
+A detected failure to encode, write or flush required output SHALL take precedence with exit 3, including when reporting a failure. The CLI SHALL NOT panic, append a second response, repeat an operation or initiate rollback for a delivery failure. If encoding or stdout fails and stderr works, the CLI SHALL identify delivery failure, give the known status if available and advise inspection before retrying an effectful command.
+
+#### Scenario: The reader closes the pipe after starting a write
+- **WHEN** a write commits an append but stdout has no reader when the receipt is sent
+- **THEN** the command exits 3, the text was appended once and the fallback on a working stderr identifies `committed`
+- **AND** losing the response to a read also yields 3 but does not suggest any mutation
+
+#### Scenario: The failure response itself is lost
+- **WHEN** a transaction reports `rollback_failed` and writing its error JSON fails partway through
+- **THEN** the process exits 3 without appending another JSON document or attempting another recovery
+- **AND** an available stderr identifies the unresolved outcome; a partial stream is not a receipt
 
 ### Requirement: Report failure at the effect boundary
 On transaction failure the executor SHALL stop forward writes and report the cause without success flags. It SHALL report `rejected` if no target replacement became visible. Otherwise it SHALL attempt safe recovery in reverse order and account for each visible replacement exactly once by bound path, as restored or unresolved. It SHALL report `rolled_back` if all were verifiably restored and `rollback_failed` otherwise.
@@ -250,3 +443,9 @@ Immediately before restoring a bound path the executor SHALL verify both the ide
 - **WHEN** both A and B became visible, commit failed and another writer replaced B with a different file containing the same proposed bytes
 - **THEN** recovery leaves B intact and still attempts to restore A
 - **AND** if A is restored, the failure reports `rollback_failed` with A restored and B unresolved
+
+#### Scenario: A later target and an installed result gain links
+- **WHEN** A was installed, its result gains a second name and the last check of B detects a new hard link
+- **THEN** the executor leaves B intact and reports `hard_linked` at B
+- **AND** it restores A if the recovery checks pass, regardless of A’s link count or its availability
+- **AND** the other name for the installed result can retain the edited bytes

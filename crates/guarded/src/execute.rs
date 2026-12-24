@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use identedit_common::diff::TextPreview;
+use identedit_common::diff::{ColorMode, DiffPath, render_file_diff};
 use identedit_common::file::{ApplyFileLock, ApplyTarget, LockMode, sync_parent_directory};
 use staged::{FingerprintIdentity, HeldFile, StagedText, require_identity};
 
@@ -13,6 +13,7 @@ use crate::plan::{
 };
 use crate::source::{Binding, LiveIdentity, SourceSnapshot};
 use identedit_common::Span;
+use identedit_common::path::PathValue;
 
 mod observations;
 mod staged;
@@ -51,7 +52,7 @@ enum Effect {
 
 #[derive(Debug, Serialize)]
 struct FileEffect<'a> {
-    file: &'a Path,
+    file: &'a PathValue,
     effect: Effect,
     #[serde(flatten)]
     observations: observations::Observations,
@@ -59,7 +60,7 @@ struct FileEffect<'a> {
 
 #[derive(Debug, Serialize)]
 struct Location<'a> {
-    file: &'a Path,
+    file: &'a PathValue,
     origin: Origin,
     role: Role,
     span: Span,
@@ -102,7 +103,15 @@ pub(crate) struct Receipt<'a> {
     change_count: usize,
     locations: Details<Location<'a>>,
     #[serde(skip)]
-    pub(crate) text: Vec<TextPreview>,
+    pub(crate) text: Vec<TextPreview<'a>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TextPreview<'a> {
+    pub(crate) file: &'a Path,
+    pub(crate) before: String,
+    pub(crate) after: String,
+    header: Option<DiffPath<'a>>,
 }
 
 fn target(source: &PlannedSource) -> ApplyTarget<'_> {
@@ -117,11 +126,11 @@ struct CheckedSource<'a> {
     plan: &'a PlannedSource,
     lock: ApplyFileLock,
     identity: Option<LiveIdentity>,
-    text: Option<CheckedText>,
+    text: Option<CheckedText<'a>>,
 }
 
-struct CheckedText {
-    preview: TextPreview,
+struct CheckedText<'a> {
+    preview: TextPreview<'a>,
     changed: bool,
     permissions: fs::Permissions,
 }
@@ -131,22 +140,37 @@ impl<'a> CheckedSource<'a> {
         plan: &'a PlannedSource,
         lock: ApplyFileLock,
         inverse: Option<&mut InverseSources>,
+        include_diff: bool,
     ) -> Result<Self, IdenteditError> {
         let original = lock.read_original(target(plan))?;
         plan.recheck()?;
         let snapshot = SourceSnapshot::from_bytes(plan.binding().clone(), original.bytes);
-        let text = plan
-            .materialize(&snapshot, inverse)?
-            .map(|after| CheckedText {
-                changed: snapshot.bytes != after.as_bytes(),
-                preview: TextPreview {
-                    file: snapshot.binding.file,
-                    before: String::from_utf8(snapshot.bytes)
-                        .expect("Materialization checked UTF-8"),
-                    after,
-                },
+        let text = if let Some(after) = plan.materialize(&snapshot, inverse)? {
+            let changed = snapshot.bytes != after.as_bytes();
+            if changed {
+                plan.binding().require_single_link(lock.hard_link_count())?;
+            }
+            let mut preview = TextPreview {
+                file: &plan.binding().file,
+                before: String::from_utf8(snapshot.bytes).expect("Materialization checked UTF-8"),
+                after,
+                header: None,
+            };
+            if changed && include_diff {
+                preview.header = Some(DiffPath::new(preview.file).ok_or_else(|| {
+                    crate::invalid(
+                        "Cannot represent this path in a unified diff header; use --no-diff to omit the diff for the entire batch",
+                    )
+                })?);
+            }
+            Some(CheckedText {
+                preview,
+                changed,
                 permissions: original.permissions,
-            });
+            })
+        } else {
+            None
+        };
         Ok(Self {
             plan,
             lock,
@@ -177,7 +201,7 @@ impl<'a> CheckedSource<'a> {
         }
     }
 
-    fn replacement(&self) -> Option<&CheckedText> {
+    fn replacement(&self) -> Option<&CheckedText<'a>> {
         self.text.as_ref().filter(|text| text.changed)
     }
 
@@ -195,22 +219,74 @@ impl<'a> CheckedSource<'a> {
         self.plan.verify_input(&SourceSnapshot::from_bytes(
             self.plan.binding().clone(),
             current.bytes,
-        ))
+        ))?;
+        if self.replacement().is_some() {
+            self.plan
+                .binding()
+                .require_single_link(self.lock.hard_link_count())?;
+        }
+        Ok(())
     }
 }
 
 pub(crate) fn execute<'a>(
     plan: &'a FixedPlan,
     mode: Mode<'a>,
+    include_diff: bool,
 ) -> Result<Receipt<'a>, IdenteditError> {
-    execute_with_hook(plan, mode, |_, _| Ok(()))
+    execute_with_hook(plan, mode, include_diff, |_, _| Ok(()))
 }
 
-pub(crate) fn preview_text(plan: &FixedPlan) -> Result<Vec<TextPreview>, IdenteditError> {
-    Ok(text_previews(preflight(plan, Mode::Preview)?.sources))
+impl Receipt<'_> {
+    pub(crate) fn render_diff(&self, color: ColorMode) -> String {
+        self.text
+            .iter()
+            .filter_map(|text| {
+                let path = text.header?;
+                Some(render_file_diff(path, &text.before, &text.after, color))
+            })
+            .collect()
+    }
+
+    pub(crate) fn notices(&self, digest: Option<blake3::Hash>) -> serde_json::Result<String> {
+        use observations::{Diagnostics, Finding, Observations, Reason};
+        use std::fmt::Write;
+        let mut text = String::new();
+        if let Some(digest) = digest {
+            writeln!(text, "plan_digest={digest}").unwrap();
+        }
+        for row in &self.file_effects {
+            let Observations::Structural { diagnostics, .. } = &row.observations else {
+                continue;
+            };
+            let detail = match diagnostics {
+                Diagnostics::Checked(findings) => {
+                    let Some(first) = findings.entries.first() else {
+                        continue;
+                    };
+                    let kind = match first {
+                        Finding::SyntaxError { .. } => "syntax_error",
+                        Finding::EmptyBlock { .. } => "empty_block",
+                    };
+                    format!("total={} first={kind}", findings.total)
+                }
+                Diagnostics::Unavailable { reason } => match reason {
+                    Reason::UnsupportedProvider => "unavailable=unsupported_provider".into(),
+                    Reason::CheckerUnavailable => "unavailable=checker_unavailable".into(),
+                },
+            };
+            writeln!(
+                text,
+                "diagnostic: {} {detail}",
+                serde_json::to_string(row.file)?
+            )
+            .unwrap();
+        }
+        Ok(text)
+    }
 }
 
-fn text_previews(sources: Vec<CheckedSource<'_>>) -> Vec<TextPreview> {
+fn text_previews(sources: Vec<CheckedSource<'_>>) -> Vec<TextPreview<'_>> {
     sources
         .into_iter()
         .filter_map(|source| source.text.map(|text| text.preview))
@@ -229,7 +305,11 @@ enum CheckedAction<'a> {
     },
 }
 
-fn preflight<'a>(plan: &'a FixedPlan, mode: Mode<'a>) -> Result<CheckedBatch<'a>, IdenteditError> {
+fn preflight<'a>(
+    plan: &'a FixedPlan,
+    mode: Mode<'a>,
+    include_diff: bool,
+) -> Result<CheckedBatch<'a>, IdenteditError> {
     let mut seen = SeenSources::default();
     let locks = plan
         .sources()
@@ -252,7 +332,7 @@ fn preflight<'a>(plan: &'a FixedPlan, mode: Mode<'a>) -> Result<CheckedBatch<'a>
             .into_iter()
             .map(|(source, lock)| {
                 source.with_source_origin(|| {
-                    CheckedSource::read(source, lock, inverse.as_deref_mut())
+                    CheckedSource::read(source, lock, inverse.as_deref_mut(), include_diff)
                 })
             })
             .collect::<Result<Vec<_>, _>>()
@@ -285,12 +365,13 @@ enum Step {
 fn execute_with_hook<'a>(
     plan: &'a FixedPlan,
     mode: Mode<'a>,
+    include_diff: bool,
     mut hook: impl FnMut(Step, &Path) -> std::io::Result<()>,
 ) -> Result<Receipt<'a>, IdenteditError> {
     let CheckedBatch {
         sources: checked,
         action,
-    } = preflight(plan, mode)?;
+    } = preflight(plan, mode, include_diff)?;
     let mut checkers = observations::Checkers::default();
     let file_effects: Vec<_> = checked
         .iter()
@@ -327,7 +408,7 @@ fn execute_with_hook<'a>(
 
 struct Installed<'a> {
     binding: &'a Binding,
-    text: &'a CheckedText,
+    text: &'a CheckedText<'a>,
     held: HeldFile,
 }
 
@@ -392,7 +473,7 @@ fn apply_checked<'a>(
         let first = first.plan.binding();
         // The first install finishes the batch recheck. Later installs recheck only their target.
         for source in checked {
-            if source.plan.binding().resolved != first.resolved {
+            if !source.plan.binding().same_location(first) {
                 source.plan.with_source_origin(|| source.verify())?;
             }
         }
@@ -443,7 +524,7 @@ fn recover(
     let mut restored = Vec::new();
     let mut unresolved = Vec::new();
     for entry in installed.iter().rev() {
-        let path = entry.binding.resolved.clone();
+        let path = PathValue(entry.binding.resolved.as_os_str().to_owned());
         if restore(entry, hook).is_ok() {
             restored.push(path);
         } else {

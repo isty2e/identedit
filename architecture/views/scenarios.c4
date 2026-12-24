@@ -2,7 +2,7 @@ views {
   dynamic view guarded-apply {
     variant sequence
     title 'A · Review once, apply the exact artifact'
-    description 'A fresh patch uses the same planner and preflight but keeps the forward plan in memory. Either commit can save an inverse (scenario D).'
+    description 'For a fresh request, preview and write pass the fixed plan to preflight in memory. Only write and apply can save an inverse (scenario D).'
     caller -> source.reader 'Read a window'
     caller <- source.reader 'One base token and ordered text'
     caller -> requests.cli 'plan: combine original requests'
@@ -13,7 +13,7 @@ views {
     requests.cli -> plans.codec 'Publish at a new path'
     plans.codec -> reports.render 'Published path and digest'
     caller <- reports.render 'planned + output + plan_digest'
-    caller -> requests.cli 'preview: inspect the saved file'
+    caller -> requests.cli 'preview --plan: inspect the saved file'
     requests.cli -> plans.codec 'Read and hash the artifact'
     requests.cli <- plans.codec 'Fixed plan and digest'
     requests.cli -> execution.preflight 'Recheck the decoded plan'

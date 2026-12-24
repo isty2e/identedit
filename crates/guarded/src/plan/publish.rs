@@ -2,12 +2,13 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use identedit_common::path::PathValue;
 use serde::Serialize;
 use tempfile::{Builder, NamedTempFile};
 
 use super::FixedPlan;
 use crate::error::{IdenteditError, PlanInstallation};
-use crate::source::{report_path, resolve_entry};
+use crate::source::resolve_entry;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -22,8 +23,7 @@ pub(crate) enum PlanStep {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublishedPlan<'a> {
-    #[serde(serialize_with = "report_path")]
-    output: &'a Path,
+    output: PathValue<&'a Path>,
     plan_digest: String,
 }
 
@@ -41,7 +41,7 @@ fn publication_error(
 
 impl PublishedPlan<'_> {
     pub(crate) fn with_cause(&self, cause: IdenteditError) -> IdenteditError {
-        publication_error(self.output, PlanInstallation::Installed, cause)
+        publication_error(self.output.0, PlanInstallation::Installed, cause)
     }
 }
 
@@ -62,7 +62,7 @@ impl FixedPlan {
             |source| publication_error(output, PlanInstallation::NotInstalled, source);
         let output_error = |e: io::Error| match e.kind() {
             io::ErrorKind::InvalidInput => {
-                crate::invalid(format!("Plan output '{}': {e}", output.display()))
+                crate::invalid(format!("Plan output {}: {e}", PathValue(output)))
             }
             _ => IdenteditError::io(output, e),
         };
@@ -95,14 +95,12 @@ impl FixedPlan {
             .map_err(|e| publication_error(output, PlanInstallation::Installed, output_error(e)))?;
 
         Ok(PublishedPlan {
-            output,
+            output: PathValue(output),
             plan_digest: blake3::hash(&bytes).to_string(),
         })
     }
 
     fn publication_path(&self, output: &Path) -> io::Result<PathBuf> {
-        #[cfg(windows)]
-        windows::check_output(output)?;
         let resolved = resolve_entry(output)?;
         if self.sources.contains_key(&resolved) {
             return Err(io::Error::new(

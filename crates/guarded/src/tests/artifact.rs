@@ -279,7 +279,7 @@ fn installed_reporting_policy_needs_no_manifest_at_load_time() {
                 grammar: GrammarPolicy::Installed,
             }
         );
-        assert_eq!(crate::execute::preview_text(&plan).unwrap()[0].after, "");
+        assert_eq!(execute(&plan, Mode::Preview).unwrap().text[0].after, "");
     }
 
     for name in ["tree-sitter-", "tree-sitter- ", "tree-sitter-two words"] {

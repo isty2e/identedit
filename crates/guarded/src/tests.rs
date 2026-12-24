@@ -7,12 +7,19 @@ use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, ReportScope, Ro
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
-use crate::execute::{Mode, execute};
+use crate::execute::{Mode, Receipt};
 use crate::provider::GrammarPolicy;
 use identedit_common::Span;
 
 mod artifact;
 mod config;
+
+pub(crate) fn execute<'a>(
+    plan: &'a FixedPlan,
+    mode: Mode<'a>,
+) -> Result<Receipt<'a>, IdenteditError> {
+    crate::execute::execute(plan, mode, true)
+}
 
 fn reload(plan: FixedPlan) -> FixedPlan {
     LoadedPlan::decode(&plan.encode().unwrap(), None)
@@ -58,7 +65,11 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
     assert_eq!(preview.text.len(), files.len());
     for (original, expected) in files {
         let file = &original.binding.file;
-        let text = preview.text.iter().find(|t| t.file == *file).unwrap();
+        let text = preview
+            .text
+            .iter()
+            .find(|t| t.file.as_os_str() == file.as_os_str())
+            .unwrap();
         assert_eq!(text.before, *expected);
         assert_eq!(text.after.as_bytes(), original.bytes);
         assert_eq!(fs::read(file).unwrap(), expected.as_bytes());
@@ -68,7 +79,8 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
 
 fn error_body(error: IdenteditError) -> Value {
     let mut response: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error)).unwrap();
+        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
+            .unwrap();
     response["error"].take()
 }
 
@@ -242,7 +254,7 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             json!([entry(second, vec![delete(1)])]),
         ])
         .unwrap();
-        let original = SourceSnapshot::read(first).unwrap();
+        let original = SourceSnapshot::read(second).unwrap();
         let inverse = round_trip(&plan, &original, "");
         for (step, bytes) in [(plan, "old\n"), (inverse, "")] {
             fs::write(first, bytes).unwrap();
@@ -250,7 +262,7 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             let step = reload(step);
             let preview = execute(&step, Mode::Preview).unwrap();
             assert_eq!(preview.text.len(), 1);
-            assert_eq!(&preview.text[0].file, first);
+            assert_eq!(preview.text[0].file, first);
             let receipt = json!(preview);
             assert_eq!(
                 receipt["file_effects"],
@@ -289,6 +301,31 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             fs::remove_file(&link).unwrap();
             symlink(&a, &link).unwrap();
         }
+    }
+}
+
+#[test]
+fn only_a_positive_single_link_count_allows_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "content").unwrap();
+    let binding = SourceSnapshot::read(&file).unwrap().binding;
+    binding.require_single_link(Ok(1)).unwrap();
+    for (count, kind, detail) in [
+        (Ok(2), "hard_linked", "2"),
+        (Ok(0), "link_count_unavailable", "0"),
+        (
+            Err(std::io::Error::other("query failed")),
+            "link_count_unavailable",
+            "query failed",
+        ),
+    ] {
+        let error = error_body(binding.require_single_link(count).unwrap_err());
+        assert_eq!(error["type"], kind);
+        let message = error["message"].as_str().unwrap();
+        let path = binding.file.to_string();
+        assert!(message.contains(&path), "{message}");
+        assert!(message.replace(&path, "").contains(detail), "{message}");
     }
 }
 
@@ -673,6 +710,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
     fs::write(&file, "f()()").unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
     let lists = super::nodes::Selection::Inventory {
+        exclude: vec![],
         kind: Some("argument_list".into()),
         name: None,
     }
@@ -1441,8 +1479,9 @@ fn shared_readers_allow_preview_and_checks_but_exclude_text_commits() {
 
 #[cfg(unix)]
 #[test]
-fn preview_and_check_only_need_read_permission() {
+fn only_text_commits_require_write_access() {
     use std::os::unix::fs::PermissionsExt;
+
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source");
     fs::write(&file, "a").unwrap();
@@ -1450,7 +1489,24 @@ fn preview_and_check_only_need_read_permission() {
     let change = plan(&file, vec![delete(1)]).unwrap();
     execute(&change, Mode::Preview).unwrap();
     execute(&plan(&file, vec![]).unwrap(), Mode::Commit).unwrap();
+
+    // Privileged processes may still have write access despite mode 0444.
+    if let Err(denied) = fs::File::options().write(true).open(&file) {
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+        let unchanged = plan(&file, vec![replace(1, "a")]).unwrap();
+        let undo = dir.path().join("undo.plan");
+        for edit in [&change, &unchanged] {
+            let error = error_body(execute(edit, Mode::CommitWithInverse(&undo)).unwrap_err());
+            assert_eq!(error["type"], "io_error");
+            assert_eq!(error["origins"][0]["file"], json!(file));
+            assert!(!undo.try_exists().unwrap());
+        }
+    }
     assert_eq!(fs::read(&file).unwrap(), b"a");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
 }
 
 #[test]

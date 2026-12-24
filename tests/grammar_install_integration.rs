@@ -221,7 +221,7 @@ fn grammar_install_invalid_repo_returns_grammar_install_failed_with_guidance() {
 
 #[cfg(unix)]
 #[test]
-fn grammar_install_with_local_repo_enables_runtime_selection_and_result_validation() {
+fn grammar_install_with_local_repo_enables_selection_and_nonblocking_diagnostics() {
     if !command_available("git") || !command_available("cc") {
         return;
     }
@@ -274,6 +274,7 @@ fn grammar_install_with_local_repo_enables_runtime_selection_and_result_validati
         &[
             "read",
             "--json",
+            "--list",
             "--kind",
             "object",
             target_file.to_str().expect("path should be utf-8"),
@@ -288,39 +289,43 @@ fn grammar_install_with_local_repo_enables_runtime_selection_and_result_validati
 
     let select_response: Value =
         serde_json::from_slice(&select_output.stdout).expect("select output should be valid JSON");
-    assert_eq!(select_response["summary"]["files_scanned"], 1);
-    assert!(
-        select_response["summary"]["matches"]
-            .as_u64()
-            .is_some_and(|count| count > 0),
-        "dynamic grammar provider should emit at least one object match"
+    let file = &select_response["files"][0];
+    assert_eq!(file["match_count"], 2);
+    let reference = &file["nodes"][0]["reference"];
+    assert_eq!(
+        reference["subject"],
+        json!({"type":"syntax", "kind":"object"})
     );
-
+    let address = fixtures.path().join("object.json");
+    fs::write(&address, reference.to_string()).unwrap();
     let before = fs::read(&target_file).unwrap();
-    let identity = select_response["handles"][0]["identity"].as_str().unwrap();
-    for dry_run in [true, false] {
-        let mut arguments = vec![
-            "patch",
-            target_file.to_str().unwrap(),
-            "--at",
-            identity,
-            "--replace",
-            "{",
-        ];
-        if dry_run {
-            arguments.push("--dry-run");
-        }
-        let output = run_identedit(&arguments, kanna_home.path());
-        assert!(
-            !output.status.success(),
-            "installed grammars must validate results"
+    for command in ["preview", "write"] {
+        let output = run_identedit(
+            &[
+                command,
+                target_file.to_str().unwrap(),
+                "--base",
+                file["base"].as_str().unwrap(),
+                "--reference",
+                address.to_str().unwrap(),
+                "--replace",
+                "--text",
+                "{",
+            ],
+            kanna_home.path(),
         );
+        assert!(output.status.success(), "{output:?}");
         let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(response["error"]["type"], "parse_failure");
-        let message = response["error"]["message"].as_str().unwrap();
-        assert!(message.contains("tree-sitter-jsonlocal"), "{message}");
-        assert_eq!(response["error"]["stage"], "proposed_result");
-        assert_eq!(fs::read(&target_file).unwrap(), before);
+        let row = &response["file_effects"][0];
+        assert_eq!(row["provider"], "tree-sitter-jsonlocal");
+        assert_eq!(row["grammar"], "installed");
+        assert_eq!(row["diagnostics"]["entries"][0]["kind"], "syntax_error");
+        if command == "preview" {
+            assert_eq!(fs::read(&target_file).unwrap(), before);
+        } else {
+            assert_eq!(response["status"], "committed");
+            assert_eq!(fs::read(&target_file).unwrap(), b"{\n");
+        }
     }
 }
 
@@ -410,6 +415,7 @@ fn corrupted_manifest_is_ignored_and_bundled_provider_still_works() {
         &[
             "read",
             "--json",
+            "--list",
             "--kind",
             "function_definition",
             target_file.to_str().expect("path should be utf-8"),
@@ -424,12 +430,12 @@ fn corrupted_manifest_is_ignored_and_bundled_provider_still_works() {
 
     let response: Value =
         serde_json::from_slice(&select_output.stdout).expect("select output should be valid JSON");
-    assert_eq!(response["summary"]["matches"], 1);
+    assert_eq!(response["files"][0]["match_count"], 1);
 }
 
 #[cfg(unix)]
 #[test]
-fn dynamic_provider_wins_over_json_provider_on_extension_collision() {
+fn json_configuration_wins_over_an_installed_extension_collision() {
     if !command_available("git") || !command_available("cc") {
         return;
     }
@@ -472,8 +478,9 @@ fn dynamic_provider_wins_over_json_provider_on_extension_collision() {
         &[
             "read",
             "--json",
+            "--list",
             "--kind",
-            "object",
+            "member",
             target_file.to_str().expect("path should be utf-8"),
         ],
         kanna_home.path(),
@@ -486,11 +493,26 @@ fn dynamic_provider_wins_over_json_provider_on_extension_collision() {
 
     let response: Value =
         serde_json::from_slice(&select_output.stdout).expect("select output should be valid JSON");
-    assert!(
-        response["summary"]["matches"]
-            .as_u64()
-            .is_some_and(|count| count > 0),
-        "dynamic provider should emit object matches"
+    assert_eq!(response["files"][0]["match_count"], 2);
+    let write = run_identedit(
+        &[
+            "write",
+            target_file.to_str().unwrap(),
+            "--current",
+            "--config-path",
+            "k.enabled",
+            "--replace",
+            "--text",
+            "false",
+        ],
+        kanna_home.path(),
+    );
+    assert!(write.status.success(), "{write:?}");
+    let receipt: Value = serde_json::from_slice(&write.stdout).unwrap();
+    assert_eq!(receipt["file_effects"][0]["provider"], "json");
+    assert_eq!(
+        fs::read_to_string(&target_file).unwrap(),
+        r#"{ "k": {"enabled": false} }"#.to_owned() + "\n"
     );
 }
 
@@ -530,6 +552,7 @@ fn missing_dynamic_library_entry_in_manifest_is_ignored_at_runtime() {
         &[
             "read",
             "--json",
+            "--list",
             "--kind",
             "function_definition",
             target_file.to_str().expect("path should be utf-8"),
@@ -544,5 +567,5 @@ fn missing_dynamic_library_entry_in_manifest_is_ignored_at_runtime() {
 
     let response: Value =
         serde_json::from_slice(&select_output.stdout).expect("select output should be valid JSON");
-    assert_eq!(response["summary"]["matches"], 1);
+    assert_eq!(response["files"][0]["match_count"], 1);
 }

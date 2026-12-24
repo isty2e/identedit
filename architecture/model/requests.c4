@@ -6,17 +6,21 @@ model {
     """
 
     cli = operation "Decode command" {
-      summary "Read · Plan · Patch · Preview · Apply"
+      summary "Read · Preview · Write · Plan · Apply"
       description """
-        The command selects the effect. Plan and patch accept requests or equivalent flags. Preview and apply take one saved artifact. Preview never writes. Only apply accepts an expected digest.
+        Choose one command before opening inputs. Read selects a view. Preview accepts a request or a saved plan with an optional expected digest. Write and plan require requests. Apply requires both a plan and an expected digest. Only write and apply can commit.
 
-        Only patch and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
+        Consume all arguments in the chosen form. Color belongs only to a text diff. Reject unused options and invalid combinations before reading, including numeric move destinations under current binding.
 
-        Parse each plan, request, diff, reference or value-file argument as `InputSource = Stdin | File(native path)`. Only the exact argument `-` selects stdin. Reject multiple stdin sources before reading from these parsed inputs. Target operands always name files.
+        Only write and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
+
+        Parse each plan, request, diff, reference or `--text-file` argument as `InputSource = Stdin | File(native path)`. Only the exact argument `-` selects stdin. Reject multiple stdin sources before reading from these parsed inputs. Target operands always name files.
+
+        Map one operation flag and its parameters to the same operation as JSON. For an edit body, choose one source: `--text`, `--text-file` or `--empty-text`. Reject an empty argument before reading inputs and a zero-byte file or stream before binding. Only `--empty-text` produces an empty string from flags. Pass only the resulting string to the same operation checks as JSON.
 
         Plan and inverse outputs must be file paths. Reject a bare `-` before reading input. Preserve `./-` as a literal name so the returned path selects the same file rather than stdin on preview or apply.
 
-        Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
+        An edit uses one inclusive range token for lines or anchors, with no open end. Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
       """
     }
 
@@ -43,9 +47,11 @@ model {
     file = exchange "FileRequest" {
       summary "file · base · edits[]"
       description """
-        - `file: Operand`
+        - `file: PathValue`
         - `base: Observed(BaseToken) | Current`
         - `edits: Edit[]`
+
+        `identedit_common::path::PathValue` keeps the supplied OS string. Decode a JSON string or a single native object (`Unix` bytes or `Windows` 16-bit units) directly from the input. Reject duplicate members, foreign tags, invalid units, NUL and empty names before binding. A flag edit uses the same value.
 
         An empty list contributes a check but permits an incoming text move. Reject bare line numbers and [[source.node]] with `current` before grouping. Document and sequence indices are valid query steps under `current`. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
       """
@@ -78,7 +84,7 @@ model {
         - `LineAddress = Numbers(first, last) | Anchors(start, end)`
         - `LineOp = Replace(text) | Delete | Before(text) | After(text) | Move(LineDestination)`
 
-        Numbers require an observed base. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
+        Numbers require an observed base. Flags and JSON share the `LineAnchor` parser for source endpoints and move destinations. Anchors check the supplied endpoints, not earlier interior text. Empty replacement and deletion differ.
 
         In `crates/guarded/src/request.rs`, distinguish line and literal insertions in `Site::insert` before grouping. Inserting empty text before or after a single line adds one blank row, just like line replacement. Direct insertion at a code or file boundary needs nonempty literal text. `Lines::gap` in `crates/guarded/src/lines.rs` maps both spellings of a gap to one original boundary.
       """
@@ -90,20 +96,17 @@ model {
         - `StructuralAddress = NodeRef | Symbol(Name) | ConfigPath | Selector(kind, name)`
         - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(text) | ReplaceOrCreate(text)`
 
-        A reference requires the observed base. Resolve queries uniquely on the full original. In configuration files, selectors match roles exactly and member names by glob. Raw syntax addresses are invalid. Use lines or file boundaries for raw edits. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings.
+        A reference requires the observed base. Resolve queries uniquely on the full original. In JSON and TOML, selectors match roles exactly and member names by glob. Use lines or file boundaries for raw edits to those formats. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings. Validate capture names and indices against the pattern before expanding matches. Unknown groups fail; declared groups absent in a match expand to empty.
       """
     }
 
     config = local "ConfigPath" {
-      summary "Document choice · zero or more typed segments"
+      summary "JSON or TOML · zero or more typed segments"
       description """
-        - `document_index: Index?`
         - `path: Segment[]`
         - `Segment = Key(text) | Index(number)`
 
         Parse the CLI expression once. JSON uses strings for literal keys and nonnegative integers for sequence indices. An explicit `[]` selects the root, including under `current`. A blank or absent path does not. `[\"\"]` names an empty key.
-
-        Only YAML paths accept a zero-based document index. With several documents, require it for `[]` and ReplaceOrCreate. Other unscoped paths need one match and definite misses everywhere else. Operation support cannot break a tie.
       """
     }
 
@@ -115,13 +118,13 @@ model {
         - `LineGap = Before(SingleLine) | After(SingleLine) | Start | End`
         - `CodeNode = StructuralAddress selecting one syntax node`
 
-        Index the original request's files from zero, even for a move within one entry. In the guarded build, `Edit::normalize` in `crates/guarded/src/request.rs` checks the gap against the receiving entry’s base and routes the insertion there before grouping. The removal and insertion retain the same edit position.
+        Index the original request's files from zero, even for a move within one entry. `Edit::normalize` in `crates/guarded/src/request.rs` checks the gap against the receiving entry’s base and routes the insertion there before grouping. The removal and insertion retain the same edit position.
 
         A line begins before indentation and ends after its terminator, if any. Transfer rows using destination line endings. A node gap uses the exact start or end offset. Move nonempty code bytes literally at any permitted gap, with optional affixes defaulting to empty. Never infer whole lines from a node.
       """
     }
 
-    cli -> batch "plan / patch"
+    cli -> batch "preview / write / plan"
     batch -> request "1..*"
     batch -> origin "attributes"
     request -> file "1..*"

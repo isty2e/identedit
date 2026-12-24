@@ -1,285 +1,209 @@
-#[cfg(unix)]
-use std::ffi::OsString;
-use std::fs;
-use std::fs::OpenOptions;
-use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStringExt;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
-
-use fs2::FileExt;
-use serde_json::{Value, json};
-use tempfile::{Builder, NamedTempFile, tempdir};
-
 mod common;
 
-fn fixture_path(name: &str) -> PathBuf {
-    common::fixture_path(name)
+use common::{failure, run_identedit, run_identedit_with_stdin, success};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+
+fn save(plan: &Path, request: Value) -> String {
+    let receipt = success(run_identedit_with_stdin(
+        &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+        &request.to_string(),
+    ));
+    receipt["plan_digest"].as_str().unwrap().to_owned()
 }
 
-fn copy_fixture_to_temp_python(name: &str) -> PathBuf {
-    common::copy_fixture_to_temp_python(name)
-}
-
-fn copy_fixture_to_temp_json(name: &str) -> PathBuf {
-    common::copy_fixture_to_temp_json(name)
-}
-
-fn run_identedit(arguments: &[&str]) -> Output {
-    common::run_identedit(arguments)
-}
-
-fn run_identedit_in_dir(directory: &Path, arguments: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
-    command.current_dir(directory);
-    command.args(arguments);
-    command.output().expect("failed to run identedit binary")
-}
-
-fn run_identedit_with_stdin(arguments: &[&str], input: &str) -> Output {
-    let normalized_input = normalize_apply_input_payload(arguments, input);
-    common::run_identedit_with_stdin(arguments, &normalized_input)
-}
-
-fn file_move_target(path: &Path) -> Value {
-    let source_bytes = fs::read(path).expect("move source should be readable");
-    json!({
-        "type": "file",
-        "expected_file_hash": common::hash_bytes(&source_bytes)
-    })
-}
-
-fn file_move_preview(from: impl Into<String>, to: impl Into<String>) -> Value {
-    json!({
-        "move": {
-            "from": from.into(),
-            "to": to.into()
-        }
-    })
-}
-
-fn run_identedit_with_raw_stdin(arguments: &[&str], input: &[u8]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
-    command.args(arguments);
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = command.spawn().expect("failed to spawn identedit binary");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be available")
-        .write_all(input)
-        .expect("stdin write should succeed");
-    child
-        .wait_with_output()
-        .expect("failed to read process output")
-}
-
-fn run_identedit_with_raw_stdin_and_env(
-    arguments: &[&str],
-    input: &[u8],
-    envs: &[(&str, &str)],
-) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
-    command.args(arguments);
-    for (key, value) in envs {
-        command.env(key, value);
+fn rejected(output: std::process::Output, kind: &str) -> Value {
+    let mut result = failure(output);
+    assert_eq!(result["status"], "rejected", "{result}");
+    assert_eq!(result["error"]["type"], kind, "{result}");
+    for field in ["diff", "file_effects", "locations", "changed", "inverse"] {
+        assert!(result.get(field).is_none(), "{result}");
     }
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
+    result["error"].take()
+}
 
-    let mut child = command.spawn().expect("failed to spawn identedit binary");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be available")
-        .write_all(input)
-        .expect("stdin write should succeed");
-    child
-        .wait_with_output()
-        .expect("failed to read process output")
+#[test]
+fn apply_returns_resource_busy_when_lock_is_already_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, check, plan, undo] = ["a", "b", "z", "plan", "undo"].map(|n| dir.path().join(n));
+    fs::write(&a, "one").unwrap();
+    fs::write(&b, "two").unwrap();
+    fs::write(&check, [0xff]).unwrap();
+    let add = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}});
+    let digest = save(
+        &plan,
+        json!({"version":1,"files":[
+            {"file":a,"base":"current","edits":[add]},
+            {"file":b,"base":"current","edits":[add]},
+            {"file":check,"base":"current","edits":[]}
+        ]}),
+    );
+    let plan = plan.to_str().unwrap();
+    let preview = || run_identedit(&["preview", "--plan", plan]);
+    let apply = || {
+        run_identedit(&[
+            "apply",
+            plan,
+            "--expect",
+            &digest,
+            "--save-inverse",
+            undo.to_str().unwrap(),
+        ])
+    };
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&check)
+        .unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    for output in [preview(), apply()] {
+        let error = rejected(output, "resource_busy");
+        assert_eq!(error["origins"][0]["file"], json!(check));
+    }
+    fs2::FileExt::unlock(&lock).unwrap();
+    fs2::FileExt::try_lock_shared(&lock).unwrap();
+    let reader = fs::File::open(&b).unwrap();
+    fs2::FileExt::try_lock_shared(&reader).unwrap();
+    let checked = success(preview());
+    assert_eq!(checked["checked_files"], 3);
+    let error = rejected(apply(), "resource_busy");
+    assert_eq!(error["origins"][0]["file"], json!(b));
+    assert!(!undo.try_exists().unwrap());
+    assert_eq!(fs::read(&a).unwrap(), b"one");
+    assert_eq!(fs::read(&b).unwrap(), b"two");
+    fs2::FileExt::unlock(&reader).unwrap();
+    drop(reader);
+    let committed = success(apply());
+    fs2::FileExt::unlock(&lock).unwrap();
+    assert_eq!(committed["file_effects"], checked["file_effects"]);
+    assert_eq!(fs::read(&a).unwrap(), b"one!");
+    assert_eq!(fs::read(&b).unwrap(), b"two!");
+    success(run_identedit(&[
+        "apply",
+        undo.to_str().unwrap(),
+        "--expect",
+        committed["inverse"]["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(&a).unwrap(), b"one");
+    assert_eq!(fs::read(&b).unwrap(), b"two");
+    assert_eq!(fs::read(&check).unwrap(), [0xff]);
+}
+
+#[test]
+fn apply_is_atomic_when_any_operation_fails_precondition() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, config, plan] = ["a", "z.toml", "plan"].map(|n| dir.path().join(n));
+    fs::write(&a, "keep").unwrap();
+    let original = "other = 'café'\n[defaults]\ntimeout = 1\n";
+    fs::write(&config, original).unwrap();
+    let digest = save(
+        &plan,
+        json!({"version":1,"files":[
+            {"file":a,"base":"current","edits":[{"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}]},
+            {"file":config,"base":"current","edits":[{"target":{"config_path":{"path":["defaults","timeout"]}},"op":{"type":"replace","text":"2"}}]}
+        ]}),
+    );
+    let plan = plan.to_str().unwrap();
+    let preview = || run_identedit(&["preview", "--plan", plan]);
+    success(preview());
+    for changed in [
+        format!("{original}consumer = true\n").into_bytes(),
+        original.replace('é', "e\u{301}").into_bytes(),
+        original.replace('\n', "\r\n").into_bytes(),
+        vec![0xff],
+    ] {
+        fs::write(&config, &changed).unwrap();
+        for output in [
+            preview(),
+            run_identedit(&["apply", plan, "--expect", &digest]),
+        ] {
+            let error = rejected(output, "precondition_failed");
+            assert_eq!(error["origins"][0]["file"], json!(config));
+            assert_eq!(fs::read(&config).unwrap(), changed);
+            assert_eq!(fs::read(&a).unwrap(), b"keep");
+        }
+    }
 }
 
 #[cfg(unix)]
-fn run_shell_script(script: &str, root: &Path) -> Output {
-    common::run_shell_script(script, root, None)
-}
-
-fn run_identedit_with_stdin_in_dir(directory: &Path, arguments: &[&str], input: &str) -> Output {
-    let normalized_input = normalize_apply_input_payload(arguments, input);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
-    command.current_dir(directory);
-    command.args(arguments);
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = command.spawn().expect("failed to spawn identedit binary");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be available")
-        .write_all(normalized_input.as_bytes())
-        .expect("stdin write should succeed");
-    child
-        .wait_with_output()
-        .expect("failed to read process output")
-}
-
-fn select_named_handle(file_path: &Path, name_pattern: &str) -> Value {
-    let output = run_identedit(&[
-        "read",
-        "--json",
-        "--verbose",
-        "--kind",
-        "function_definition",
-        "--name",
-        name_pattern,
-        file_path.to_str().expect("path should be utf-8"),
-    ]);
-    assert!(
-        output.status.success(),
-        "select failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("stdout should be valid JSON");
-    response["handles"][0].clone()
-}
-
-fn select_first_handle(file_path: &Path, kind: &str, name_pattern: Option<&str>) -> Value {
-    common::select_first_handle(file_path, kind, name_pattern)
-}
-
-fn select_root_json_object_handle(file_path: &Path) -> Value {
-    let output = run_identedit(&[
-        "read",
-        "--json",
-        "--verbose",
-        "--kind",
-        "object",
-        file_path.to_str().expect("path should be utf-8"),
-    ]);
-    assert!(
-        output.status.success(),
-        "select failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("stdout should be valid JSON");
-    response["handles"]
-        .as_array()
-        .expect("handles should be an array")
-        .iter()
-        .find(|handle| handle["name"].is_null())
-        .cloned()
-        .expect("root JSON object handle should exist")
-}
-
-fn write_changeset_json(content: &str) -> NamedTempFile {
-    let normalized = normalize_changeset_document(content);
-    let mut file = Builder::new()
-        .suffix(".json")
-        .tempfile()
-        .expect("changeset temp file should be created");
-    file.write_all(normalized.as_bytes())
-        .expect("changeset write should succeed");
-    file
-}
-
-fn write_raw_changeset_json(content: &str) -> NamedTempFile {
-    let mut file = Builder::new()
-        .suffix(".json")
-        .tempfile()
-        .expect("changeset temp file should be created");
-    file.write_all(content.as_bytes())
-        .expect("changeset write should succeed");
-    file
-}
-
-fn normalize_apply_input_payload(arguments: &[&str], input: &str) -> String {
-    if arguments.first() != Some(&"apply") {
-        return input.to_string();
-    }
-
-    let Ok(mut payload) = serde_json::from_str::<Value>(input) else {
-        return input.to_string();
+#[test]
+fn check_only_preserves_hard_links_and_nonadjacent_alias_conflicts_keep_input_order() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["z", "b", "a"].map(|n| dir.path().join(n));
+    fs::write(&a, [0xff]).unwrap();
+    fs::hard_link(&a, &c).unwrap();
+    fs::write(&b, "script").unwrap();
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o750)).unwrap();
+    let mut request = json!({"version":1,"files":[
+        {"file":a,"base":"current","edits":[]},
+        {"file":b,"base":"current","edits":[{"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}]},
+        {"file":c,"base":"current","edits":[]}
+    ]});
+    let write = |request: &Value| {
+        run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string())
     };
+    let error = rejected(write(&request), "invalid_request");
+    assert_eq!(
+        error["origins"],
+        json!([
+            {"input":0,"pointer":"/files/0","file":a,"scope":"source"},
+            {"input":0,"pointer":"/files/2","file":c,"scope":"source"}
+        ])
+    );
+    assert_eq!(fs::read(&b).unwrap(), b"script");
+    request["files"].as_array_mut().unwrap().pop();
+    success(write(&request));
+    assert_eq!(
+        fs::metadata(&a).unwrap().ino(),
+        fs::metadata(&c).unwrap().ino()
+    );
+    assert_eq!(fs::read(&a).unwrap(), [0xff]);
+    assert_eq!(fs::metadata(&b).unwrap().mode() & 0o777, 0o750);
+    assert_eq!(fs::read(&b).unwrap(), b"script!");
+}
 
-    if is_legacy_file_change(&payload) {
-        return wrap_legacy_file_change(payload).to_string();
+#[cfg(unix)]
+#[test]
+fn an_ancestor_link_cannot_redirect_a_saved_edit_to_an_identical_copy() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, alias, leaf, plan] = ["a", "b", "alias", "leaf", "plan"].map(|n| dir.path().join(n));
+    for folder in [&a, &b] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("file"), "same").unwrap();
     }
-
-    if let Some(changeset) = payload.get_mut("changeset")
-        && is_legacy_file_change(changeset)
-    {
-        let wrapped = wrap_legacy_file_change(changeset.clone());
-        *changeset = wrapped;
-        return payload.to_string();
+    symlink(&a, &alias).unwrap();
+    symlink(a.join("file"), &leaf).unwrap();
+    for unsupported in [&leaf, &a] {
+        rejected(
+            run_identedit(&[
+                "write",
+                unsupported.to_str().unwrap(),
+                "--current",
+                "--boundary",
+                "end",
+                "--insert",
+                "--text",
+                "!",
+            ]),
+            "invalid_request",
+        );
     }
-
-    input.to_string()
-}
-
-fn normalize_changeset_document(content: &str) -> String {
-    let Ok(payload) = serde_json::from_str::<Value>(content) else {
-        return content.to_string();
-    };
-
-    if is_legacy_file_change(&payload) {
-        return wrap_legacy_file_change(payload).to_string();
+    let digest = save(
+        &plan,
+        json!({"version":1,"files":[{"file":alias.join("file"),"base":"current","edits":[
+            {"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}
+        ]}]}),
+    );
+    fs::remove_file(&alias).unwrap();
+    symlink(&b, &alias).unwrap();
+    rejected(
+        run_identedit(&["apply", plan.to_str().unwrap(), "--expect", &digest]),
+        "path_changed",
+    );
+    for folder in [&a, &b] {
+        assert_eq!(fs::read(folder.join("file")).unwrap(), b"same");
     }
-
-    content.to_string()
 }
-
-fn is_legacy_file_change(payload: &Value) -> bool {
-    payload.get("file").is_some()
-        && payload.get("operations").is_some()
-        && payload.get("files").is_none()
-}
-
-fn wrap_legacy_file_change(payload: Value) -> Value {
-    json!({
-        "files": [payload],
-        "transaction": {
-            "mode": "all_or_nothing"
-        }
-    })
-}
-
-fn json_string_literal(path: &Path) -> String {
-    path.to_str()
-        .expect("path should be utf-8")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-}
-
-fn create_large_python_file(function_count: usize) -> PathBuf {
-    common::create_large_python_file(function_count)
-}
-
-#[path = "apply_integration/atomicity_and_filesystem.rs"]
-mod atomicity_and_filesystem;
-#[path = "apply_integration/content_edits.rs"]
-mod content_edits;
-#[path = "apply_integration/file_moves.rs"]
-mod file_moves;
-#[path = "apply_integration/file_targets.rs"]
-mod file_targets;
-#[path = "apply_integration/operation_validation.rs"]
-mod operation_validation;
-#[path = "apply_integration/request_validation.rs"]
-mod request_validation;
-#[path = "apply_integration/transactions.rs"]
-mod transactions;

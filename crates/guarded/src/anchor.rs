@@ -1,10 +1,10 @@
 use std::fmt;
-use std::ops::Deref;
+use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use thiserror::Error;
 
-pub const HASHLINE_PUBLIC_HEX_LEN: usize = 8;
+const HASH_HEX_LEN: usize = 8;
+
 pub fn compute_line_hash(line: &str) -> LineHash {
     LineHash::from_content(line)
 }
@@ -14,118 +14,50 @@ pub struct LineHash(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LineAnchor {
-    line: usize,
+    line: NonZeroUsize,
     hash: LineHash,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{message}")]
-pub struct LineAnchorParseError {
-    message: String,
+pub(crate) fn line_number(value: &str) -> Result<NonZeroUsize, String> {
+    if value.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = value.parse()
+    {
+        Ok(n)
+    } else {
+        Err("Expected a positive line number".into())
+    }
 }
 
 impl LineHash {
     fn from_content(content: &str) -> Self {
         let full_hex = blake3::hash(content.as_bytes()).to_hex();
-        Self(full_hex[..HASHLINE_PUBLIC_HEX_LEN].to_string())
-    }
-
-    fn parse(anchor: &str, value: &str) -> Result<Self, LineAnchorParseError> {
-        if value.len() != HASHLINE_PUBLIC_HEX_LEN {
-            return Err(LineAnchorParseError {
-                message: format!(
-                    "Invalid hashline anchor '{}': hash must be exactly {} hex chars",
-                    anchor, HASHLINE_PUBLIC_HEX_LEN
-                ),
-            });
-        }
-        if !value.as_bytes().iter().all(u8::is_ascii_hexdigit) {
-            return Err(LineAnchorParseError {
-                message: format!(
-                    "Invalid hashline anchor '{}': hash must contain only hex characters",
-                    anchor
-                ),
-            });
-        }
-
-        Ok(Self(value.to_ascii_lowercase()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
+        Self(full_hex[..HASH_HEX_LEN].to_string())
     }
 }
 
 impl fmt::Display for LineHash {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl Deref for LineHash {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        self.as_str()
-    }
-}
-
-impl Serialize for LineHash {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.as_str())
+        formatter.write_str(&self.0)
     }
 }
 
 impl LineAnchor {
-    pub fn parse(value: &str) -> Result<Self, LineAnchorParseError> {
-        let raw = value.trim();
-        let without_display_suffix = raw.split_once('|').map_or(raw, |(prefix, _)| prefix).trim();
-        let (line_raw, hash_raw) =
-            without_display_suffix
-                .split_once(':')
-                .ok_or_else(|| LineAnchorParseError {
-                    message: format!(
-                        "Invalid hashline anchor '{}': expected format '<line>:<hex-hash>'",
-                        value
-                    ),
-                })?;
-
-        let line = line_raw
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| LineAnchorParseError {
-                message: format!(
-                    "Invalid hashline anchor '{}': line number must be a positive integer",
-                    value
-                ),
-            })?;
-        if line == 0 {
-            return Err(LineAnchorParseError {
-                message: format!(
-                    "Invalid hashline anchor '{}': line number must be >= 1",
-                    value
-                ),
-            });
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let (line, hash) = value.split_once(':').ok_or("Expected a LINE:HASH anchor")?;
+        let line = line_number(line)?;
+        if hash.len() != HASH_HEX_LEN || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "Expected exactly {HASH_HEX_LEN} hex digits after LINE:"
+            ));
         }
-
-        let hash = LineHash::parse(value, hash_raw.trim())?;
-        Ok(Self { line, hash })
-    }
-
-    pub fn try_new(line: usize, hash: LineHash) -> Result<Self, LineAnchorParseError> {
-        if line == 0 {
-            return Err(LineAnchorParseError {
-                message: "Invalid hashline anchor: line number must be >= 1".to_string(),
-            });
-        }
-        Ok(Self { line, hash })
+        Ok(Self {
+            line,
+            hash: LineHash(hash.to_ascii_lowercase()),
+        })
     }
 
     pub fn line(&self) -> usize {
-        self.line
+        self.line.get()
     }
 
     pub fn hash(&self) -> &LineHash {

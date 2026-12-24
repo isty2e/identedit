@@ -8,14 +8,18 @@ model {
     render = operation "Project the result" {
       summary "Serialize the actual phase. Optional detail never determines the outcome."
       description """
-        Project a planning failure, publication result, checked preview or transaction outcome. Use the receipt or failure evidence from that invocation. Do not infer success from an artifact on disk. Distinguish argument errors and lost stdout from target failures.
+        Project the outcome before encoding it. For JSON commands send the result or typed error to stdout. In text views send only success output to stdout and any typed failure to stderr. Emit summaries only on success.
+
+        Use the same `PathValue` encoder for read results, error details, effects, locations, publication and recovery. Emit a string for Unicode and a native object otherwise. Use compact JSON even in read headers, diagnostic notices and error messages. Diff headers follow [[execution.preflight]] instead.
+
+        Exit 0 for success, 1 for command failure, 2 for usage on stderr before input. A detected encoding, write or flush failure overrides those with exit 3. Preserve any known outcome for a short fallback on a working stderr. Never retry or roll back for a delivery failure.
       """
     }
 
     observe = operation "Assess proposed buffers" {
       summary "Check proposed syntax before staging. Findings never decide whether to commit."
       description """
-        For JSON results use [[plans.policy]] after locked preflight and before preparing replacements or publishing an inverse. Keep each grammar's accepted tree, rejected tree or lack of a tree distinct. Never reopen a target or use planning checks as findings.
+        For every preview and commit use [[plans.policy]] after locked preflight and before preparing replacements or publishing an inverse. Keep each grammar's accepted tree, rejected tree or lack of a tree distinct. Never reopen a target or use planning checks as findings.
 
         Check the whole proposed file, including raw edits. Undo checks the text it would restore, even if the current file no longer parses. Use the diff and surrounding source to review where an edit landed.
       """
@@ -39,12 +43,14 @@ model {
       summary "planned | preview | committed | failure"
       description """
         - `Planned(PublishedPlan)`
-        - `Preview { plan_digest, would_change, report }`
-        - `Committed { changed, report, inverse: PublishedPlan? }`
+        - `Preview { source: request, would_change, report }`
+        - `Preview { source: plan, plan_digest, would_change, report }`
+        - `Committed { changed, report, inverse: PublishedPlan? }` for write
+        - `Committed { plan_digest, changed, report, inverse: PublishedPlan? }` for apply
         - `PublishedPlan = { output, plan_digest }`
         - `Failed(Failure)`
 
-        Return `status` and the variant fields at the top level. A planned result has `output` and `plan_digest`. For preview or commit use `change_count > 0` for the phase's flag. Include `inverse` on commit exactly when requested, even on a no-op or suppressed diff. It identifies the inverse, not the forward plan. Discovery returns a separate read result.
+        Return `status` and the variant fields at the top level. A planned result has `output` and `plan_digest`. A preview identifies the artifact only when it reads a saved plan. Only apply returns a committed `plan_digest` at the top level. For preview or commit use `change_count > 0` for the phase's flag. Include `inverse` on commit exactly when requested, even on a no-op or suppressed diff. It identifies the inverse, not the forward plan. Discovery returns a separate read result.
       """
     }
 
@@ -61,7 +67,7 @@ model {
 
         List every source in the same order for preview, immediate and saved commits and inverses. Count the rows and the subset with different bytes before limiting detail. Project [[plans.text]] splices in that file order, then stored order within each file. Take the first 16 locations across the batch, with totals and omissions. An omitted location says nothing about a file's effect.
 
-        Render the complete diff from the checked text buffers. Suppressing it leaves all other fields intact. A move can contribute two locations but no hunks.
+        Render the complete diff using only the checked buffers and header paths from [[execution.preflight]]. A requested header must be representable before execution can succeed. Suppressing it leaves all other fields intact. A move can contribute two locations but no hunks. `preview --diff` sends only diff bytes to stdout. On stderr identify any saved input digest and summarize files with findings or unavailable checks.
       """
     }
 
@@ -97,7 +103,7 @@ model {
         - `type: ErrorKind`
         - `origins: ErrorOrigin[]`
         - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
-        - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | OtherDetail`
+        - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | AmbiguousName(file, base, Bounded<HitHeader>) | OtherDetail`
         - `publication: { output, published: false | null | true }?`
 
         Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
@@ -106,7 +112,7 @@ model {
 
         Keep the typed cause and recovery outcome. A saved inverse can pass preview after `rollback_failed` if the replacements remain in place. Neither the plan nor the preview establishes a commit.
 
-        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
+        For ambiguous symbols and kind/name pairs, show up to 16 matching headers with references in inventory order. Count all matches and omissions independently of the page. A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """
     }
 

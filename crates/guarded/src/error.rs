@@ -1,3 +1,4 @@
+use identedit_common::path::PathValue;
 use std::path::Path;
 
 use serde::Serialize;
@@ -8,24 +9,12 @@ use thiserror::Error;
 pub(crate) enum GuardedFailure {
     Rejected,
     RolledBack {
-        #[serde(serialize_with = "recovery_paths")]
-        restored: Vec<std::path::PathBuf>,
+        restored: Vec<PathValue>,
     },
     RollbackFailed {
-        #[serde(serialize_with = "recovery_paths")]
-        restored: Vec<std::path::PathBuf>,
-        #[serde(serialize_with = "recovery_paths")]
-        unresolved: Vec<std::path::PathBuf>,
+        restored: Vec<PathValue>,
+        unresolved: Vec<PathValue>,
     },
-}
-
-fn recovery_paths<S: serde::Serializer>(
-    paths: &[std::path::PathBuf],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    struct Name<'a>(#[serde(serialize_with = "crate::source::report_path")] &'a Path);
-    serializer.collect_seq(paths.iter().map(|path| Name(path)))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +23,8 @@ pub(crate) enum PlanInstallation {
     Unconfirmed,
     Installed,
 }
+
+const INDEPENDENT_COPY_HINT: &str = "To separate this name intentionally, make a new copy and verify that its bytes match and its link count is 1.";
 
 #[derive(Debug, Error)]
 pub(crate) enum IdenteditError {
@@ -45,40 +36,49 @@ pub(crate) enum IdenteditError {
         source: std::io::Error,
     },
 
-    #[error("Failed to serialize response JSON: {source}")]
-    ResponseSerialization {
+    #[error(
+        "File {path} has {count} hard links. Replacing it would split them. Look for other names with the same file ID on this volume. {INDEPENDENT_COPY_HINT}"
+    )]
+    HardLinked { path: PathValue, count: u64 },
+
+    #[error(
+        "Cannot verify a single hard link for {path}: {source}. Check which file the path now names. If this filesystem cannot report link counts, copies here will also fail this check. {INDEPENDENT_COPY_HINT}"
+    )]
+    LinkCountUnavailable {
+        path: PathValue,
         #[source]
-        source: serde_json::Error,
+        source: std::io::Error,
     },
 
     #[error("Invalid request: {message}")]
     InvalidRequest { message: String },
 
-    #[error("No target matched selector '{selector}' in file '{file}'")]
-    TargetMissingSelector { selector: String, file: String },
+    #[error("No target matched selector '{selector}' in file {file}")]
+    TargetMissingSelector { selector: String, file: PathValue },
 
     #[error(
-        "Multiple targets matched selector '{selector}' in file '{file}' ({candidates} candidates)"
+        "Multiple targets matched selector '{selector}' in file {file} ({candidates} candidates)"
     )]
     AmbiguousTargetSelector {
         selector: String,
-        file: String,
+        file: PathValue,
         candidates: usize,
+        details: Option<Box<crate::nodes::Candidates>>,
     },
     #[error(
-        "File '{path}' does not match the expected source hash. Expected hash '{expected_hash}', got '{actual_hash}'"
+        "File {path} does not match the expected source hash. Expected hash '{expected_hash}', got '{actual_hash}'"
     )]
     FilePreconditionFailed {
-        path: String,
+        path: PathValue,
         expected_hash: String,
         actual_hash: String,
     },
 
     #[error(
-        "File '{}' does not match the planned version. Expected '{expected}', got '{actual}'", path.display()
+        "File {path} does not match the planned version. Expected '{expected}', got '{actual}'"
     )]
     StaleText {
-        path: std::path::PathBuf,
+        path: PathValue,
         expected: crate::source::BaseToken,
         actual: crate::source::BaseToken,
         matches_proposed: bool,
@@ -131,7 +131,7 @@ impl IdenteditError {
 
     pub(crate) fn changed(path: &Path) -> Self {
         identedit_common::Error::PathChanged {
-            path: path.display().to_string(),
+            path: path.to_owned(),
         }
         .into()
     }

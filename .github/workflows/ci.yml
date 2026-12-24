@@ -50,9 +50,6 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
-      - name: Run Clippy with guarded editing enabled
-        run: cargo clippy --workspace --locked --features guarded --all-targets -- -D warnings
-
   test:
     name: test-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -78,16 +75,13 @@ jobs:
       - name: Test common without an editing protocol
         run: cargo test --locked -p identedit-common
 
-      - name: Test guarded without the legacy binary
+      - name: Test the editing protocol independently
         run: cargo test --locked -p identedit-guarded
 
       - name: Test the default CLI
         run: cargo test --locked -p identedit
 
-      - name: Exercise the guarded CLI
-        run: cargo test --locked --features guarded --test guarded
-
-      - name: Replay patch previews with the platform patch tool
+      - name: Replay unified diffs with the platform patch tool
         run: cargo test --locked --test patch_diff -- --ignored
 
       - name: Build release binary

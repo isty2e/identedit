@@ -19,22 +19,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
-pub(super) fn check_output(output: &Path) -> io::Result<()> {
-    // Joining a name to a canonical parent switches to verbatim path semantics.
-    // Don't create a different file from the one the caller will open, or a stream.
-    if output.file_name() != std::path::absolute(output)?.file_name()
-        || output
-            .file_name()
-            .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected an ordinary plan file name",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn create(builder: &Builder, parent: &Path) -> io::Result<NamedTempFile> {
     // Protected DACL: no inherited grants, full access for the owner only.
     let mut descriptor = null_mut();

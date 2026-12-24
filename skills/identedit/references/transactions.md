@@ -1,170 +1,160 @@
-# Transactions and Error Reference
+# Plans, undo and recovery
 
-## Preview a saved plan (development builds only)
+Use `write` for a fresh request. Use `plan` when the bytes you apply must match a review. Keep the original [requests](protocol.md#requests) to combine or revise them later. A saved plan fixes the paths, file versions and edits, not a search to run again.
 
-After [saving a plan](protocol.md#guarded-line-requests-development-builds-only), run this from the original working directory if any target path was relative:
+Keep plans, diffs and receipts private. An inverse can contain deleted secrets. Choose **new** plan paths outside the target list. `plan -o` and `--save-inverse` never overwrite an existing entry. Redirecting stdout saves a receipt or an error, not a plan.
 
-```bash
-work=$(mktemp -d) &&
-cargo run --quiet --features guarded -- guarded preview change.plan > "$work/preview.json" &&
-jq . "$work/preview.json"
-```
+## Review a batch
 
-Use `-` instead of the path to read the plan from stdin. Preview takes shared locks, checks every target against the saved path and bytes, and reconstructs the edits without reopening the requests. It writes nothing to the targets and releases the locks before returning.
-
-On success, JSON reports `status: "preview"`, `would_change` and the [file effects and locations](protocol.md#reading-a-guarded-receipt). To review [syntax diagnostics](protocol.md#guarded-syntax-diagnostics) before writing, inspect each structural row:
+This Bash walkthrough uses `jq`. Run the blocks in order in the same shell, stopping on failure. Start in a fresh directory. Change the first line of a note and a function in a second file, but only if a binary dependency also stays unchanged.
 
 ```bash
-jq '.file_effects[] | select(.scope == "structural") |
-    {file, diagnostics}' "$work/preview.json"
+work=$(mktemp -d) && cd "$work" &&
+printf 'timeout: 10\nseconds\n' > notes.txt &&
+printf 'def timeout():\n    return 10\n' > client.py &&
+printf '\377' > dependency.bin &&
+identedit read notes.txt client.py --lines 1-2 --json > page.json &&
+identedit read dependency.bin --base-only --json > guard.json &&
+jq . page.json guard.json
 ```
 
-Decide whether to proceed if a checker is unavailable. Neither findings nor unavailable checks stop `apply`. A plan pins the provider and grammar policy, not an installed grammar version. If a grammar disappears after planning, `apply` can still commit and report `checker_unavailable`.
-
-Compare `plan_digest` with the planning receipt. Keep the JSON containing both the digest and the diff: a later preview could read a different plan.
-
-- `--no-diff` omits only `diff`.
-- `--diff` prints just the unified diff on success. Use `--color never` with it for plain text. An empty diff can mean a successful no-op; check the exit status.
-
-A stale file rejects the whole batch. For a text edit, `error.matches_proposed` compares the current bytes with the proposal for the file named in the error. Even `true` says nothing about the other files or who wrote this one. The field is absent for check-only files and when preview cannot verify the path or read the whole file. Inspect the files before replanning.
-
-## Apply a saved plan (development builds only)
-
-After reviewing the preview, run the following in the same shell. It uses the preview’s `plan_digest` and the private temporary directory from the example above. Omit `--save-inverse "$work/undo.plan"` if you do not need an undo plan.
+Check the line numbers and function body. Copy `file` and `base` together from each read. An entry with no edits and no incoming move checks the file without decoding it as text.
 
 ```bash
-digest=$(jq -er 'select(.status == "preview") | .plan_digest' "$work/preview.json") &&
-cargo run --quiet --features guarded -- guarded apply change.plan \
-  --expect "$digest" --save-inverse "$work/undo.plan" --no-diff > "$work/result.json" &&
-jq -e '.status == "committed"' "$work/result.json" &&
-jq -r '.file_effects[] | select(.effect == "different_bytes") | .file' "$work/result.json"
+jq -es '.[0].files as $text | .[1].files[0] as $guard |
+  {version:1, files:[
+    ($text[0] | {file, base, edits:[
+      {target:{lines:[1,1]}, op:{type:"replace", text:"timeout: 30"}}
+    ]}),
+    ($text[1] | {file, base, edits:[
+      {target:{symbol:"timeout"}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
+    ]}),
+    ($guard | {file, base, edits:[]})
+  ]}' page.json guard.json > request.json &&
+identedit preview --request request.json
 ```
 
-A committed no-op passes the status check and prints no filenames. If `apply` fails, inspect `$work/result.json` and stderr [before retrying](#when-a-save-or-commit-fails).
-
-Use `-` for a plan on stdin. `--expect` checks the exact bytes before locking any target. Even a whitespace change to the plan fails this check. Omit `--expect` only if you intend to apply whichever plan you supply.
-
-`guarded apply` and `guarded patch` take fresh locks. If any file will change, the filesystem must supply a stable identity for every input, including check-only files. Preview and no-op commits do not need this identity.
-
-When files will change, both commands prepare every replacement beside its target. On Unix, they check that they can open each affected directory for syncing while all the files are open.
-
-Both commands save any requested inverse before replacing targets. A failed save stops the edit. A no-op skips replacement preparation but still requires the requested save to succeed.
-
-Before the first replacement, the command rechecks every input, including files that will not change. It checks each later target again just before replacing it. Another writer can still ignore a lock and change a file after its last check.
-
-Read `status` before deciding what to do next:
-
-- `committed`: `changed: false` means the edit succeeded without replacing any files.
-- `rejected`: the command detected no target replacements. Inspect the error and current inputs before retrying.
-- `rolled_back`: a write became visible, but the command restored and verified the original bytes at every path in `restored`.
-- `rollback_failed`: inspect every path in `unresolved` before retrying. The file may already contain the original bytes if a late sync failed. `restored` lists the other writes that the command reversed.
-
-Recovery works backward through visible replacements. It skips a file if it cannot lock it exclusively or verify that both the file identity and contents still match what it installed. If verification of B fails after the command replaces A, `error.origins` identifies B. If recovery cannot restore A, `unresolved` lists A.
-
-### Undo and redo
-
-An inverse is a plan that restores the original bytes. Before undoing an edit, `apply` checks the entire batch, including unchanged and check-only files. A stale input at this stage stops the undo before any writes.
-
-Undo checks the text it would restore. A saved inverse can repair a syntax error even when the edited file no longer parses.
-
-If any target path was relative, run `preview` and `apply` for both undo and redo from the directory where you ran the original `plan` or `patch` command.
-
-Use the digest from the commit receipt to identify the inverse. A different plan can pass the same checks and restore different text. Preview the file and compare its digest before reviewing the diff:
+This preview has `source: "request"`. It saves nothing. To freeze the edit, save it and check the save receipt **before** using the output path. A failed save can leave an older, valid plan at that path.
 
 ```bash
-undo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' "$work/result.json") &&
-cargo run --quiet --features guarded -- guarded preview "$work/undo.plan" > "$work/undo-preview.json" &&
-jq -e --arg digest "$undo" 'select(.status == "preview" and .plan_digest == $digest)' "$work/undo-preview.json"
+identedit plan --request request.json -o change.plan > saved.json &&
+digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
+identedit preview --plan change.plan --expect "$digest" > review.json &&
+jq -e 'select(.status == "preview" and .source == "plan") |
+  {plan_digest, would_change, file_effects, diff}' review.json
 ```
 
-If the preview matches and you want to undo the edit, pin those bytes with `--expect`. Request a new inverse to save the redo:
+Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`, `check_only` for `dependency.bin`, and both changes from 10 to 30 in `diff.text`. Inspect the [diagnostics](protocol.md#syntax-diagnostics) on `client.py`. Findings and unavailable checks don’t block writes. A plan fixes the checker policy, not the installed grammar version or findings.
+
+## Apply a saved plan
+
+If you accept that review, commit with the **same digest**. This example requests an inverse and checks the receipt against the preview and the files against the expected bytes:
 
 ```bash
-cargo run --quiet --features guarded -- guarded apply "$work/undo.plan" \
-  --expect "$undo" --save-inverse "$work/redo.plan" > "$work/undo.json" &&
-redo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' "$work/undo.json")
+identedit apply change.plan --expect "$digest" --save-inverse undo.plan > result.json &&
+jq -es '.[1].status == "committed" and .[1].changed and
+  .[1].plan_digest == .[0].plan_digest and .[1].change_count == 2 and
+  .[1].file_effects == .[0].file_effects and .[1].diff == .[0].diff' review.json result.json &&
+cmp notes.txt <(printf 'timeout: 30\nseconds\n') &&
+cmp client.py <(printf 'def timeout():\n    return 30\n') &&
+cmp dependency.bin <(printf '\377')
 ```
 
-To redo the edit, use `cargo run --quiet --features guarded -- guarded apply "$work/redo.plan" --expect "$redo"`. Use the new digest even if the redo makes the same edits as the original plan. The saved bytes can differ.
+A failed comparison **after** `apply` doesn’t cancel the commit. Check `result.json` before taking further action. In general, test `.status == "committed"`, not `.changed`: [no-ops succeed too](protocol.md#completion-and-file-effects).
 
-### When a save or commit fails
+`--expect` checks the exact plan bytes before decoding or locking targets. Reformatting the plan will change its digest. For stdin, use `preview --plan -` and `apply - --expect DIGEST` with the same original bytes; preview consumes its stream. A digest identifies bytes, not their author.
 
-In a JSON failure, check `status` for the target files and `error.publication` for the plan. If `error.publication` is absent, the command never started saving a plan. Otherwise `output` names the requested path and `published` reports the outcome:
+## Undo and redo
 
-- `false`: the command stopped before trying to install the plan, for example because the path was occupied.
-- `null`: the install reported an error. The file might be this plan or someone else’s, or there might be no file.
-- `true`: the command installed the plan. A later directory sync, target check or write failed.
-
-Earlier development builds also reported `false` for uncertain installs. Update callers to distinguish `null` from `false` and a missing `publication` object. In jq, `// false` would conflate all three.
-
-The command never removes a published inverse during recovery. Use a new output path for a retry if the entry still exists. Even a successful preview of an inverse cannot prove that the edit committed: a failed recovery can leave the same bytes.
-
-Some filesystems can report a rename error after replacing a file. The command includes that file in recovery if it can still identify it at the target path. If the lookup fails or finds another file, even a `rejected` response can miss a write. On such filesystems, inspect the affected paths after a rename error before retrying.
-
-If you lost the receipt, inspect the current files, especially any unresolved paths. Do not retry or undo automatically. If you kept the inverse digest separately, require a match. Otherwise treat a trusted candidate as a new proposal: review its target paths and diff in a JSON preview, then use that preview’s `plan_digest` with `apply --expect` only if you accept the proposed edit.
-
-The 0.9.0 commands below take changesets, not guarded plans.
-
-## Multi-File Transactions
-
-Compile code or config edits with `edit`, then validate and commit the changeset with `apply`. [Whole-file moves](protocol.md#whole-file-moves) are specified directly in the changeset and use JSON preview, even when combined with text edits to other files.
+`write` and `apply` save no inverse unless requested. If requested, the inverse must be saved even for a no-op. On success use **`inverse.plan_digest`**, not the top-level digest. Undo checks the whole batch, including unchanged text and the binary dependency.
 
 ```bash
-# request.json contains the edit request, either single-file or files[] batch shape.
-identedit edit --json < request.json > changeset.json
-
-# Validate and preview in JSON without writing.
-identedit apply --dry-run changeset.json
-
-# Alternatively, preview a text-only plan as a unified diff.
-identedit apply --dry-run --diff --color never changeset.json
-
-# Commit from plan file.
-identedit apply changeset.json
+undo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' result.json) &&
+identedit preview --plan undo.plan --expect "$undo"
 ```
 
-`apply --dry-run` and `patch --dry-run` (including `--diff`) take apply locks when they reach apply validation. Direct line-target `patch` no-ops skip that stage, but `apply --dry-run` still locks unchanged planned edits. Overlapping identedit previews or apply runs on the same file can return `resource_busy`; preview locks are released before the command returns and do not reserve a later write.
-
-Apply validation opens the file for both reading and writing, so even previews need write access.
-
-On Unix, locks are generally advisory and do not protect against programs that ignore them. On Windows, locks can also deny other programs read/write access.
-
-Wrapped stdin mode:
+Check that both files will go back to 10. An inverse restores bytes, even if that brings back a syntax error. To accept the restoration:
 
 ```bash
-jq -n --slurpfile plan changeset.json '{
-  command: "apply",
-  changeset: $plan[0]
-}' | identedit apply --json
+identedit apply undo.plan --expect "$undo" > restored.json &&
+jq -e '.status == "committed"' restored.json &&
+cmp notes.txt <(printf 'timeout: 10\nseconds\n') &&
+cmp client.py <(printf 'def timeout():\n    return 10\n')
 ```
 
-`apply --json` expects a changeset under `changeset`, not a raw edit request. For code or config edits, pass the output of `identedit edit --json` there.
+For redo, review the retained forward plan again with its original digest. Or request a new inverse while applying the undo plan and use the **new** `inverse.plan_digest`. Matching bytes at matching paths can satisfy a plan again; a digest isn’t an idempotency key.
 
-Successful commits include an uncapped `diff: {text, file_moves}` in JSON. Use `--no-diff` to omit it. The diff describes the committed buffers, not a later file read; failures and rollbacks do not return success diffs. See [change diffs](protocol.md#committed-change-diffs) for rename and coordinate semantics.
+### Test a stale refusal
 
-If validation fails, no transaction writes begin. If a commit fails after making changes, Identedit attempts to undo those changes and reports incomplete recovery as `rollback_failed`.
-
-## Staging-Only Rollback Drill
+From the restored originals, preview the forward plan again. Change **only** the binary file, then try to commit. This time `apply` should exit 1 and name `dependency.bin` without changing either text file.
 
 ```bash
-IDENTEDIT_EXPERIMENTAL=1 identedit apply --inject-failure-after-writes 1 changeset.json
+identedit preview --plan change.plan --expect "$digest" --diff --color never &&
+printf '\376' > dependency.bin
 ```
 
-Use this only for operational drills. It injects a deterministic commit-stage failure before write `N+1`; for `N=1`, one write commits, then rollback is exercised.
+```bash
+rc=0
+identedit apply change.plan --expect "$digest" > stale.json || rc=$?
+test "$rc" -eq 1 &&
+jq -e '.status == "rejected" and .error.type == "precondition_failed" and
+  .error.origins[0].file == "dependency.bin"' stale.json &&
+cmp notes.txt <(printf 'timeout: 10\nseconds\n') &&
+cmp client.py <(printf 'def timeout():\n    return 10\n') &&
+cmp dependency.bin <(printf '\376')
+```
 
-## Error Recovery Table
+Read the changed inputs and decide whether to rebuild the request. For stale **text**, `error.matches_proposed` can say whether that file already has the proposed bytes. Even `true` tells you nothing about the other files or who wrote this one. The field is absent for checks like this binary file.
 
-| Error | Meaning | Action |
-|---|---|---|
-| `precondition_failed` | File changed since read | Re-run read, rebuild edit request, retry once |
-| `target_missing` | Structure no longer exists | Re-run read to discover current state |
-| `ambiguous_target` | Multiple matches for a selector | Inspect candidates and any `candidate_summary`; for omitted targets, use `read --json` without `--symbol` or filters, adding `--verbose` for bodies. Use the chosen guards and JSON `span_hint` for duplicate identities; see the [candidate contract](protocol.md#ambiguity-candidate-details) |
-| `path_changed` | File modified during apply | Re-run full pipeline (`read`, `edit`, `apply`) |
-| `resource_busy` | Apply lock held, e.g. by another identedit preview or apply | Wait briefly, then retry once within the [shared target limit](../SKILL.md#recovery-and-output-contracts) |
-| `rollback_failed` | Apply failed and rollback was incomplete | Inspect the affected files and rebuild the plan from their current state before retrying |
-| `parse_failure`, `error.stage: "source"` | Provider rejected the original source | Repair the source with direct editing, then retry |
-| `parse_failure`, `error.stage: "proposed_result"` | Provider rejected the proposed file; no transaction writes started | Correct replacement text or other edits, then retry once with `--dry-run` |
-| Other `parse_failure` | Provider setup failed or stage is unspecified | Inspect diagnostics; do not infer that the original file is invalid |
-| `no_provider` | Unsupported file type | Use direct editing instead |
+## What the transaction protects
 
-Use `error.stage` for this distinction, not message wording or the presence of `suggestion`. See [node-result parsing](protocol.md#node-result-parsing) for the validation boundary.
+- Keep the original working directory for relative target paths, including during undo. Every spelling must still resolve to its bound path. A byte-identical file in another checkout won’t do. An identical replacement at the same path between commands can match. Final symlinks and distinct paths to the same underlying file in one batch are rejected.
+- If `a` and `b` are hard links to one file, replacing `a` would leave `b` with the old bytes. Even if you name only `a`, `plan`, `preview`, `write` and `apply` require a link count of one for each file whose bytes would change. This includes undo. You can still read a shared file, check it or leave its bytes unchanged.
+- Replacing a file can change its owner, access control list (ACL) or extended attributes, even if undo or automatic recovery restores the original bytes.
+- Preview takes shared locks and releases them before returning. A commit takes fresh locks: shared for checks, exclusive with read/write access for text edits, even on a no-op. If any file needs replacement, the filesystem must supply stable identities for **every** input.
+- The writer prepares all replacements and publishes any requested inverse before replacing a target. It rechecks the whole batch before the first replacement and each target before replacing it. Another writer can still ignore a lock and change a file after the last check. Other processes can see intermediate states. There is no crash recovery.
+
+The file version doesn’t include the link count. The writer checks the count under lock before preparing replacements. It checks again after saving any inverse, finishing with the first file to replace. It rechecks each later file just before replacing it. A new link during preparation can therefore leave a saved inverse but no target changes. The check relies on accurate filesystem metadata and can miss a link created after the final check.
+
+## When a save or commit fails
+
+First check the [exit code and error channel](protocol.md#errors-and-exit-codes). For an execution failure, `error` describes the cause. Top-level `status` tells you what happened to the targets:
+
+- `rejected`: no replacement detected. After a rename error, inspect the paths. Some filesystems can report an error after replacing a file; the writer can only include that file in recovery if it can still identify it.
+- `rolled_back`: the writer verified restoration of every visible replacement. See `restored`.
+- `rollback_failed`: inspect every `unresolved` path, even if the contents look original. A late sync or verification may have failed. `restored` lists the verified restorations.
+
+Recovery works backward through visible replacements. It won’t overwrite a file if it can’t verify its installed identity and bytes. It continues with independent files. Recovery lists bound paths, not potentially redirected aliases. Read these paths and plan output names as [JSON path values](protocol.md#file-names). Keep the original plan bytes: reformatting the JSON changes the digest.
+
+Unlike applying an undo plan, automatic recovery can restore a verified file even if its link count changed or is unavailable. It restores the bytes at the bound path, not the link relationships. Another name added to the edited file can retain the edits.
+
+Check `error.publication` separately. Absent means no save started. If present, `output` names the path. `published: false` means no install attempted, `null` means the outcome is unknown, and `true` means installed before a later failure. Don’t collapse these with `// false` in `jq`. Recovery never removes a published inverse. Its existence doesn’t establish that the edit committed.
+
+## Lost receipt
+
+An interrupted process, missing response or exit 3 leaves you without a reliable receipt. **Don’t repeat the write or automatically apply an inverse.** Inspect every target, unresolved path and possible plan output. A successful inverse preview can also match bytes left by failed recovery.
+
+This separate Bash example deliberately discards a receipt in a fresh directory. Repeating the append would duplicate `!`.
+
+```bash
+work=$(mktemp -d) && cd "$work" &&
+printf 'ready' > state.txt &&
+identedit write state.txt --current --boundary end --insert --text '!' \
+  --save-inverse candidate.plan > /dev/null
+```
+
+If you kept an independent inverse digest, require it with `--expect` and stop on mismatch. Without one, only consider a file you trust. Review it as a **new proposal**:
+
+```bash
+identedit read state.txt &&
+identedit preview --plan candidate.plan > candidate.json &&
+jq -e 'select(.status == "preview") | {file_effects, diff, plan_digest}' candidate.json
+```
+
+Here the file should contain `ready!`, and the only proposed change should restore `ready` at `state.txt`. If you want that change, pin the digest from **that same preview**, not from a later reread:
+
+```bash
+candidate=$(jq -er 'select(.status == "preview") | .plan_digest' candidate.json) &&
+identedit apply candidate.plan --expect "$candidate" &&
+cmp state.txt <(printf 'ready')
+```

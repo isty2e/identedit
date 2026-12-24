@@ -7,18 +7,30 @@ use std::process::Output;
 use serde_json::{Value, json};
 
 fn set(file: &Path, path: &str, value: &str, create: bool) -> Output {
-    let mut args = vec![
-        "patch",
-        file.to_str().unwrap(),
-        "--config-path",
-        path,
-        "--set-value",
-        value,
-    ];
-    if create {
-        args.push("--create-missing");
-    }
-    common::run_identedit(&args)
+    let op = if create {
+        "--replace-or-create"
+    } else {
+        "--replace"
+    };
+    let body = if value.is_empty() {
+        vec!["--empty-text"]
+    } else {
+        vec!["--text", value]
+    };
+    common::run_identedit(
+        &[
+            &[
+                "write",
+                file.to_str().unwrap(),
+                "--current",
+                "--config-path",
+                path,
+                op,
+            ][..],
+            &body,
+        ]
+        .concat(),
+    )
 }
 
 fn assert_creates(source: &str, path: &str, value: &str, expected: &str) {
@@ -141,14 +153,29 @@ fn traverses_existing_arrays_without_creating_or_growing_them() {
 
 #[test]
 fn rejects_ambiguous_keys_scalar_conflicts_and_missing_array_indices_without_writing() {
-    for (source, path) in [
-        (r#"{"obj":{},"o\u0062j":{}}"#, "obj.added"),
-        (r#"{"obj":{"a":1},"obj":{"b":2}}"#, "obj.added"),
-        (r#"{"obj":{"added":1,"added":2}}"#, "obj.added"),
-        (r#"{"obj":1}"#, "obj.added"),
-        (r#"{"arr":[]}"#, "arr[0].added"),
-        ("{}", "new.arr[0]"),
-        ("", "[0].added"),
+    for (source, path, kind) in [
+        (
+            r#"{"obj":{},"o\u0062j":{}}"#,
+            "obj.added",
+            "ambiguous_target",
+        ),
+        (
+            r#"{"obj":{"a":1},"obj":{"b":2}}"#,
+            "obj.added",
+            "ambiguous_target",
+        ),
+        (
+            r#"{"obj":{"added":1,"added":2}}"#,
+            "obj.added",
+            "ambiguous_target",
+        ),
+        (r#"{"obj":1}"#, "obj.added", "target_missing"),
+        (r#"{"obj":null}"#, "obj.added", "target_missing"),
+        (r#"{"obj":true}"#, "obj.added", "target_missing"),
+        (r#"{"obj":[]}"#, "obj.added", "target_missing"),
+        (r#"{"arr":[]}"#, "arr[0].added", "target_missing"),
+        ("{}", "new.arr[0]", "invalid_request"),
+        ("", "[0].added", "invalid_request"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.json");
@@ -157,7 +184,7 @@ fn rejects_ambiguous_keys_scalar_conflicts_and_missing_array_indices_without_wri
         assert!(!output.status.success(), "{source} {path}");
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
         let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(error["error"]["type"], "invalid_request");
+        assert_eq!(error["error"]["type"], kind);
     }
 }
 
@@ -206,12 +233,12 @@ fn json_request_path_preserves_source_and_payload_without_shell_encoding() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config.json");
     fs::write(&file, "{\"z\":1e3}\n").unwrap();
-    let request = json!({
-        "command": "patch", "file": file,
-        "target": {"type": "config_path", "path": "added"},
-        "op": {"type": "set", "new_text": "{\"x\":1,\"x\":2}", "create_missing": true}
-    });
-    let output = common::run_identedit_with_stdin(&["patch", "--json"], &request.to_string());
+    let request = json!({"version":1, "files":[{"file": file, "base":"current", "edits":[{
+        "target": {"config_path": {"path":["added"]}},
+        "op": {"type": "replace_or_create", "text": r#"{"x":1,"x":2}"#}
+    }]}]});
+    let output =
+        common::run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
     assert!(
         output.status.success(),
         "{}",
@@ -235,107 +262,51 @@ fn repeated_create_flag_updates_existing_values_surgically() {
 }
 
 #[test]
-fn dry_run_text_file_payload_preserves_the_original_and_plan_is_reusable() {
+fn plan_freezes_the_raw_value_file_and_rechecks_the_whole_container() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.json");
-    let payload = dir.path().join("value.json");
+    let [file, payload, plan] =
+        ["config.json", "value with spaces.json", "change.plan"].map(|name| dir.path().join(name));
     let source = "{\"z\":1e3,\"obj\":{}}\r\n";
     let value = "{\n  \"a\":1.50,\n  \"a\":2\n}\n";
     fs::write(&file, source).unwrap();
     fs::write(&payload, value).unwrap();
     let args = [
         file.to_str().unwrap(),
+        "--current",
         "--config-path",
         "obj.new",
-        "--set-value",
+        "--replace-or-create",
         "--text-file",
         payload.to_str().unwrap(),
-        "--create-missing",
     ];
-    let mut preview = vec!["patch", "--dry-run"];
-    preview.extend(args);
-    let output = common::run_identedit(&preview);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    let preview = common::success(common::run_identedit(&[&["preview"][..], &args].concat()));
+    let path = plan.to_str().unwrap();
+    let saved = common::success(common::run_identedit(
+        &[&["plan", "-o", path][..], &args].concat(),
+    ));
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
-
-    let mut edit = vec!["edit"];
-    edit.extend(args);
-    let plan = common::run_identedit(&edit);
-    assert!(
-        plan.status.success(),
-        "{}",
-        String::from_utf8_lossy(&plan.stdout)
+    fs::remove_file(payload).unwrap();
+    let apply = || {
+        common::run_identedit(&[
+            "apply",
+            path,
+            "--expect",
+            saved["plan_digest"].as_str().unwrap(),
+        ])
+    };
+    let external = source.replace("1e3", "1000");
+    fs::write(&file, &external).unwrap();
+    assert_eq!(
+        common::failure(apply())["error"]["type"],
+        "precondition_failed"
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    let output =
-        common::run_identedit_with_stdin(&["apply"], std::str::from_utf8(&plan.stdout).unwrap());
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+    fs::write(&file, source).unwrap();
+    assert_eq!(common::success(apply())["diff"], preview["diff"]);
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         format!("{{\"z\":1e3,\"obj\":{{\"new\":{value}}}}}\r\n")
     );
-}
-
-#[test]
-fn create_missing_plan_rejects_unrelated_root_changes_before_apply() {
-    for source in ["", " \r\n", "{\"obj\":{},\"keep\":1}"] {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.json");
-        fs::write(&file, source).unwrap();
-        let plan = common::run_identedit(&[
-            "edit",
-            file.to_str().unwrap(),
-            "--config-path",
-            "obj.new",
-            "--set-value",
-            "1",
-            "--create-missing",
-        ]);
-        assert!(
-            plan.status.success(),
-            "{}",
-            String::from_utf8_lossy(&plan.stdout)
-        );
-        let external = if source.contains("keep") {
-            source.replace("keep\":1", "keep\":2")
-        } else {
-            "{\"external\":1}".to_string()
-        };
-        fs::write(&file, &external).unwrap();
-        let output = common::run_identedit_with_stdin(
-            &["apply"],
-            std::str::from_utf8(&plan.stdout).unwrap(),
-        );
-        assert!(!output.status.success());
-        assert_eq!(fs::read_to_string(&file).unwrap(), external);
-    }
-}
-
-#[test]
-fn exact_file_guard_fails_before_creation_without_mutating_external_content() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.json");
-    let original = "{\"obj\":{}}\n";
-    let external = "{\"obj\":{},\"external\":1}\n";
-    fs::write(&file, external).unwrap();
-    let request = json!({
-        "command":"patch", "file":file,
-        "target":{"type":"config_path", "path":"obj.new", "expected_file_hash":common::hash_text(original)},
-        "op":{"type":"set", "new_text":"1", "create_missing":true}
-    });
-    let output = common::run_identedit_with_stdin(&["patch", "--json"], &request.to_string());
-    assert!(!output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["error"]["type"], "precondition_failed");
-    assert_eq!(fs::read_to_string(&file).unwrap(), external);
 }
 
 #[test]
@@ -355,25 +326,6 @@ fn new_member_does_not_copy_nested_value_indentation_as_its_separator() {
 }
 
 #[test]
-fn parser_limited_values_are_either_preserved_or_rejected_before_writing() {
-    for source in ["", "{}"] {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.json");
-        fs::write(&file, source).unwrap();
-        // Do not require every valid JSON spelling to be supported by the bundled grammar.
-        let output = set(&file, "new", "1e+3", true);
-        let after = fs::read_to_string(&file).unwrap();
-        if output.status.success() {
-            assert_eq!(after, "{\"new\":1e+3}");
-        } else {
-            assert_eq!(after, source);
-            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(response["error"]["type"], "invalid_request");
-        }
-    }
-}
-
-#[test]
 fn numeric_values_are_not_limited_by_f64_or_u64_materialization() {
     for value in [
         "-0",
@@ -387,12 +339,12 @@ fn numeric_values_are_not_limited_by_f64_or_u64_materialization() {
         let file = dir.path().join("config.json");
         let source = "{\"keep\":1e999}\n";
         fs::write(&file, source).unwrap();
-        let request = json!({
-            "command":"patch", "file":file,
-            "target":{"type":"config_path", "path":"new"},
-            "op":{"type":"set", "new_text":value, "create_missing":true}
-        });
-        let output = common::run_identedit_with_stdin(&["patch", "--json"], &request.to_string());
+        let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":[{
+            "target":{"config_path":{"path":["new"]}},
+            "op":{"type":"replace_or_create","text":value}
+        }]}]});
+        let output =
+            common::run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
         assert!(
             output.status.success(),
             "{}",
