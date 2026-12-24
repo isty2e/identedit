@@ -30,7 +30,8 @@ jobs:
           targets: x86_64-pc-windows-gnu
 
       - name: Test native path encoding
-        run: cargo test --locked --target x86_64-pc-windows-gnu -p identedit-common --lib path::tests::
+        run: >-
+          cargo test --locked --target x86_64-pc-windows-gnu -p identedit-common --lib path::tests::
 
       - name: Test replacement, recovery and plan publication
         run: >-
