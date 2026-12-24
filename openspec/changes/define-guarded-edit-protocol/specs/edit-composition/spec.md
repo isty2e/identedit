@@ -11,10 +11,10 @@ A batch SHALL target existing files only. It SHALL check them or edit their cont
 
 #### Scenario: A file rename alongside a valid text edit
 - **WHEN** a batch asks to rename a file and edit a line in another file
-- **THEN** `plan` rejects it without publishing a plan and `patch` rejects it without changing either file
+- **THEN** `preview`, `write` and `plan` reject the batch without changing either file or publishing a plan
 
 ### Requirement: Compose requests on shared originals
-`plan` and `patch` SHALL accept the same versioned requests. They SHALL check each entry under its own binding and resolve all targets on one original per resolved file. Grouping inputs SHALL preserve their order, occurrences, local references and original positions. Operations SHALL NOT consume one another's output. A selector identifies a source location, not a required name or role in the result. Reordering independent edits SHALL preserve the proposed bytes at each path.
+`preview`, `write` and `plan` SHALL accept the same single-target flags and versioned requests. They SHALL check each entry under its own binding against one original per resolved file. Grouping SHALL preserve input order, occurrences, local references and original positions. Edits SHALL NOT consume each other’s output. A selector identifies a source location, not a required name or role in the result. Reordering independent edits SHALL preserve each file’s proposed bytes.
 
 #### Scenario: Rename a container and edit a member
 - **WHEN** one edit changes just the class name `A` to `B` and another edits the original `A.f` body
@@ -24,6 +24,59 @@ A batch SHALL target existing files only. It SHALL check them or edit their cont
 #### Scenario: One stale contributor
 - **WHEN** two requests for the same file supply incompatible versions, even if one only checks the file
 - **THEN** the batch fails without publishing a plan or changing targets
+
+### Requirement: Give each flag edit one target and one operation
+Flag edits SHALL name one file, `--base TOKEN` or `--current`, one target and one operation. The operation SHALL be `--replace`, `--delete`, `--insert-before`, `--insert-after`, `--insert`, `--append`, `--replace-or-create`, `--scoped-regex PATTERN`, `--move-before LINE` or `--move-after LINE`. Flags and JSON SHALL share operation rules. Only deletion and moves lack a body. `--request PATH` SHALL accept one or more inputs in argument order and exclude flag edits.
+
+#### Scenario: Move or substitute without extra option families
+- **WHEN** one flag edit uses `--move-after 30` and another uses `--scoped-regex '(old)' --text '${1}_new'`
+- **THEN** the former encodes `move` to the gap after line 30 in the same file and the latter encodes `scoped_regex` with `pattern` and `replacement`
+- **AND** neither accepts a second operation, even one with identical arguments
+
+### Requirement: Keep edit coordinates exact
+`--lines` SHALL take one number or an inclusive pair such as `8-15`. `--anchors` SHALL take one `LINE:HASH` or two joined by `-`. Line numbers SHALL be positive and ordered. A move destination in flags SHALL be one number or anchor. Bare line numbers anywhere in a flag edit and `--reference` SHALL require `--base`. `--boundary start|end` SHALL require `--insert` and vice versa. Edits SHALL NOT clip a range, accept an open end or mix targets.
+
+#### Scenario: Display is not edit authority
+- **WHEN** a caller reads `--lines 8-15` on a ten-line file and then tries to delete the same range under that base
+- **THEN** the read shows lines 8 through 10 but the edit fails without changing them
+- **AND** `--lines 8-` is valid only for reading
+
+#### Scenario: A version applies to both ends of a move
+- **WHEN** a caller supplies an anchored source under `--current` and a numeric destination
+- **THEN** the command rejects the arguments before reading inputs
+- **AND** an anchored destination instead checks that anchor and both supplied source endpoints on the same original
+
+### Requirement: Parse one anchor syntax for flags and JSON
+In flags and JSON, every anchor SHALL consist of a positive line number in ASCII decimal digits, a colon and exactly eight ASCII hexadecimal digits. This applies to both source endpoints and move destinations. Reject signs, whitespace and display text.
+
+#### Scenario: A copied display line
+- **WHEN** a caller appends `|text` to an otherwise matching anchor in a flag or a JSON request
+- **THEN** the editor rejects the input without writing a target or publishing a plan
+
+### Requirement: Choose one source of edit text
+In flag mode, `preview`, `write` and `plan` SHALL require exactly one source for an edit body: `--text TEXT`, `--text-file PATH` (`-` for stdin) or `--empty-text`. `--text` and `--text-file` SHALL reject empty input and preserve whitespace. `--empty-text` SHALL supply `""`. Operations without a body SHALL reject all three. JSON requests SHALL reject missing or null required text. Both forms SHALL apply the same operation rules to the supplied string.
+
+#### Scenario: Reject a bad argument before reading inputs
+- **WHEN** a caller passes `--text ""` (including an empty variable), omits or repeats a source for a required body, combines `--empty-text` with `--text-file -` or supplies a body for deletion
+- **THEN** the command reports a usage error on stderr with empty stdout, without reading inputs or writing files
+
+#### Scenario: Text starts with a hyphen
+- **WHEN** a caller supplies `--text '- [x] item'` or `--text --no-diff`
+- **THEN** the command reports a usage error before I/O and explains how to attach the value with `--text=`
+- **AND** `--text='- [x] item'` and `--text=--no-diff` supply the literal text, as does `--text -` for a single dash
+
+#### Scenario: A replacement file is empty or a pipe is exhausted
+- **WHEN** `--text-file` reads zero bytes from a file or stdin, even if an earlier preview read a valid replacement for the same target
+- **THEN** the command reports an input failure before binding the edit, without changing targets or publishing a plan or inverse
+
+#### Scenario: Whitespace is data
+- **WHEN** a caller inserts a line with `--text ' '` or supplies a single LF through `--text-file -`
+- **THEN** the first inserts one line containing a space and the second inserts two blank lines
+
+#### Scenario: Explicit empty text has the same effect in flags and JSON
+- **WHEN** a caller supplies `--empty-text` or the corresponding JSON field (`"text":""` or `"replacement":""` for `scoped_regex`)
+- **THEN** line insertion or replacement supplies one blank line, code replacement removes the selected bytes and scoped substitution removes the matched bytes
+- **AND** direct insertion at a code node or file boundary fails in either form
 
 ### Requirement: Preserve the composed logical lines
 Reading the result of the line edits alone SHALL yield the original lines with the requested replacements, deletions and insertions at original line boundaries. Line replacement and insertion SHALL split text on CRLF, CR or LF, retaining every empty part. Unlike a file terminator, a trailing payload break adds a blank line. Thus `""` supplies one blank line, `"\n"` two, and deletion none. The planner SHALL preserve unrelated bytes and attribute every boundary adjustment to a contributing edit.
@@ -44,6 +97,18 @@ The planner SHALL choose separators from the original and the logical line edits
 - **WHEN** the original is `"a\nb\nc"` and the edits replace line 2 with `""` and delete line 3
 - **THEN** either order yields `"a\n\n"`, whereas deleting line 3 alone yields `"a\nb"`
 
+### Requirement: Validate capture references before substitution
+Flags and JSON SHALL interpret scoped replacements with Rust regex capture syntax. Every referenced group name or index SHALL exist in the pattern. A defined group that does not participate in a match SHALL expand to empty. `$$` SHALL supply a literal dollar. Invalid patterns, undefined references and zero matches SHALL reject the entire request batch without publishing artifacts or changing targets.
+
+#### Scenario: A suffix resembles part of a capture name
+- **WHEN** the pattern is `(abc)` and the replacement is `$1_new` or `$2`
+- **THEN** the request fails instead of silently erasing `abc`
+- **AND** `${1}_new` produces `abc_new` while `$$1` produces literal `$1`
+
+#### Scenario: A declared group can be absent
+- **WHEN** `(a)|(b)` matches `a` and the replacement is `$2`
+- **THEN** the replacement is empty because group 2 exists but did not participate in this match
+
 ### Requirement: Keep code edits literal in mixed batches
 Code node replacements, deletions and insertions SHALL affect only the selected span or boundary. Direct code insertion SHALL require nonempty text. A scoped substitution SHALL replace each match in the original node with its expanded replacement. These edits SHALL NOT change which line breaks a line edit claims, even when they empty or fill a line. A code edit that targets a break consumed by a line deletion SHALL conflict with that deletion.
 
@@ -58,7 +123,7 @@ Code node replacements, deletions and insertions SHALL affect only the selected 
 - **AND** inserting the same text at a zero-width match at the start of line 2 instead yields `"def f():\r\n    pass\r\n"`
 
 ### Requirement: Distinguish line insertions from literal file boundaries
-Direct line insertion SHALL select one original line by number or anchor. In `plan` and `patch`, flags and JSON SHALL accept explicit empty text for line insertion and replacement but reject missing or null text. Use the preceding ending for either spelling of an interior gap, the first ending at the start and the nearest preceding ending at unterminated EOF. Default to LF. Direct file-boundary insertion SHALL use nonempty text literally.
+Direct line insertion SHALL select one original line by number or anchor. Use the preceding ending for either spelling of an interior gap, the first ending at the start and the nearest preceding ending at unterminated EOF. Default to LF. Direct file-boundary insertion SHALL use nonempty text literally.
 
 #### Scenario: Add a blank line by either address
 - **WHEN** a caller inserts `""` after line 1 or before line 2 of `"a\r\nb"`
@@ -119,45 +184,55 @@ A structural address SHALL resolve to one occurrence, or a supported site for ex
 - **THEN** it rejects the batch without a plan or target writes; an unavailable result diagnostic cannot substitute for selection
 
 ### Requirement: Use the same configuration queries and operations in flags and requests
-`plan` and `patch` SHALL use the path lookup rules of `read --mode node`. JSON `config_path` SHALL carry a `path` array of literal string keys and nonnegative integer indices, valid under `current`, plus optional YAML `document_index`. `--replace`, `--delete`, `--append` and `--replace-or-create` SHALL map to `replace`, `delete`, `append` and `replace_or_create`. For operations taking a value, supply it in the target format via a CLI argument, its `-file` option or JSON `text`.
+`preview`, `write` and `plan` SHALL follow `read --config-path`. JSON `config_path` SHALL accept only `path`, an array of literal string keys and nonnegative integer indices, also valid under `current`. `--replace`, `--delete`, `--append` and `--replace-or-create` SHALL map to `replace`, `delete`, `append` and `replace_or_create`. Supply one encoded value via `--text`, `--text-file` or JSON `text` when required.
 
 #### Scenario: A typed path in a request
 - **WHEN** the target is `{"config_path":{"path":["services",0,"sidecar.port"]}}`
 - **THEN** it selects the same entry as `--config-path 'services[0]["sidecar.port"]'`
-- **AND** a JSON path expression supplied as a string instead of an array is rejected
+- **AND** a string instead of an array or an extra field such as `document_index` is rejected
 
-### Requirement: Choose the creation scope before lookup
-In a multi-document YAML stream, `replace_or_create` SHALL require a document index even for a unique hit. Creation SHALL add only a missing suffix of keys under a supported mapping. In JSON with only an optional BOM and JSON whitespace, or YAML with no documents, it SHALL instead create the first mapping at EOF for a nonempty path of keys, preserving existing bytes. Parse failure SHALL NOT authorize creation.
+### Requirement: Create only a missing suffix of keys
+Creation SHALL add only a missing suffix of keys under a supported mapping. In JSON with only an optional BOM and JSON whitespace, it SHALL instead create the first mapping at EOF for a nonempty path of keys, preserving existing bytes. Parse failure SHALL NOT authorize creation. TOML creation SHALL NOT traverse an array index.
 
-#### Scenario: An unintended overwrite
-- **WHEN** only document 0 contains `replicas` and document 1 is an empty mapping
-- **THEN** an unscoped `--replace` can update document 0 but an unscoped `--replace-or-create` fails
-- **AND** `--replace-or-create` with `--document-index 1` creates the key there without changing document 0
+#### Scenario: Create the first JSON member
+- **WHEN** the caller uses `--replace-or-create` with path `service.port` and value `80` on a blank JSON file
+- **THEN** a mapping with `service.port` set to `80` follows the original whitespace
 
 #### Scenario: A blocked path is not a missing key
 - **WHEN** descent reaches a scalar, an absent sequence element or a missing suffix containing an index
 - **THEN** creation fails without replacing the scalar or inventing sequence elements
 
-### Requirement: Add keys to YAML block and flow mappings
-`replace_or_create` SHALL support missing key suffixes in block and flow mappings, including empty mappings and mappings inside sequences. Creation SHALL preserve the surrounding collection style and reject a value that cannot be written in that context. Restrictions on anchors, aliases, merge keys and tags apply to both styles.
+#### Scenario: An existing TOML array element
+- **WHEN** `items[0]` has `name` but no `port`
+- **THEN** `replace_or_create` can replace `items[0].name` but cannot create `items[0].port`
 
-#### Scenario: Extend a mapping inside a flow sequence
-- **WHEN** the original is `[a: 1]` and the caller creates `[0].b` with value `2`
-- **THEN** the result is `[{a: 1, b: 2}]`, one mapping in one sequence, not two sequence elements
-- **AND** supplying a block scalar instead of `2` fails rather than converting the value
+### Requirement: Insert TOML keys at fixed positions without rewriting existing text
+Creating a TOML key SHALL leave original bytes in place. Insert a direct assignment after the line containing the end of the last assignment in its section, or after the header line of an empty section. With no root assignments, insert a root key before the first table or array-of-tables header line, after any BOM, or at EOF if there are no headers. Append a required new table at EOF. The planner SHALL NOT infer key order or comment ownership.
+
+#### Scenario: An alphabetically earlier key
+- **WHEN** `# Settings`, `beta = 1`, `delta = 2` and `gamma = 3` occupy successive lines and the caller creates `alpha`
+- **THEN** all four lines remain in place and `alpha` follows `gamma`
+
+#### Scenario: A root key before the first table
+- **WHEN** a file starts with a BOM, a comment and `[server]` on the next line, with no root assignments
+- **THEN** a new root assignment goes between the comment and the table header
+
+#### Scenario: An absent table
+- **WHEN** the caller creates `server.tls.enabled` after `[server]` and `[client]` have been declared
+- **THEN** the new `[server.tls]` section follows `[client]` at the end of the file
 
 ### Requirement: Address the document root explicitly
-A configuration path with zero segments (`[]`) SHALL select the document root under either `current` or an observed base. The document selection SHALL be unambiguous before operation checks. A missing or blank path SHALL NOT select the root. Creation SHALL require a nonempty missing suffix.
+A configuration path with zero segments (`[]`) SHALL select the document root under either `current` or an observed base. A missing or blank path SHALL NOT select the root. Creation SHALL require a nonempty missing suffix.
 
 #### Scenario: Append to a root sequence without a prior read
 - **WHEN** a caller appends `"b"` to path `[]` under `current` in the JSON document `["a"]`
 - **THEN** the root sequence contains `"a"` followed by `"b"`, just as with an observed reference to that root
 - **AND** `[]` cannot replace, delete or create the root, and `[""]` addresses a key rather than the root
 
-#### Scenario: Operation support cannot disambiguate documents
-- **WHEN** a YAML stream contains one mapping and one sequence in separate documents
-- **THEN** appending to `[]` without a document index fails as ambiguous even though only the sequence supports append
-- **AND** selecting the sequence document by index addresses its root without consuming an element index
+#### Scenario: A configuration request cannot become a syntax edit
+- **WHEN** a batch combines a valid JSON edit with a configuration path on a YAML file
+- **THEN** the batch fails without publishing a plan or writing either file
+- **AND** the same restriction applies to `[]` and to `replace_or_create`, even on an empty YAML file
 
 ### Requirement: Distinguish paths from exact occurrences
 Every step of a configuration path SHALL resolve uniquely up to any missing suffix. An exact reference that identifies one occurrence on the matching base SHALL NOT require a unique path. The provider SHALL distinguish occurrences even when their keys and values coincide. The usual operation, format and conflict checks still apply.
@@ -171,13 +246,25 @@ Every step of a configuration path SHALL resolve uniquely up to any missing suff
 Each member or element replacement, new leaf or append SHALL supply one value. Deletion SHALL remove the entry and necessary separators. The provider SHALL check each payload in context and the combined format edits on the original. It SHALL preserve the parent, order and multiplicity of surviving occurrences and all content outside requested changes. If it cannot establish this, the batch SHALL fail. Independent raw edits are outside this check and can change the final path or role.
 
 #### Scenario: Set an empty string
-- **WHEN** a caller replaces a setting with the two characters `""` in JSON, YAML or TOML
-- **THEN** the value is an empty string, whereas a zero-length argument supplies no value and fails
+- **WHEN** a caller replaces a setting with the two characters `""` in JSON or TOML
+- **THEN** the value is an empty string, whereas `--empty-text` or JSON `"text":""` supplies no encoded value and fails
 
-#### Scenario: Preserve the value of a YAML block scalar
-- **WHEN** a caller replaces `x` with `|+\n  abc\n` in either `x: 1` or `x: 1\n\ny: 2\n`
-- **THEN** the new `x` decodes to `abc` followed by exactly one newline in both files
-- **AND** the blank line and `y: 2` in the second file survive
+#### Scenario: A TOML comment ends with spaces or tabs
+- **WHEN** a replacement or array append ends in a TOML comment and only spaces or tabs follow it before the line ending or end of file
+- **THEN** the edit preserves the trailing spaces and tabs whether they came from the request or the file
+
+#### Scenario: A TOML comment would hide other text
+- **WHEN** a new trailing comment would cover other text on the same line, even a trailing comma or an existing comment
+- **THEN** the batch fails without writing
+
+#### Scenario: A TOML document mixes line endings
+- **WHEN** a caller edits a setting or adds a key to an implicit table in a file with bare CR, LF and CRLF line endings
+- **THEN** the provider recognizes the same lines as lookup and keeps the original bytes outside the edits
+
+#### Scenario: A TOML edit brings separate line breaks together
+- **WHEN** a caller deletes `b` by path in `"a = 1\rb = 2\n\n[c]\n"`
+- **THEN** the untouched CR and LF form one line ending: `"a = 1\r\n[c]\n"`
+- **AND** deleting line 3 in the same batch yields `"a = 1\r[c]\n"` in either order. Replacing that line with `d = 3` instead yields `"a = 1\rd = 3\n[c]\n"`.
 
 #### Scenario: An extra entry hidden by a repeated key
 - **WHEN** a caller replaces the first value in `{"a":1,"a":2}` with `10, "a":99`
@@ -198,22 +285,6 @@ Each member or element replacement, new leaf or append SHALL supply one value. D
 - **THEN** a successful append leaves `meta` on the original element
 - **AND** the provider rejects a rendering that attaches `meta` to `b` even if every original byte survives
 - **AND** if the caller supplies `{ name = "b" } # note`, the provider rejects the append rather than dropping the comment
-
-### Requirement: Preserve empty YAML collections
-Deleting YAML children SHALL preserve their parent collection and the number and order of documents. If no children remain after combining the configuration edits, including any append, the parent SHALL be an empty mapping (`{}`) or sequence (`[]`) of the original kind. This applies to nested collections and document roots.
-
-#### Scenario: Delete a member or its enclosing element
-- **WHEN** the original is `[a: 1]`
-- **THEN** deleting `[0].a` leaves `[{}]`, whereas deleting `[0]` leaves `[]`
-
-#### Scenario: Empty a document and reuse it
-- **WHEN** a batch deletes both keys from document 0 of `a: 1\nb: 2\n---\nc: 3\n`
-- **THEN** either order leaves an empty mapping in document 0 and `c: 3` in document 1
-- **AND** two subsequent commands with `--document-index 0` can create `a` and then `b` without changing document 1
-
-#### Scenario: Refill a nested sequence
-- **WHEN** the caller deletes `items[0]` from `items:\n- a\n`
-- **THEN** `items` remains an empty sequence and a subsequent append of `b` makes it the only element
 
 ### Requirement: Assign separators once per container
 The planner SHALL consider all sibling deletions together and assign each removed separator to one deletion. Deleting distinct siblings SHALL NOT conflict solely because the deletions would use the same comma in isolation. Independent raw edits SHALL NOT change that assignment and SHALL conflict if they overwrite a claimed separator.
@@ -239,6 +310,10 @@ After combining format edits, the provider SHALL retain a TOML container with it
 - **THEN** neither `a.b` nor `a` remains, in either request order, and any standalone comment between the assignments survives
 - **AND** deleting just one leaf retains both parents and the other leaf
 
+#### Scenario: A new declaration keeps an implicit parent alive
+- **WHEN** the caller deletes `[a.b]` and its contents, then creates `a.y` in the same batch, with `[other]` between the removed section and EOF
+- **THEN** either request order leaves `[other]` followed by a new `[a]` section containing `y`
+
 #### Scenario: A header still declares an empty table
 - **WHEN** a caller deletes the only assignment under `[a]`
 - **THEN** the header remains and `a` is an empty table
@@ -249,7 +324,7 @@ After combining format edits, the provider SHALL retain a TOML container with it
 - **AND** deleting `items[0]` instead removes `items`, whereas deleting the only element of `items = [1]` retains the empty array
 
 ### Requirement: Compose by write extent, not rendering context
-Each text edit SHALL claim every span and gap it needs on the original before conflict checks. Neither a subject's span list nor the enclosing rendering region is itself a write claim. A conflict on any part SHALL reject the entire batch. An opaque creation SHALL reserve its entire rewrite. Rendering context alone SHALL NOT widen claims or exclude compatible writes. The format writes alone SHALL reproduce the checked rendering and preserve all unclaimed bytes.
+Each edit SHALL claim the spans and gaps it needs on the original. Neither a reference’s spans nor a rendering region alone constitutes a claim. Creation SHALL claim one insertion gap and the first missing key under the original parent. Replacing or deleting that parent or an ancestor conflicts with creation. Any conflict SHALL reject the batch. Format writes alone SHALL reproduce the checked rendering and preserve all unclaimed bytes.
 
 #### Scenario: Other edits between the parts of a deletion
 - **WHEN** `a.x = 1`, `other = 3` and `a.y = 2` are separate TOML lines and a batch deletes `a` and sets `other` to `4`
@@ -261,9 +336,23 @@ Each text edit SHALL claim every span and gap it needs on the original before co
 - **THEN** either order keeps both changes even if the provider renders the whole object to check the member edit
 - **AND** a line replacement covering both members instead conflicts with the member edit
 
-#### Scenario: Opaque creation
-- **WHEN** a missing-path creation reserves a document root and a raw edit writes inside that root
-- **THEN** the batch rejects both writes even if the creation alone would copy the raw edit's original bytes unchanged
+#### Scenario: Insert a JSON member
+- **WHEN** the caller creates a missing key in a JSON object
+- **THEN** the insertion follows the last member or, in an empty object, the opening brace
+
+#### Scenario: Create the same key in distinct objects
+- **WHEN** a batch creates `[0].aliases` and `[1].aliases` in `[{"n":1},{"n":2}]`
+- **THEN** either order adds both members, just as both replacements succeed when the keys already exist
+
+#### Scenario: A creation and a sibling edit
+- **WHEN** a batch adds `c` to a JSON object whose members `a` and `b` occupy successive lines in that order
+- **THEN** a replacement of `a` by path or by line can coexist with the insertion
+- **AND** replacing the value of `b` conflicts even with an identical value because the insertion touches its end
+
+#### Scenario: Distinct sites under one parent
+- **WHEN** `[a]` precedes `[b]` and a batch creates `a.x` and `a.sub.y`
+- **THEN** the direct assignment in `[a]` and the new `[a.sub]` section at EOF can coexist
+- **AND** creating `a.sub` and `a.sub.y` instead conflicts because both claim the missing key `sub`
 
 ### Requirement: Preserve write claims before computing differences
 During request composition the planner SHALL reject conflicting writes even when one would leave the original value unchanged. Conflicts include overlapping nonempty replacements or deletions, multiple insertions at one gap, insertion inside or at either end of a replacement or deletion, and incompatible writes to a logical config value. An attributable conflict SHALL identify the original request positions responsible in input order.
@@ -303,7 +392,7 @@ A line replacement or deletion SHALL claim every selected line, even an empty on
 A text move SHALL name an original line range or code node and a gap in an existing UTF-8 file. `destination` SHALL index the same request's `files` from zero. Before grouping, each address SHALL satisfy its own entry's base. The batch SHALL check both writes together, including against each other, and keep one origin with distinct source and destination roles. An incoming insertion SHALL prevent check-only treatment.
 
 #### Scenario: One file, one command or one request
-- **WHEN** the caller moves lines 8–15 after line 30 with `--lines 8 15 --move-after 30` and an observed base
+- **WHEN** the caller moves lines 8–15 after line 30 with `--lines 8-15 --move-after 30` and an observed base
 - **THEN** the flags and the equivalent request use the original line 30 even though the cut precedes it
 - **AND** using `--move-after 15` instead fails and identifies the move because the gap touches its own removal
 

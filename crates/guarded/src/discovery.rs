@@ -1,3 +1,4 @@
+use identedit_common::path::PathValue;
 use std::fmt::Write;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -35,12 +36,12 @@ impl<'a> Diff<'a> {
         let source = SourceSnapshot::read(file)?;
         for path in self.sections.iter().flatten() {
             if path.as_os_str() != file.as_os_str()
-                && Binding::resolve(path)?.resolved != source.binding.resolved
+                && !source.binding.same_location(&Binding::resolve(path)?)
             {
                 return Err(invalid(format!(
                     "Diff path {} does not match {}",
-                    path.display(),
-                    file.display()
+                    PathValue(path),
+                    PathValue(file)
                 )));
             }
         }

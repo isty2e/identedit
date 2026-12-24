@@ -1,8 +1,8 @@
-pub mod anchor;
+mod anchor;
 mod cli;
 mod compose;
-pub mod config;
-pub mod discovery;
+mod config;
+mod discovery;
 mod error;
 mod error_response;
 mod execute;
@@ -13,15 +13,14 @@ mod provider;
 mod request;
 mod source;
 mod structure;
-pub mod symbols;
+mod symbols;
 mod text;
 
 #[cfg(test)]
 mod tests;
 
-pub use cli::{Command, InputSource};
+pub use cli::{Command, Output};
 use error::IdenteditError;
-pub use text::{compile_scoped_regex, compose_move_text};
 
 pub(crate) fn invalid(message: impl Into<String>) -> IdenteditError {
     IdenteditError::InvalidRequest {

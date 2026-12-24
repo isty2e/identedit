@@ -1,102 +1,19 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use glob::Pattern;
-use serde::Serialize;
-
-use super::{LineWindow, Mode};
-use crate::cli::InputSource;
+use super::{LineWindow, View};
 use crate::error::IdenteditError;
-use crate::invalid;
-use crate::nodes::{Address, ConfigPath, Node, NodeRef, ReadNodes, Selection};
+use crate::nodes::{Header, ReadNodes, Selection, line_range};
 use crate::source::{BaseToken, SourceSnapshot};
 use identedit_common::Span;
 use identedit_common::provider::ProviderRegistry;
 use identedit_common::source_line_spans;
-
-#[derive(Debug, clap::Args)]
-#[group(id = "node_options", multiple = true)]
-pub(super) struct Options {
-    /// Filter the node list by syntax kind or configuration role (root, member, element).
-    #[arg(long)]
-    kind: Option<String>,
-    /// Filter named nodes by glob.
-    #[arg(long, value_name = "GLOB")]
-    name: Option<Pattern>,
-    /// Inspect one code symbol per file, by local or qualified name.
-    #[arg(long, conflicts_with_all = ["kind", "name"])]
-    symbol: Option<String>,
-    /// Inspect a configuration entry by path (e.g. services[0].name) or [] for the root.
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["kind", "name", "reference", "symbol"])]
-    config_path: Option<String>,
-    /// Select a YAML document by zero-based index in each file.
-    #[arg(long, requires = "config_path", value_name = "N")]
-    document_index: Option<usize>,
-    /// Require this file version for a node read.
-    #[arg(long)]
-    base: Option<BaseToken>,
-    /// Inspect a complete node reference from a JSON file or '-' (stdin).
-    #[arg(long, requires = "base", conflicts_with_all = ["kind", "name", "symbol"], value_name = "PATH")]
-    reference: Option<InputSource>,
-    /// Include node source with N lines on each side. Lists omit source by default.
-    #[arg(long, value_name = "N")]
-    context: Option<usize>,
-}
+use serde::Serialize;
 
 pub(super) struct Reader {
     registry: ProviderRegistry,
     selection: Selection,
-    base: Option<BaseToken>,
     context: Option<usize>,
-}
-
-impl Options {
-    pub(super) fn prepare(
-        self,
-        mode: Mode,
-        files: usize,
-    ) -> Result<Option<Reader>, IdenteditError> {
-        if !matches!(mode, Mode::Node) {
-            if self.kind.is_some()
-                || self.name.is_some()
-                || self.symbol.is_some()
-                || self.config_path.is_some()
-                || self.base.is_some()
-                || self.reference.is_some()
-                || self.context.is_some()
-            {
-                return Err(invalid("Node options require --mode node"));
-            }
-            return Ok(None);
-        }
-        if self.base.is_some() && files != 1 {
-            return Err(invalid("--base requires exactly one file"));
-        }
-        let selection = if let Some(source) = self.reference {
-            Selection::One(Address::Reference(NodeRef::decode(&source.read()?)?))
-        } else if let Some(symbol) = self.symbol {
-            Selection::One(Address::symbol(&symbol)?)
-        } else if let Some(path) = self.config_path {
-            Selection::One(Address::ConfigPath(ConfigPath::parse(
-                &path,
-                self.document_index,
-            )?))
-        } else {
-            if self.kind.as_deref().is_some_and(|k| k.trim().is_empty()) {
-                return Err(invalid("--kind must not be empty"));
-            }
-            Selection::Inventory {
-                kind: self.kind,
-                name: self.name,
-            }
-        };
-        Ok(Some(Reader {
-            registry: ProviderRegistry::default(),
-            selection,
-            base: self.base,
-            context: self.context,
-        }))
-    }
 }
 
 #[derive(Serialize)]
@@ -106,31 +23,28 @@ pub(super) struct Hit {
     windows: Vec<LineWindow>,
 }
 
-#[derive(Serialize)]
-struct Header {
-    #[serde(flatten)]
-    node: Node,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    covering_lines: Option<[usize; 2]>,
-}
-
 impl Reader {
+    pub(super) fn new(selection: Selection, context: Option<usize>) -> Self {
+        Self {
+            registry: ProviderRegistry::default(),
+            selection,
+            context,
+        }
+    }
+
     pub(super) fn read(
         &self,
         source: &SourceSnapshot,
         page: &Range<usize>,
         anchors: bool,
-    ) -> Result<Vec<Hit>, IdenteditError> {
-        let ReadNodes { text, nodes } = self.selection.read(source, &self.registry, self.base)?;
+        base: Option<BaseToken>,
+    ) -> Result<View<'static>, IdenteditError> {
+        let ReadNodes { text, nodes } = self.selection.read(source, &self.registry, base)?;
         let inventory = matches!(self.selection, Selection::Inventory { .. });
         let paged = *page != (0..usize::MAX);
         let show_source = !inventory || self.context.is_some() || anchors;
-        let lines: Vec<_> =
-            if paged || show_source || nodes.iter().any(|n| n.reference.has_code_bytes()) {
-                source_line_spans(text).collect()
-            } else {
-                Vec::new()
-            };
+        let lines: Vec<_> = source_line_spans(text).collect();
+        let match_count = inventory.then_some(nodes.len());
         let line_start = |index| {
             lines
                 .get(index)
@@ -152,25 +66,16 @@ impl Reader {
             if inventory && paged && !node.reference.spans.iter().any(on_page) {
                 continue;
             }
-            let mut rows = node
-                .reference
-                .spans
-                .iter()
-                .map(|span| {
-                    let first = lines.partition_point(|line| line.end <= span.start);
-                    let end = lines.partition_point(|line| line.start < span.end);
-                    first..end
-                })
-                .peekable();
-            let covering_lines = node.reference.has_code_bytes().then(|| {
-                let range = rows.peek().unwrap();
-                [range.start + 1, range.end]
-            });
             let windows = if show_source {
+                let rows = node
+                    .reference
+                    .spans
+                    .iter()
+                    .map(|span| line_range(&lines, span));
                 context_ranges(rows, page, self.context.unwrap_or(0), lines.len())
                     .into_iter()
                     .map(|range| {
-                        let mut window = LineWindow::new(lines.len(), anchors);
+                        let mut window = LineWindow::new(anchors);
                         for index in range {
                             window.push(text, lines[index], index);
                         }
@@ -181,14 +86,15 @@ impl Reader {
                 Vec::new()
             };
             hits.push(Hit {
-                header: Header {
-                    node,
-                    covering_lines,
-                },
+                header: Header::new(node, &lines),
                 windows,
             });
         }
-        Ok(hits)
+        Ok(View::Nodes {
+            total: lines.len(),
+            match_count,
+            nodes: hits,
+        })
     }
 }
 
@@ -217,9 +123,8 @@ fn context_ranges(
 }
 
 impl Hit {
-    pub(super) fn write_text(self, output: &mut String) -> Result<(), IdenteditError> {
-        let node = serde_json::to_string(&self.header)
-            .map_err(|source| IdenteditError::ResponseSerialization { source })?;
+    pub(super) fn write_text(self, output: &mut String) -> serde_json::Result<()> {
+        let node = serde_json::to_string(&self.header)?;
         writeln!(output, "# node {node}").unwrap();
         for window in self.windows {
             window.write_text(output);

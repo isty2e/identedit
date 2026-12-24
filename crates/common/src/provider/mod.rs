@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -15,27 +16,37 @@ pub use tree_sitter::{
     Grammar, HeaderDialect, HeaderTreeSitterProvider, INSTALLED_PREFIX, TreeSitterProvider,
     is_bundled, preorder, visit_nodes,
 };
+pub use util::node_text;
 use util::normalize_bare_cr_for_parser;
-pub use util::{node_source, node_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigFormat {
     Json,
-    Yaml,
     Toml,
 }
 
 impl ConfigFormat {
+    /// Treat bare CR as LF in TOML documents without changing source byte offsets.
+    pub fn parser_text(self, text: &str) -> Cow<'_, str> {
+        if self == Self::Toml
+            && let Cow::Owned(bytes) = normalize_bare_cr_for_parser(text.as_bytes())
+        {
+            return Cow::Owned(
+                String::from_utf8(bytes).expect("Replacing CR with LF preserves UTF-8"),
+            );
+        }
+        Cow::Borrowed(text)
+    }
+
     pub fn language(self) -> ::tree_sitter::Language {
         match self {
             Self::Json => tree_sitter_json::LANGUAGE.into(),
-            Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             Self::Toml => tree_sitter_toml::LANGUAGE.into(),
         }
     }
 
     pub fn of(tree: &::tree_sitter::Tree) -> Option<Self> {
-        [Self::Json, Self::Toml, Self::Yaml]
+        [Self::Json, Self::Toml]
             .into_iter()
             .find(|format| tree.language().eq(&format.language()))
     }
@@ -65,9 +76,6 @@ pub trait StructureProvider {
         path: &'source Path,
         source: &'source [u8],
     ) -> Result<ParsedSource<'source>, IdenteditError>;
-
-    /// Whether `parse_source` rejects provider-detected syntax errors, not compiler errors.
-    fn supports_syntax_validation(&self) -> bool;
 
     fn parser_kind(&self) -> ParserKind {
         ParserKind::Bundled
@@ -209,10 +217,6 @@ mod tests {
             _source: &'source [u8],
         ) -> Result<ParsedSource<'source>, IdenteditError> {
             unreachable!("Provider lookup does not parse files")
-        }
-
-        fn supports_syntax_validation(&self) -> bool {
-            false
         }
 
         fn can_handle(&self, path: &Path) -> bool {

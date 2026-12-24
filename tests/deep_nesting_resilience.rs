@@ -1,89 +1,52 @@
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Output};
+mod common;
 
-use serde_json::Value;
-use tempfile::Builder;
-
-fn run_read(kind: &str, file: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_identedit"))
-        .args([
-            "read",
-            "--json",
-            "--kind",
-            kind,
-            file.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("failed to run identedit binary")
-}
-
-fn parse_structured_output(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).expect("stdout should always be structured JSON")
-}
+use common::{failure, run_identedit, success};
+use std::fs;
 
 #[test]
-fn deeply_nested_json_select_never_panics() {
-    for depth in [
-        16usize, 64, 128, 256, 384, 768, 1024, 1536, 2048, 3072, 4096,
-    ] {
-        let mut temp_file = Builder::new()
-            .suffix(".json")
-            .tempfile()
-            .expect("temp json file should be created");
-        let source = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
-        temp_file
-            .write_all(source.as_bytes())
-            .expect("nested json fixture write should succeed");
-
-        let output = run_read("array", temp_file.path());
-        let response = parse_structured_output(&output);
-        if output.status.success() {
-            assert_eq!(
-                response["summary"]["files_scanned"], 1,
-                "select should report one scanned file at depth {depth}"
-            );
-        } else {
-            let error_type = response["error"]["type"]
-                .as_str()
-                .expect("error.type should be a string");
-            assert!(
-                matches!(error_type, "parse_failure" | "invalid_request"),
-                "unexpected error type for nested JSON depth {depth}: {error_type}"
-            );
-        }
-    }
-}
-
-#[test]
-fn deeply_nested_python_select_never_panics() {
-    for depth in [
-        16usize, 64, 128, 256, 384, 768, 1024, 1536, 2048, 3072, 4096,
-    ] {
-        let mut temp_file = Builder::new()
-            .suffix(".py")
-            .tempfile()
-            .expect("temp python file should be created");
-        let source = format!("value = {}1{}\n", "(".repeat(depth), ")".repeat(depth));
-        temp_file
-            .write_all(source.as_bytes())
-            .expect("nested python fixture write should succeed");
-
-        let output = run_read("module", temp_file.path());
-        let response = parse_structured_output(&output);
-        if output.status.success() {
-            assert_eq!(
-                response["summary"]["files_scanned"], 1,
-                "select should report one scanned file at depth {depth}"
-            );
-        } else {
-            let error_type = response["error"]["type"]
-                .as_str()
-                .expect("error.type should be a string");
-            assert!(
-                matches!(error_type, "parse_failure" | "invalid_request"),
-                "unexpected error type for nested Python depth {depth}: {error_type}"
-            );
+fn deep_configuration_and_code_traversal_never_panics() {
+    let directory = tempfile::tempdir().unwrap();
+    for depth in [16, 64, 128, 256, 384, 768, 1024, 1536, 2048, 3072, 4096] {
+        for (name, kind, source, count) in [
+            (
+                "deep.json",
+                "element",
+                format!("{}0{}", "[".repeat(depth), "]".repeat(depth)),
+                depth,
+            ),
+            (
+                "deep.py",
+                "module",
+                format!("value = {}1{}\n", "(".repeat(depth), ")".repeat(depth)),
+                1,
+            ),
+        ] {
+            let file = directory.path().join(name);
+            fs::write(&file, source).unwrap();
+            let output = run_identedit(&[
+                "read",
+                "--json",
+                "--list",
+                "--kind",
+                kind,
+                file.to_str().unwrap(),
+            ]);
+            if output.status.success() {
+                assert_eq!(
+                    success(output)["files"][0]["match_count"],
+                    count,
+                    "{name} at depth {depth}"
+                );
+            } else {
+                let result = failure(output);
+                assert!(
+                    matches!(
+                        result["error"]["type"].as_str(),
+                        Some("parse_failure" | "invalid_request")
+                    ),
+                    "{name} at depth {depth}: {result}"
+                );
+            }
         }
     }
 }

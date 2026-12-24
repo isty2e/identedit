@@ -2,7 +2,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use super::{patch_json, read, rejected, run_identedit, run_identedit_with_stdin};
+use super::{read, rejected, run_identedit, run_identedit_with_stdin, write_json};
 
 #[test]
 fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
@@ -12,12 +12,11 @@ fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
     let source = "class A:\r\n    def f(self): pass\r\nclass B:\r\n    def f(self): pass\r\n";
     fs::write(path, source).unwrap();
     let page = read(&[
-        "--mode",
-        "node",
+        "--list",
         "--kind",
         "function_definition",
-        "--limit",
-        "2",
+        "--lines",
+        "1-2",
         path,
     ]);
     let base = &page["files"][0]["base"];
@@ -46,14 +45,14 @@ fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
 
     let output = run_identedit_with_stdin(
         &[
-            "guarded",
-            "patch",
+            "write",
             path,
             "--base",
             base.as_str().unwrap(),
             "--reference",
             "-",
             "--replace",
+            "--text",
             "def g(self):\n        pass",
         ],
         &reference.to_string(),
@@ -76,8 +75,7 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
     let source = "# α12\r\ndef foo():\r\n    # α34\r\n    return 'α56'\r\n";
     fs::write(path, source).unwrap();
     let output = run_identedit(&[
-        "guarded",
-        "patch",
+        "write",
         path,
         "--current",
         "--kind",
@@ -86,7 +84,7 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
         "fo*",
         "--scoped-regex",
         r"(α)(?P<num>\d+)",
-        "--scoped-replacement",
+        "--text",
         "$num:$1",
     ]);
     assert!(output.status.success(), "{output:?}");
@@ -111,14 +109,14 @@ fn identical_bytes_do_not_determine_observation_scope() {
     let [from, to] = ["a.py", "b.py"].map(|name| dir.path().join(name));
     let source = "def f(): pass";
     fs::write(&from, source).unwrap();
-    let base = &read(&["--mode", "base", from.to_str().unwrap()])["files"][0]["base"];
+    let base = &read(&["--base-only", from.to_str().unwrap()])["files"][0]["base"];
     for (target, scope) in [
         (json!({"symbol":"f"}), "structural"),
         (json!({"lines":[1,1]}), "out_of_scope"),
     ] {
         fs::write(&from, source).unwrap();
         fs::write(&to, "").unwrap();
-        let result = patch_json(&json!({"version":1, "files":[
+        let result = write_json(&json!({"version":1, "files":[
             {"file":from,"base":base,"edits":[{"target":target, "op":{
                 "type":"move","destination":1,"gap":{"boundary":"end"}
             }}]},
@@ -145,7 +143,7 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
     let path = file.to_str().unwrap();
     let source = "def f():\r\n    pass\r\n  # next\r\nx";
     fs::write(path, source).unwrap();
-    let page = read(&["--mode", "line", "--anchors", path]);
+    let page = read(&["--show-anchors", path]);
     let base = page["files"][0]["base"].as_str().unwrap();
     let anchors = &page["files"][0]["anchors"];
     let [first, last, next, eof] = [0, 1, 2, 3].map(|i| anchors[i].as_str().unwrap());
@@ -156,7 +154,7 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
             "\r\n  # next\r\nxdef f():\r\n    pass",
         ),
         (
-            &["--lines", "1", "2"],
+            &["--lines", "1-2"],
             json!({"lines":[1,2]}),
             "  # next\r\nx\r\ndef f():\r\n    pass",
         ),
@@ -164,7 +162,7 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
         fs::write(path, source).unwrap();
         let output = run_identedit(
             &[
-                &["guarded", "patch", path, "--base", base][..],
+                &["write", path, "--base", base][..],
                 flags,
                 &["--move-after", "4"],
             ]
@@ -173,7 +171,7 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
         fs::write(path, source).unwrap();
-        patch_json(
+        write_json(
             &json!({"version":1,"files":[{"file":path,"base":base,"edits":[
                 {"target":target,"op":{"type":"move","destination":0,"gap":{"after":{"lines":[4,4]}}}}
             ]}]}),
@@ -186,12 +184,17 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
             "\r\ndef f():\r\n    pass  # next\r\nx",
         ),
         (
-            &["--anchors", first, last, "--move-before", eof],
+            &[
+                "--anchors",
+                &format!("{first}-{last}"),
+                "--move-before",
+                eof,
+            ],
             "  # next\r\ndef f():\r\n    pass\r\nx",
         ),
     ] {
         fs::write(path, source).unwrap();
-        let output = run_identedit(&[&["guarded", "patch", path, "--current"][..], flags].concat());
+        let output = run_identedit(&[&["write", path, "--current"][..], flags].concat());
         assert!(output.status.success(), "{output:?}");
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
     }
@@ -203,7 +206,7 @@ fn line_moves_reject_code_only_options_and_their_own_edges_before_writing() {
     let path = dir.path().join("example.py");
     let source = "def f(): pass\n# keep\nx";
     fs::write(&path, source).unwrap();
-    let page = read(&["--mode", "base", path.to_str().unwrap()]);
+    let page = read(&["--base-only", path.to_str().unwrap()]);
     let op = json!({"type":"move","destination":0,"gap":{"boundary":"start"}});
     let request = |op: &Value| {
         json!({"version":1,"files":[{"file":path,"base":page["files"][0]["base"],"edits":[
@@ -227,7 +230,7 @@ fn line_moves_reject_code_only_options_and_their_own_edges_before_writing() {
         json!([{"input":0,"pointer":"/files/0/edits/0"}])
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
-    patch_json(&request(&op));
+    write_json(&request(&op));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         "x\ndef f(): pass\n# keep"
@@ -242,13 +245,7 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
     let source = "cat <<EOF\nEOF\ntrue\n";
     fs::write(&script, source).unwrap();
     fs::write(&code, "def f(): pass\n").unwrap();
-    let page = read(&[
-        "--mode",
-        "node",
-        "--kind",
-        "heredoc_body",
-        script.to_str().unwrap(),
-    ]);
+    let page = read(&["--list", "--kind", "heredoc_body", script.to_str().unwrap()]);
     let file = &page["files"][0];
     let empty = json!({"reference":file["nodes"][0]["reference"]});
     let bad = json!({"version":1,"files":[{"file":script,"base":file["base"],"edits":[
@@ -261,7 +258,7 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
             "type":"move","destination":1,"gap":{"after":empty},"suffix":"\n"}}]},
         {"file":script,"base":file["base"],"edits":[]}
     ]});
-    let receipt = patch_json(&request);
+    let receipt = write_json(&request);
     assert_eq!(receipt["change_count"], 2);
     let rows = receipt["file_effects"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -351,7 +348,7 @@ fn rename_and_member_edits_resolve_on_one_original_in_either_order() {
     for edits in [[&rename, &member], [&member, &rename]] {
         fs::write(&file, "class A:\n    def f(self): pass\n").unwrap();
         let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":edits}]});
-        patch_json(&request);
+        write_json(&request);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "class B:\n    def g(self): pass\n"
@@ -366,7 +363,7 @@ fn a_match_conflicts_with_the_same_node_through_an_alias_in_input_order() {
     let alias = dir.path().join("./example.py");
     let source = "def f(): return 1\n";
     fs::write(&file, source).unwrap();
-    let page = read(&["--mode", "node", "--symbol", "f", file.to_str().unwrap()]);
+    let page = read(&["--symbol", "f", file.to_str().unwrap()]);
     let selected = &page["files"][0];
     let mut files = vec![json!({"file":file,"base":"current","edits":[]}); 11];
     files[2]["edits"] = json!([{"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":"1","replacement":"2"}}]);
@@ -394,10 +391,10 @@ fn incomplete_pairs_cannot_be_ignored_in_favor_of_a_different_edit() {
     for flags in [
         &["--symbol", "f", "--name", "other", "--delete"][..],
         &["--kind", "function_definition", "--delete"],
-        &["--symbol", "f", "--scoped-replacement", "text", "--delete"],
+        &["--symbol", "f", "--text", "text", "--delete"],
         &["--symbol", "f", "--scoped-regex", "pass"],
     ] {
-        let output = run_identedit(&[&["guarded", "patch", path, "--current"][..], flags].concat());
+        let output = run_identedit(&[&["write", path, "--current"][..], flags].concat());
         assert!(!output.status.success(), "{flags:?}");
         assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
@@ -411,13 +408,7 @@ fn structural_failures_never_commit_valid_siblings_or_fall_back_to_raw_ranges() 
     let config = dir.path().join("settings.json");
     fs::write(&other, "keep").unwrap();
     fs::write(&config, r#"{"a":1}"#).unwrap();
-    let page = read(&[
-        "--mode",
-        "node",
-        "--kind",
-        "member",
-        config.to_str().unwrap(),
-    ]);
+    let page = read(&["--list", "--kind", "member", config.to_str().unwrap()]);
     let source = "def f(): return 1\n";
     fs::write(&file, source).unwrap();
     let request = |entry: Value| {

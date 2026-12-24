@@ -4,11 +4,15 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn patch(root: &Path, args: &[&str], preview: bool) -> String {
+fn edit(root: &Path, args: &[&str], preview: bool) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
-    command.current_dir(root).arg("patch").args(args);
+    command
+        .current_dir(root)
+        .arg(if preview { "preview" } else { "write" })
+        .arg("--current")
+        .args(args);
     if preview {
-        command.args(["--dry-run", "--diff", "--color", "never"]);
+        command.args(["--diff", "--color", "never"]);
     }
     let output = command.output().unwrap();
     assert!(
@@ -25,9 +29,16 @@ fn line_preview_is_compact_and_preserves_surrounding_context() {
     let source = (1..=100).map(|n| format!("line {n}\n")).collect::<String>();
     fs::write(root.path().join("sample.txt"), &source).unwrap();
     let anchor = format!("50:{}", common::compute_line_hash("line 50"));
-    let diff = patch(
+    let diff = edit(
         root.path(),
-        &["sample.txt", "--at", &anchor, "--replace", "changed"],
+        &[
+            "sample.txt",
+            "--anchors",
+            &anchor,
+            "--replace",
+            "--text",
+            "changed",
+        ],
         true,
     );
     assert!(diff.contains("@@ -47,7 +47,7 @@"), "{diff}");
@@ -52,9 +63,10 @@ fn node_preview_exposes_the_actual_indentation_not_just_the_node_span() {
         "--symbol",
         "Processor.run",
         "--replace",
+        "--text",
         "    def run(self):\n            return 2",
     ];
-    let diff = patch(root.path(), &args, true);
+    let diff = edit(root.path(), &args, true);
     assert!(diff.contains("-    def run(self):\n"), "{diff}");
     assert!(diff.contains("+        def run(self):\n"), "{diff}");
     assert!(diff.contains("+            return 2\n"), "{diff}");
@@ -62,7 +74,7 @@ fn node_preview_exposes_the_actual_indentation_not_just_the_node_span() {
         fs::read_to_string(root.path().join("sample.py")).unwrap(),
         source
     );
-    patch(root.path(), &args, false);
+    edit(root.path(), &args, false);
     assert_eq!(
         fs::read_to_string(root.path().join("sample.py")).unwrap(),
         "class Processor:\n        def run(self):\n            return 2\n"
@@ -74,9 +86,16 @@ fn preview_marks_missing_final_newlines_and_keeps_cr_bytes() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("sample.txt"), "a\r\nb").unwrap();
     let anchor = format!("2:{}", common::compute_line_hash("b"));
-    let diff = patch(
+    let diff = edit(
         root.path(),
-        &["sample.txt", "--at", &anchor, "--replace", "B"],
+        &[
+            "sample.txt",
+            "--anchors",
+            &anchor,
+            "--replace",
+            "--text",
+            "B",
+        ],
         true,
     );
     assert!(diff.contains(" a\r\n"), "{diff:?}");
@@ -92,20 +111,137 @@ fn unchanged_line_preview_is_empty() {
     fs::write(root.path().join("sample.txt"), "same\n").unwrap();
     let anchor = format!("1:{}", common::compute_line_hash("same"));
     assert!(
-        patch(
+        edit(
             root.path(),
-            &["sample.txt", "--at", &anchor, "--replace", "same"],
+            &[
+                "sample.txt",
+                "--anchors",
+                &anchor,
+                "--replace",
+                "--text",
+                "same"
+            ],
             true
         )
         .is_empty()
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication() {
+    use common::{failure, success};
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let name = "base\tother";
+    for file in ["a", "base", name] {
+        fs::write(root.join(file), "old\n").unwrap();
+    }
+    let insert = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"new\n"}});
+    let request = json!({"version":1,"files":[
+        {"file":"a","base":"current","edits":[insert]},
+        {"file":name,"base":"current","edits":[insert]}
+    ]});
+    fs::write(root.join("request"), request.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let plan = success(run(&["plan", "--request", "request", "-o", "plan"]));
+    let digest = plan["plan_digest"].as_str().unwrap();
+    for args in [
+        &["preview", "--request", "request"][..],
+        &["write", "--request", "request", "--save-inverse", "undo"],
+        &[
+            "apply",
+            "plan",
+            "--expect",
+            digest,
+            "--save-inverse",
+            "undo",
+        ],
+    ] {
+        let error = failure(run(args));
+        assert_eq!(error["status"], "rejected");
+        assert_eq!(error["error"]["type"], "invalid_request");
+        assert_eq!(error["error"]["origins"][0]["file"], name);
+        assert!(error.get("diff").is_none());
+    }
+    for (source, path) in [("--request", "request"), ("--plan", "plan")] {
+        let result = run(&["preview", source, path, "--diff"]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert_eq!(error["error"]["type"], "invalid_request");
+    }
+    assert!(!root.join("undo").exists());
+    for file in ["a", "base", name] {
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"old\n");
+    }
+
+    let commit = success(run(&[
+        "apply",
+        "plan",
+        "--expect",
+        digest,
+        "--no-diff",
+        "--save-inverse",
+        "undo",
+    ]));
+    assert!(commit.get("diff").is_none());
+    assert_eq!(commit["file_effects"][1]["file"], name);
+    for file in ["a", name] {
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"old\nnew\n");
+    }
+    assert_eq!(fs::read(root.join("base")).unwrap(), b"old\n");
+    let undo = commit["inverse"]["plan_digest"].as_str().unwrap();
+    success(run(&["apply", "undo", "--expect", undo, "--no-diff"]));
+    assert_eq!(fs::read(root.join(name)).unwrap(), b"old\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_changed_bytes_need_a_header_and_it_uses_the_first_spelling() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("check\tbinary"), [0xff]).unwrap();
+    fs::write(root.join(" name"), "old\n").unwrap();
+    let anchor = format!("1:{}", common::compute_line_hash("old"));
+    let preview = |first: &str, edit: &str, text: &str| {
+        let request = json!({"version":1,"files":[
+            {"file":"check\tbinary","base":"current","edits":[]},
+            {"file":first,"base":"current","edits":[]},
+            {"file":edit,"base":"current","edits":[{
+                "target":{"anchors":[anchor,anchor]},"op":{"type":"replace","text":text}
+            }]}
+        ]});
+        fs::write(root.join("request"), request.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .current_dir(root)
+            .args(["preview", "--request", "request"])
+            .output()
+            .unwrap()
+    };
+    let unchanged = common::success(preview(" name", "./ name", "old"));
+    assert_eq!(unchanged["diff"]["text"], "");
+    let error = common::failure(preview(" name", "./ name", "new"));
+    assert_eq!(error["error"]["origins"][0]["file"], " name");
+    let safe = common::success(preview("./ name", " name", "new"));
+    let diff = safe["diff"]["text"].as_str().unwrap();
+    assert!(diff.starts_with("--- ./ name\t\n+++ ./ name\t\n"));
+}
+
 #[test]
 fn colored_cli_diff_has_identical_line_endings_to_plain_output() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("sample.txt");
-    let ansi = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
     let anchor = format!("1:{}", common::compute_line_hash("old"));
     for source in ["old\n", "old\r\n", "old"] {
         fs::write(&file, source).unwrap();
@@ -113,13 +249,14 @@ fn colored_cli_diff_has_identical_line_endings_to_plain_output() {
             let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
                 .current_dir(root.path())
                 .args([
-                    "patch",
+                    "preview",
+                    "--current",
                     "sample.txt",
-                    "--at",
+                    "--anchors",
                     &anchor,
                     "--replace",
+                    "--text",
                     "new",
-                    "--dry-run",
                     "--diff",
                     "--color",
                     color,
@@ -135,7 +272,11 @@ fn colored_cli_diff_has_identical_line_endings_to_plain_output() {
         };
         let plain = render("never");
         let colored = render("always");
-        assert_eq!(ansi.replace_all(&colored, ""), plain, "{source:?}");
+        assert!(colored.contains("\x1b["));
+        let stripped = ["\x1b[31m", "\x1b[32m", "\x1b[36m", "\x1b[0m"]
+            .into_iter()
+            .fold(colored.clone(), |text, sequence| text.replace(sequence, ""));
+        assert_eq!(stripped, plain, "{source:?}");
         assert!(!colored.contains("\n\x1b[0m"));
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
     }
@@ -151,49 +292,20 @@ fn config_preview_shows_only_the_local_json_member_insertion() {
         "sample.json",
         "--config-path",
         "alpha.enabled",
-        "--set-value",
+        "--replace-or-create",
+        "--text",
         "true",
-        "--create-missing",
     ];
-    let diff = patch(root.path(), &args, true);
+    let diff = edit(root.path(), &args, true);
     assert!(diff.contains("-{\"zeta\": 1, \"alpha\": {}}\n"), "{diff}");
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    patch(root.path(), &args, false);
+    edit(root.path(), &args, false);
     let updated = fs::read_to_string(&file).unwrap();
     assert_eq!(updated, "{\"zeta\": 1, \"alpha\": {\"enabled\":true}}\n");
     for line in updated.split_inclusive('\n') {
         assert!(diff.contains(&format!("+{line}")), "{diff}");
     }
     assert_eq!(diff.lines().count(), 5, "{diff}");
-}
-
-#[test]
-fn repaired_line_preview_uses_the_current_full_file_snapshot() {
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("sample.txt");
-    let before = "added\nfirst\ntarget\nlast\n";
-    fs::write(&file, before).unwrap();
-    let anchor = format!("2:{}", common::compute_line_hash("target"));
-    let args = [
-        "sample.txt",
-        "--at",
-        &anchor,
-        "--replace",
-        "changed",
-        "--auto-repair",
-    ];
-    let diff = patch(root.path(), &args, true);
-    assert!(diff.contains("@@ -1,4 +1,4 @@"), "{diff}");
-    assert!(
-        diff.contains(" added\n first\n-target\n+changed\n last\n"),
-        "{diff}"
-    );
-    assert_eq!(fs::read_to_string(&file).unwrap(), before);
-    patch(root.path(), &args, false);
-    assert_eq!(
-        fs::read_to_string(&file).unwrap(),
-        "added\nfirst\nchanged\nlast\n"
-    );
 }
 
 #[test]
@@ -205,13 +317,14 @@ fn large_node_preview_keeps_distant_changes_separate() {
     let replacement = source
         .replace("first = 1", "first = 10")
         .replace("last = 2", "last = 20");
-    let diff = patch(
+    let diff = edit(
         root.path(),
         &[
             "sample.py",
             "--symbol",
             "sample",
             "--replace",
+            "--text",
             replacement.trim_end_matches('\n'),
         ],
         true,
@@ -250,13 +363,13 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
         "\u{feff}é\n終",
     ] {
         for insert in ["x", "x\n", "\r\n", "x\ry\n終"] {
-            for target in ["file-start", "file-end"] {
+            for target in ["start", "end"] {
                 assert_external_round_trip(
                     &tool,
                     is_gnu,
                     "sample file.txt",
                     before,
-                    &["--at", target, "--insert", insert],
+                    &["--boundary", target, "--insert", "--text", insert],
                 );
             }
         }
@@ -270,6 +383,7 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
             "--symbol",
             "Processor.run",
             "--replace",
+            "--text",
             "    def run(self):\n            return 2",
         ],
     );
@@ -281,9 +395,9 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
         &[
             "--config-path",
             "alpha.enabled",
-            "--set-value",
+            "--replace-or-create",
+            "--text",
             "true",
-            "--create-missing",
         ],
     );
     for before in ["old\n", "old\r\n", "a\rold\nc", "old"] {
@@ -296,41 +410,27 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
             is_gnu,
             "sample.txt",
             before,
-            &["--at", &anchor, "--replace", "new"],
+            &["--anchors", &anchor, "--replace", "--text", "new"],
         );
         assert_external_round_trip(
             &tool,
             is_gnu,
             "sample.txt",
             before,
-            &["--at", &anchor, "--delete"],
+            &["--anchors", &anchor, "--delete"],
         );
     }
     assert_external_round_trip(
         &tool,
         is_gnu,
-        "sample.yaml",
-        "# config\nservice:\n  retries: 1 # keep\n",
-        &["--config-path", "service.retries", "--set-value", "3"],
-    );
-    assert_external_round_trip(
-        &tool,
-        is_gnu,
         "sample.toml",
         "# config\n[service]\nretries = 1 # keep\n",
-        &["--config-path", "service.retries", "--set-value", "3"],
-    );
-    assert_external_round_trip(
-        &tool,
-        is_gnu,
-        "sample.txt",
-        "added\nfirst\ntarget\nlast\n",
         &[
-            "--at",
-            &format!("2:{}", common::compute_line_hash("target")),
+            "--config-path",
+            "service.retries",
             "--replace",
-            "changed",
-            "--auto-repair",
+            "--text",
+            "3",
         ],
     );
     let source = large_function();
@@ -346,6 +446,7 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
             "--symbol",
             "sample",
             "--replace",
+            "--text",
             replacement.trim_end_matches('\n'),
         ],
     );
@@ -355,9 +456,10 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
         "nested/sample.txt",
         "old\r\n",
         &[
-            "--at",
+            "--anchors",
             &format!("1:{}", common::compute_line_hash("old")),
             "--replace",
+            "--text",
             "new",
         ],
     );
@@ -380,9 +482,9 @@ fn assert_external_round_trip(
     let args: Vec<_> = std::iter::once(name)
         .chain(options.iter().copied())
         .collect();
-    let diff = patch(root.path(), &args, true);
+    let diff = edit(root.path(), &args, true);
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
-    patch(root.path(), &args, false);
+    edit(root.path(), &args, false);
     let expected = fs::read(&file).unwrap();
     for binary in [false, true].into_iter().filter(|binary| !binary || is_gnu) {
         fs::write(&file, before).unwrap();
@@ -433,34 +535,45 @@ fn external_patch_replays_apply_preview_and_committed_diff() {
     for (name, source) in originals {
         fs::write(root.path().join(name), source).unwrap();
     }
-    let request = json!({"command":"edit","files":originals.iter().map(|(name,_)| json!({"file":name,"operations":[{"target":{"type":"symbol","name":"first"},"op":{"type":"replace","new_text":"def first():\n    return 9"}}]})).collect::<Vec<_>>()});
-    let execute = |args: &[&str], input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_identedit"))
+    let request = json!({"version":1,"files": originals.iter().map(|(name,_)| json!({
+        "file":name,"base":"current","edits":[{"target":{"symbol":"first"},
+        "op":{"type":"replace","text":"def first():\n    return 9"}}]
+    })).collect::<Vec<_>>()});
+    fs::write(root.path().join("request.json"), request.to_string()).unwrap();
+    let execute = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(root.path())
             .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .output()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
-    let plan = execute(&["edit", "--json"], &request.to_string());
-    let preview = execute(&["apply", "--dry-run", "--diff", "--color", "never"], &plan);
-    let committed: Value = serde_json::from_str(&execute(&["apply"], &plan)).unwrap();
+    let saved: Value = serde_json::from_str(&execute(&[
+        "plan",
+        "--request",
+        "request.json",
+        "-o",
+        "change.plan",
+    ]))
+    .unwrap();
+    let digest = saved["plan_digest"].as_str().unwrap();
+    let preview = execute(&[
+        "preview",
+        "--plan",
+        "change.plan",
+        "--expect",
+        digest,
+        "--diff",
+        "--color",
+        "never",
+    ]);
+    for (name, source) in originals {
+        assert_eq!(fs::read_to_string(root.path().join(name)).unwrap(), source);
+    }
+    let committed: Value =
+        serde_json::from_str(&execute(&["apply", "change.plan", "--expect", digest])).unwrap();
+    assert_eq!(committed["plan_digest"], digest);
     assert_eq!(committed["diff"]["text"], preview);
     let expected: Vec<_> = originals
         .iter()

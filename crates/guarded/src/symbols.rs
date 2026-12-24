@@ -53,10 +53,6 @@ impl<'a> QualifiedNames<'a> {
         }
     }
 
-    pub fn entries(&self) -> &[Entry<'a>] {
-        &self.entries
-    }
-
     pub fn qualify(&self, target: Entry<'_>) -> String {
         let upper = self
             .entries

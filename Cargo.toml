@@ -5,7 +5,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 
 [workspace.dependencies]
 identedit-common = { path = "crates/common" }
@@ -17,7 +17,6 @@ libc = "0.2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-serde_yaml = "0.9"
 tempfile = "3"
 thiserror = "2"
 toml = "0.8"
@@ -37,31 +36,14 @@ edition.workspace = true
 rust-version.workspace = true
 autolib = false
 
-[features]
-# Exercise the candidate protocol without switching the installed commands.
-guarded = []
-
 [dependencies]
 identedit-common.workspace = true
 identedit-guarded = { path = "crates/guarded" }
-blake3.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-tree-sitter.workspace = true
-tree-sitter-python.workspace = true
-glob.workspace = true
-libc.workspace = true
-regex.workspace = true
-serde_yaml.workspace = true
-toml.workspace = true
-miette = { version = "7", features = ["fancy"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
 fs2.workspace = true
-proptest.workspace = true
 tempfile.workspace = true

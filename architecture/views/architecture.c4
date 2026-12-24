@@ -1,8 +1,8 @@
 views {
   view index {
-    title '00 · Identedit · Guarded editing proposal'
+    title '00 · Identedit · Guarded editing'
     description '''
-      Proposed data flow, not the installed CLI. Open a boundary, then use the top-right details icon on a model for fields and constraints.
+      Data flow in the source build. Open a boundary, then use the top-right details icon on a model for fields and constraints.
       Blue: caller data. Slate: local values. Amber: plan data. Green: live execution.
     '''
     include source, requests, composition, plans, execution, reports

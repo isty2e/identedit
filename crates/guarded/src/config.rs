@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use tree_sitter::Tree;
 
@@ -19,48 +20,150 @@ mod settings;
 mod validate;
 
 type Write = ResolvedWrite<String>;
-type Changes = BTreeMap<Option<usize>, (EditPosition, Change)>;
 
-enum Change {
-    Replace(String),
-    Delete,
-    Append(String),
-    Create {
-        path: Vec<PathToken>,
-        first: usize,
-        text: String,
-    },
+#[derive(Default)]
+struct Changes<'a> {
+    entries: BTreeMap<usize, (EditSource<'a>, Change<'a>)>,
+    // The same missing key is independent under different original parents.
+    additions: BTreeMap<Option<usize>, BTreeMap<&'a str, Addition<'a>>>,
 }
 
-fn bind(
-    resolver: &Resolver<'_>,
-    address: Address,
-    op: NodeOp,
-) -> Result<(Option<usize>, Change), IdenteditError> {
-    if let NodeOp::ReplaceOrCreate(text) = op {
-        let Address::ConfigPath(query) = address else {
-            return Err(invalid("Creation requires a path"));
-        };
-        return Ok(match resolver.config_lookup(&query, true)? {
-            Lookup::Hit(id) => (Some(id), Change::Replace(text)),
-            Lookup::Missing { parent, first } => (
-                parent,
-                Change::Create {
-                    path: query.path,
-                    first,
-                    text,
-                },
-            ),
-        });
+struct Addition<'a> {
+    source: EditSource<'a>,
+    suffix: &'a [PathToken],
+    at: usize,
+}
+
+impl Changes<'_> {
+    fn new_entries(&self) -> impl Iterator<Item = (Option<usize>, &Addition<'_>)> {
+        self.additions
+            .iter()
+            .flat_map(|(&parent, group)| group.values().map(move |addition| (parent, addition)))
     }
-    let id = resolver.index(&address)?;
-    let change = match op {
-        NodeOp::Replace(text) => Change::Replace(text),
-        NodeOp::Delete => Change::Delete,
-        NodeOp::Append(text) => Change::Append(text),
-        _ => return Err(invalid("Unsupported operation on a configuration entry")),
-    };
-    Ok((Some(id), change))
+
+    fn additions_at(&self, parent: Option<usize>) -> impl Iterator<Item = &Addition<'_>> {
+        self.additions
+            .get(&parent)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+    }
+}
+
+struct ChangedPart<'a> {
+    write: &'a Write,
+    output: Range<usize>,
+}
+
+#[derive(Default)]
+struct Contributions<'a> {
+    payloads: BTreeMap<EditPosition, Range<usize>>,
+    changed: Vec<ChangedPart<'a>>,
+}
+
+struct EditSource<'a> {
+    position: EditPosition,
+    address: &'a Address,
+}
+
+impl EditSource<'_> {
+    fn error(&self, mut error: IdenteditError) -> IdenteditError {
+        if let Address::ConfigPath(query) = self.address
+            && let IdenteditError::InvalidRequest { message }
+            | IdenteditError::Common(identedit_common::Error::InvalidRequest { message }) =
+                &mut error
+        {
+            *message = format!("Config path {query}: {message}");
+        }
+        error.with_origins([self.position.origin()])
+    }
+}
+
+enum Change<'a> {
+    Replace(&'a str),
+    Delete,
+    Append(&'a str),
+}
+
+fn bind<'a>(
+    doc: &Document<'_>,
+    resolver: &Resolver<'_>,
+    nodes: &'a [(EditPosition, Address, NodeOp)],
+    writes: &mut Vec<Write>,
+) -> Result<Changes<'a>, IdenteditError> {
+    let mut changes = Changes::default();
+    for (position, address, op) in nodes {
+        let source = EditSource {
+            position: *position,
+            address,
+        };
+        let locate = |e| source.error(e);
+        let (id, change) = if let NodeOp::ReplaceOrCreate(text) = op {
+            let Address::ConfigPath(query) = address else {
+                return Err(locate(invalid("Creation requires a path")));
+            };
+            match resolver.config_lookup(query).map_err(locate)? {
+                Lookup::Hit(id) => (id, Change::Replace(text)),
+                Lookup::Missing { parent, first } => {
+                    let suffix = &query.path[first..];
+                    let [PathToken::Key(key), ..] = suffix else {
+                        return Err(locate(invalid("Creation requires a missing key")));
+                    };
+                    if changes.additions.is_empty() {
+                        doc.check_creation_source().map_err(locate)?;
+                    }
+                    let (at, fragment) = doc
+                        .create(parent, &query.path, first, text)
+                        .map_err(locate)?;
+                    let addition = Addition { source, suffix, at };
+                    if let Some(other) = changes
+                        .additions
+                        .entry(parent)
+                        .or_default()
+                        .insert(key, addition)
+                    {
+                        return Err(conflict(other.source.position, *position, at));
+                    }
+                    writes.push(Write::literal(*position, at..at, fragment));
+                    continue;
+                }
+            }
+        } else {
+            let id = resolver.index(address).map_err(locate)?;
+            let change = match op {
+                NodeOp::Replace(text) => Change::Replace(text),
+                NodeOp::Delete => Change::Delete,
+                NodeOp::Append(text) => Change::Append(text),
+                _ => {
+                    return Err(locate(invalid(
+                        "Unsupported operation on a configuration entry",
+                    )));
+                }
+            };
+            (id, change)
+        };
+        if let Some((other, _)) = changes.entries.insert(id, (source, change)) {
+            return Err(conflict(other.position, *position, 0));
+        }
+    }
+
+    let entries = doc.entries;
+    let parents = changes
+        .entries
+        .iter()
+        .map(|(&id, (src, _))| (entries.settings[id].parent, src));
+    let new_parents = changes
+        .new_entries()
+        .map(|(parent, addition)| (parent, &addition.source));
+    for (parent, source) in parents.chain(new_parents) {
+        for ancestor in std::iter::successors(parent, |&id| entries.settings[id].parent) {
+            if let Some((other, Change::Delete | Change::Replace(_))) =
+                changes.entries.get(&ancestor)
+            {
+                return Err(conflict(other.position, source.position, 0));
+            }
+        }
+    }
+    Ok(changes)
 }
 
 pub(super) fn resolve(
@@ -78,80 +181,60 @@ pub(super) fn resolve(
         format,
         tree,
     };
-    let mut changes = Changes::new();
-    for (pos, address, op) in nodes {
-        let (target, change) =
-            bind(&resolver, address, op).map_err(|e| e.with_origins([pos.origin()]))?;
-        if let Some((other, _)) = changes.insert(target, (pos, change)) {
-            return Err(conflict(other, pos, 0));
-        }
-    }
-    for (&target, (pos, _)) in &changes {
-        let Some(id) = target else { continue };
-        for ancestor in entries.ancestors(id) {
-            if let Some((other, Change::Delete | Change::Replace(_))) = changes.get(&Some(ancestor))
-            {
-                return Err(conflict(*other, *pos, 0));
-            }
-        }
-    }
-
     let mut writes = Vec::new();
-    let mut appends = BTreeMap::new();
-    for (&target, (pos, change)) in &changes {
-        let locate = |e: IdenteditError| e.with_origins([pos.origin()]);
-        if let Some(id) = target {
-            doc.check_target(id).map_err(locate)?;
-            if entries.settings[id].parent.is_none()
-                && matches!(change, Change::Replace(_) | Change::Delete)
-            {
-                return Err(locate(invalid("A document root has no parent entry")));
-            }
+    let changes = bind(&doc, &resolver, &nodes, &mut writes)?;
+    let mut payload_offsets = BTreeMap::new();
+    for (&id, (source, change)) in &changes.entries {
+        let pos = source.position;
+        let locate = |e| source.error(e);
+        if entries.settings[id].parent.is_none()
+            && matches!(change, Change::Replace(_) | Change::Delete)
+        {
+            return Err(locate(invalid("A document root has no parent entry")));
         }
         let (range, replacement) = match change {
-            Change::Create { path, first, text } => doc.create(target, path, *first, text),
-            Change::Replace(text) => doc.replace(target.unwrap(), text),
+            Change::Replace(text) => {
+                let (range, replacement) = doc.replace(id, text).map_err(locate)?;
+                payload_offsets.insert((pos, range.start), 0);
+                (range, replacement)
+            }
             Change::Append(text) => {
-                let item = doc.append(target.unwrap(), text).map_err(locate)?;
+                let item = doc.append(id, text).map_err(locate)?;
                 if let Some(at) = item.comma {
-                    writes.push(Write::literal(*pos, at..at, ",".into()));
+                    writes.push(Write::literal(pos, at..at, ",".into()));
                 }
-                appends.insert(*pos, (item.at, item.value_start));
-                Ok((item.at..item.at, item.text))
+                payload_offsets.insert((pos, item.at), item.value_start);
+                (item.at..item.at, item.text)
             }
             Change::Delete => continue,
-        }
-        .map_err(locate)?;
-        writes.push(Write::literal(*pos, range, replacement));
+        };
+        writes.push(Write::literal(pos, range, replacement));
     }
     delete::expand(&doc, &changes, &mut writes);
     order_writes(&mut writes)?;
 
     // Check only the format contributions. The caller merges raw writes on the same original.
-    let mut ranges = BTreeMap::new();
+    let mut parts = Contributions::default();
     let output = render_parts(
         text,
         writes
             .iter()
             .map(|w| (w.span.clone(), w.replacement.as_str(), w)),
-        |write, span, _| {
-            let mut start = span.start;
-            if let Some(&(at, offset)) = appends.get(&write.position) {
-                if write.span.start != at {
-                    return;
-                }
-                start += offset;
+        |write, span, removed| {
+            if removed != write.replacement {
+                parts.changed.push(ChangedPart {
+                    write,
+                    output: span.start..span.end,
+                });
             }
-            ranges.insert(write.position, start..span.end);
+            if let Some(&offset) = payload_offsets.get(&(write.position, write.span.start)) {
+                parts
+                    .payloads
+                    .insert(write.position, span.start + offset..span.end);
+            }
         },
     )?;
-    validate::check(&doc, &changes, &output, &ranges).map_err(|e| {
-        if changes.len() == 1 {
-            e.with_origins([changes.values().next().unwrap().0.origin()])
-        } else {
-            e
-        }
-    })?;
+    validate::check(&doc, &changes, &output, &parts)?;
     Ok(writes
         .into_iter()
         .map(|w| ResolvedWrite::literal(w.position, w.span, Content::Edit(w.replacement)))

@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -78,18 +78,19 @@ impl Action {
     fn compose(
         edits: Option<BoundEdits<'_>>,
         fragments: &Fragments<'_>,
-    ) -> Result<Self, IdenteditError> {
+    ) -> Result<(Self, bool), IdenteditError> {
         let Some(edits) = edits else {
-            return Ok(Self::Check);
+            return Ok((Self::Check, false));
         };
         let text = edits.text;
         let (splices, reporting) = edits.compose(fragments)?;
-        let result = blake3::hash(render(text, &splices, None)?.as_bytes());
-        Ok(Self::Text {
+        let rendered = render(text, &splices, None)?;
+        let action = Self::Text {
             splices,
             reporting,
-            result,
-        })
+            result: blake3::hash(rendered.as_bytes()),
+        };
+        Ok((action, rendered != text))
     }
 }
 
@@ -164,8 +165,24 @@ impl<'a> SeenSources<'a> {
     }
 }
 
+enum BindFor {
+    Execution,
+    Publication,
+}
+
 impl FixedPlan {
     pub(crate) fn bind(inputs: Vec<Input>) -> Result<Self, IdenteditError> {
+        Self::compose(inputs, BindFor::Execution)
+    }
+
+    pub(crate) fn bind_and_publish(
+        inputs: Vec<Input>,
+        output: &Path,
+    ) -> Result<PublishedPlan<'_>, IdenteditError> {
+        Self::compose(inputs, BindFor::Publication)?.publish(output)
+    }
+
+    fn compose(inputs: Vec<Input>, purpose: BindFor) -> Result<Self, IdenteditError> {
         if inputs.is_empty() {
             return Err(invalid("Expected at least one edit request"));
         }
@@ -226,20 +243,25 @@ impl FixedPlan {
             bound.push((
                 first,
                 std::mem::take(&mut group.operands),
-                group.original.base,
+                &group.original,
                 edits,
             ));
         }
 
         let mut sources = BTreeMap::new();
-        for (first, aliases, base, edits) in bound {
-            let action = Action::compose(edits, &fragments).map_err(|e| first.source_error(e))?;
+        let mut changed_paths = Vec::new();
+        for (first, aliases, original, edits) in bound {
+            let (action, changed) =
+                Action::compose(edits, &fragments).map_err(|e| first.source_error(e))?;
+            if matches!(purpose, BindFor::Publication) && changed {
+                changed_paths.push(&original.binding.resolved);
+            }
             sources.insert(
                 first.binding.resolved.clone(),
                 PlannedSource {
                     first,
                     aliases,
-                    base,
+                    base: original.base,
                     action,
                 },
             );
@@ -251,6 +273,11 @@ impl FixedPlan {
         let mut seen = SeenSources::default();
         for source in plan.sources() {
             seen.check(source, None)?;
+        }
+        // Duplicate paths need both origins. Execution checks links on locked handles instead.
+        for path in changed_paths {
+            let source = &plan.sources[path];
+            source.with_source_origin(|| source.binding().check_plan_links())?;
         }
         Ok(plan)
     }
@@ -364,7 +391,8 @@ impl PlannedSource {
     }
 
     pub(crate) fn verify_input(&self, snapshot: &SourceSnapshot) -> Result<(), IdenteditError> {
-        if snapshot.binding != *self.binding() {
+        // One snapshot serves all spellings. The executor rechecks each operand separately.
+        if !snapshot.binding.same_location(self.binding()) {
             return Err(IdenteditError::changed(&self.binding().file));
         }
         if snapshot.base != self.base {

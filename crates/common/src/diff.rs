@@ -4,11 +4,24 @@ use std::path::Path;
 use clap::ValueEnum;
 use similar::{Algorithm, ChangeTag, DiffOp, capture_diff, group_diff_ops};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextPreview {
-    pub file: std::path::PathBuf,
-    pub before: String,
-    pub after: String,
+/// One unquoted filename field in a generated unified diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffPath<'a>(&'a str);
+
+impl<'a> DiffPath<'a> {
+    pub fn new(file: &'a Path) -> Option<Self> {
+        let name = file.to_str()?;
+        // Patch readers can strip edge spaces or interpret quotes as syntax.
+        // A tab would end the field and a newline would start another record.
+        if name.is_empty()
+            || name.starts_with([' ', '"'])
+            || name.ends_with([' ', '"'])
+            || name.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return None;
+        }
+        Some(Self(name))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -27,14 +40,12 @@ const CONTEXT_LINES: usize = 3;
 const MAX_ALIGNMENT_LINES: usize = 20_000;
 const MAX_ALIGNMENT_BYTES: usize = 8 * 1024 * 1024;
 
-pub fn render_text_diff(files: &[TextPreview], color: ColorMode) -> String {
-    files
-        .iter()
-        .map(|file| render_file_diff(&file.file, &file.before, &file.after, color))
-        .collect()
-}
-
-pub fn render_file_diff(file: &Path, before: &str, after: &str, color: ColorMode) -> String {
+pub fn render_file_diff(
+    DiffPath(file): DiffPath<'_>,
+    before: &str,
+    after: &str,
+    color: ColorMode,
+) -> String {
     if before == after {
         return String::new();
     }
@@ -51,11 +62,7 @@ pub fn render_file_diff(file: &Path, before: &str, after: &str, color: ColorMode
 
     let mut rendered = String::new();
     // A tab terminates the filename field, including names containing spaces.
-    rendered.push_str(&format!(
-        "--- {}\t\n+++ {}\t\n",
-        file.display(),
-        file.display()
-    ));
+    rendered.push_str(&format!("--- {file}\t\n+++ {file}\t\n"));
     for group in group_diff_ops(ops, CONTEXT_LINES) {
         let first = group.first().expect("a diff group is nonempty");
         let last = group.last().expect("a diff group is nonempty");

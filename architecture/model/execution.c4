@@ -12,6 +12,10 @@ model {
 
         Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch. Observations use these buffers but do not decide admission.
 
+        For each changed result, verify that the locked file has exactly one hard link. Reject a shared file or an inconclusive count before staging or saving an inverse. This also applies to saved plans, including undo.
+
+        If the requested result includes a diff, check the first spelling of every file whose bytes change. Bind a `DiffPath` to its checked buffers or reject the batch before staging or publishing an inverse. The plan stores the original spellings, not this view-specific check.
+
         If a commit will replace any target, require a usable identity for every locked source, including checks and unchanged text, before preparation. Preview and commits without replacements do not require this proof.
 
         For a commit requesting inverse output, use [[plans.inverse]] to collect text edits during rendering and carry over each verified check. Discard all contributions if any source fails. Preflight never publishes a plan.
@@ -36,7 +40,7 @@ model {
         - `lock: Shared(FileLock) | Exclusive(FileLock)`
         - `binding: &PlannedSource`
         - `originalIdentity: Known(LiveIdentity) | Unavailable`
-        - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions)`
+        - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions, diffPath?)`
 
         Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still require diagnostics.
 
@@ -51,7 +55,7 @@ model {
 
         Publish the requested inverse through [[plans.codec]] under the same locks. A no-op skips replacement preparation, not diagnostics or publication. Stop on any save error. On success keep the receipt, not the inverse plan, through installation or recovery.
 
-        If there are replacements, recheck the full [[execution.checked]] under the original locks: all spellings, live identities and complete versions. Finish with the first target. Repeat that check on each later target just before its turn. This does not provide a global snapshot.
+        If there are replacements, recheck the full [[execution.checked]] under the original locks: all spellings, live identities and complete versions. Recheck the link count only for changed files. Finish with the first target. Repeat that check on each later target just before its turn. This does not provide a global snapshot.
 
         Check each temporary name against its held file before rename. Record each visible replacement in [[execution.undo]] before directory sync. If rename reports an error, include the replacement only if the destination identifies the held file. On any failure, stop installing, discard unused preparations and recover the installed prefix.
       """
@@ -66,6 +70,8 @@ model {
         Borrow the original bytes, permissions and proposed bytes from the checked text. The staged handle follows the file across rename, preserving identity without granting exclusive access. The source lock stays on the old object.
 
         Unwind in reverse order. Exclusively lock the installed file at the bound location and verify its identity and proposed bytes before restoring. An unavailable lock or a failed comparison leaves the entry unresolved. Continue with independent restorations. A full inverse expects the entire result and cannot replace this log.
+
+        A new hard link or an unknown count alone does not block recovery. Restore the bytes at the bound path. Another name for the installed file can retain the edited bytes.
       """
     }
 

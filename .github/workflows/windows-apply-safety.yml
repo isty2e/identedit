@@ -8,6 +8,8 @@ on:
       - "Cargo.toml"
       - "crates/**"
       - "src/**"
+      - "tests/cutover.rs"
+      - "tests/common/**"
       - "tests/guarded.rs"
       - "tests/guarded/**"
   workflow_dispatch:
@@ -16,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  no-replace-move:
+  apply-safety:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -27,15 +29,11 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
-      - name: Test locked paths, moves, replacement and recovery
+      - name: Test native path encoding
         run: >-
-          cargo test --locked --target x86_64-pc-windows-gnu --bin identedit --
-          rename_file_no_replace_ apply_detects_path_swap_with_the_same_size_and_mtime
-          apply::tests::atomic_write:: second_file_failure_on_either_side_of_rename
-          rollback_refuses_to_overwrite_external_change_after_commit
-          move_commit_failure_rolls_back_previously_committed_moves
+          cargo test --locked --target x86_64-pc-windows-gnu -p identedit-common --lib path::tests::
 
-      - name: Test guarded replacement, recovery and plan publication
+      - name: Test replacement, recovery and plan publication
         run: >-
           cargo test --locked --target x86_64-pc-windows-gnu -p identedit-guarded --lib --
           execute:: plan::publish:: tests::artifact::publication_
@@ -45,13 +43,16 @@ jobs:
       - name: Test private plan publication, preview and commit
         run: >-
           cargo test --locked --target x86_64-pc-windows-gnu
-          --features guarded --test guarded -- plan:: repeated_inputs_bind_original_lines_once_per_path
+          --test guarded -- plan:: repeated_inputs_bind_original_lines_once_per_path
+
+      - name: Test public command validation and delivery
+        run: cargo test --locked --target x86_64-pc-windows-gnu --test cutover
 
       - name: Check access grants on a published plan
         shell: pwsh
         run: |
           $plan = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
-          cargo run --locked --quiet --target x86_64-pc-windows-gnu --features guarded -- guarded plan Cargo.toml --current --boundary end --insert text -o $plan
+          cargo run --locked --quiet --target x86_64-pc-windows-gnu -- plan Cargo.toml --current --boundary end --insert --text text -o $plan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $acl = Get-Acl -LiteralPath $plan

@@ -206,10 +206,7 @@ impl<'t> Document<'_, 't> {
                 shape,
                 name,
                 vec![range],
-                Definition::Entry {
-                    node: entry,
-                    value: Some(value),
-                },
+                Definition::Entry { node: entry, value },
             );
             if shape != Shape::Scalar {
                 pending.extend(children(value).into_iter().rev().map(|n| (id, n)));

@@ -11,27 +11,68 @@ Let a caller review fixed edits, hand them to another process and reject executi
 
 #### Scenario: Hand off without the original request
 - **WHEN** a caller saves a plan from two requests, then removes the request files
-- **THEN** `preview` and `apply` can still check and use the plan on matching inputs
+- **THEN** `preview --plan PATH` and `apply PATH --expect DIGEST` can still check and use the plan on matching inputs
 - **AND** submitting the plan as another input to `plan` fails
 
 #### Scenario: Publication conflict
 - **WHEN** the requested output names a target or an existing entry, including an empty file or a dangling symlink
 - **THEN** planning fails without replacing that entry or changing any target
 
+### Requirement: Check hard links before publishing a forward plan
+After composing the whole request and checking for duplicate files, `plan` SHALL require a live hard-link count of one at each resolved path whose final bytes differ, using the same refusal types as execution. It SHALL reject a failed check before attempting publication. Neither the plan nor the source version SHALL bind a link count.
+
+#### Scenario: A move changes a shared destination
+- **WHEN** a move would add text to a file with another hard link, even if its own edit list is empty
+- **THEN** planning reports `hard_linked` at the destination without publishing a plan or reporting `error.publication`
+
+#### Scenario: The same file occurs under two distinct paths
+- **WHEN** the duplicate check identifies two distinct source paths as the same file and one would change
+- **THEN** planning reports the request conflict with both source origins instead of a single hard-link error
+
 ### Requirement: Distinguish plan files from standard input
-`plan -o` and `--save-inverse` on `patch` and `apply` SHALL reject a bare `-` as an output argument before reading input or writing files. `./-` SHALL name a literal file subject to the ordinary publication rules. For plan input, `preview -` and `apply -` SHALL read stdin.
+`plan -o` and `--save-inverse` on `write` and `apply` SHALL reject a bare `-` as an output argument before reading input or writing files. `./-` SHALL name a literal file subject to the ordinary publication rules. For plan input, `preview --plan -` and `apply - --expect DIGEST` SHALL read stdin.
 
 #### Scenario: A path that resembles the stdin token
-- **WHEN** the caller runs `apply -- -/` with a valid plan on stdin and no such input file
+- **WHEN** the caller runs `apply --expect DIGEST -- -/` with a valid plan on stdin and no such input file
 - **THEN** the input file read fails without consuming stdin, writing an inverse or editing a target
 
 #### Scenario: A request on stdin with an invalid output
-- **WHEN** a caller supplies `plan --request - -o -` or `patch --request - --save-inverse -`
+- **WHEN** a caller supplies `plan --request - -o -` or `write --request - --save-inverse -`
 - **THEN** the command fails with a usage diagnostic on stderr and empty stdout without consuming stdin, saving a plan or editing targets
 
 #### Scenario: A literal dash survives the handoff
 - **WHEN** a caller saves a plan at `./-` and provides a different valid plan on stdin
-- **THEN** preview with the returned output path reads the file and reports the saved digest, while `preview -` reports the other plan’s digest
+- **THEN** `preview --plan ./-` reports the saved digest, while `preview --plan -` reports the other plan’s digest
+
+### Requirement: Keep native bindings through undo
+Version 1 plans and inverses SHALL preserve every spelling. Use the request path format for `file`. Always tag `resolved` and any recorded `cwd` with the OS family, even for Unicode names. Check the native units of all three fields. Accept valid v1 plans with string operands from the same family. After checking any expected digest, reject malformed or foreign paths as `invalid_request` before accessing targets.
+
+#### Scenario: Apply and undo without a Unicode spelling
+- **WHEN** a caller saves a change to a non-Unicode target, removes the request and previews the plan with `--no-diff`
+- **THEN** applying the pinned plan with `--no-diff` and saving an inverse reports the same `file` as preview
+- **AND** applying the pinned inverse with `--no-diff` on the unchanged result restores the original bytes and reports that same spelling
+
+#### Scenario: A Unicode operand under a non-Unicode directory
+- **WHEN** an existing v1 plan uses `"src/a.py"` relative to a non-Unicode working directory
+- **THEN** preview in that directory on matching inputs checks the original binding and can use `src/a.py` in diff headers
+- **AND** moving to a different checkout with identical bytes invalidates the plan
+
+#### Scenario: A binding from another platform
+- **WHEN** a saved plan has a matching digest but records Windows paths on a Unix host or Unix paths on a Windows host
+- **THEN** the loader rejects it even if all spellings consist of ASCII characters
+
+#### Scenario: A malformed binding and a missing target
+- **WHEN** a pinned plan for a missing target contains a NUL unit in the recorded working directory or resolved path
+- **THEN** the command reports `invalid_request` for the plan, not a missing file or changed path
+- **AND** it neither changes targets nor publishes an inverse
+
+### Requirement: Validate stored file locations
+In every saved binding, including aliases, `file` and `resolved` SHALL end in the same file name. The recorded locations `resolved` and `cwd` must be absolute and contain no `.` or `..` components. A working directory may be a root. The original operand may use `.` or `..` to reach the parent directory.
+
+#### Scenario: A directory suffix hidden by component parsing
+- **WHEN** a plan names `./f` but its recorded file path ends in `f/` or `f/.`, or an alias uses one of those suffixes
+- **THEN** the loader rejects the plan as `invalid_request` even if the first target is missing
+- **AND** it neither changes targets nor saves an inverse
 
 ### Requirement: Check the location and complete version
 Preview and apply SHALL recheck every spelling against its planned resolved path, the original working directory for relative operands and the exact bytes of each source. They SHALL reject platform-detected duplicate files across distinct source paths and final-component symlinks, including dangling ones. They SHALL distinguish absence from an empty file and SHALL NOT silently redirect a path or refresh a condition.
@@ -54,15 +95,28 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 - **THEN** apply rejects the entire plan without recreating the source or following it to the new path
 
 ### Requirement: Identify the reviewed artifact
-`plan` and `preview` SHALL return `plan_digest` in JSON for the exact serialized plan bytes. `apply --expect DIGEST` SHALL require a match against the bytes actually consumed. Without `--expect`, apply SHALL check the supplied plan without asserting a prior review. Unsupported, malformed or inconsistent plans SHALL fail before target mutation.
+`apply PATH --expect DIGEST` SHALL require the digest for every saved plan, including stdin, undo and redo. `preview --plan PATH` SHALL accept an optional `--expect`. Both SHALL compare any expected digest with the exact buffer they decode, before decoding or accessing targets. A mismatch, unsupported format, malformed or inconsistent plan SHALL fail without writing.
+
+#### Scenario: No expected digest
+- **WHEN** the caller runs `apply -` without `--expect`, or supplies a malformed digest
+- **THEN** the command rejects the arguments before reading stdin or accessing targets
+- **AND** `preview --plan -` can inspect a trusted plan without a prior digest
 
 #### Scenario: Same inputs, different replacement
 - **WHEN** another valid plan for the same input replaces the reviewed plan
-- **THEN** applying with the reviewed digest rejects it, even if all source versions match
+- **THEN** both preview and apply with the reviewed digest reject it, even if all source versions match
 
 #### Scenario: Old changeset
-- **WHEN** a caller submits an unversioned legacy changeset to preview or apply, including one that combines a whole-file move with text edits
+- **WHEN** a caller submits an unversioned legacy changeset to preview or to apply with the matching digest, including one that combines a whole-file move with text edits
 - **THEN** the command rejects it without writing and directs the caller to plan supported edits from a request
+
+### Requirement: Return the identity of the artifact in hand
+`plan`, JSON preview of a saved plan and a successful `apply` SHALL return `plan_digest` for the exact artifact saved or read. `preview --plan PATH --diff` SHALL report that digest on stderr on success, without modifying the diff. A requested inverse SHALL have its own digest under `inverse`. A digest identifies bytes, not approval or a past transaction.
+
+#### Scenario: The review and its digest come from one read
+- **WHEN** a caller reviews plan A via `preview --plan change.plan --diff` and plan B replaces it at that path
+- **THEN** the diff and reported digest both describe A, even if B would also apply
+- **AND** the caller can use the digest from that review without reopening the path to obtain it
 
 ### Requirement: Preserve the order of fixed text edits
 Each text effect SHALL retain a nonempty sequence of literal edits with their origins, roles and half-open input byte spans. Each span SHALL be in bounds and end at or before the next start. Preview and apply SHALL reconstruct the file in stored order, preserving untouched bytes. Loading SHALL NOT regroup edits by origin, reorder or collapse ties, or reapply request conflict rules.
@@ -110,7 +164,7 @@ Every fixed plan on verified inputs SHALL have an inverse in the same format. It
 - **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
 
 ### Requirement: Keep inverse storage optional
-Only `patch` and `apply` accept an inverse path. Without it they SHALL NOT save an inverse. With it they SHALL publish privately at that non-target path without replacing any entry, after preparing all replacements and before writing targets. Save errors SHALL stop the edit. Commits SHALL return `inverse: { output, plan_digest }` for the exact saved bytes if and only if requested. Failures during or after saving SHALL report cause and publication status. Publication SHALL NOT imply success.
+Only `write` and `apply` accept an inverse path. Without it they SHALL NOT save an inverse. With it they SHALL publish privately at that non-target path without replacing any entry, after preparing all replacements and before writing targets. Save errors SHALL stop the edit. Commits SHALL return `inverse: { output, plan_digest }` for the exact saved bytes if and only if requested. Failures during or after saving SHALL report cause and publication status. Publication SHALL NOT imply success.
 
 #### Scenario: Preparation fails before publication
 - **WHEN** the caller requests an inverse but the executor cannot prepare a replacement
@@ -123,7 +177,7 @@ Only `patch` and `apply` accept an inverse path. Without it they SHALL NOT save 
 - **AND** the saved inverse inserts `()` at offset 1 and removes `[3,5)` from the same `f()()`
 
 #### Scenario: A check survives the handoff
-- **WHEN** a patch changes A, checks a binary file B and saves an inverse, then only B changes
+- **WHEN** `write` changes A, checks a binary file B and saves an inverse, then only B changes
 - **THEN** applying that inverse rejects the whole batch and leaves A in its edited state
 
 #### Scenario: Pin the inverse at publication
@@ -138,7 +192,7 @@ Only `patch` and `apply` accept an inverse path. Without it they SHALL NOT save 
 
 #### Scenario: Request a redo when applying the inverse
 - **WHEN** a caller applies a pinned inverse from `b` to `a` and requests another inverse at a new path
-- **THEN** the commit restores `a` and returns the output path and digest of the plan that takes `a` back to `b`
+- **THEN** the commit restores `a` and reports the applied inverse’s digest at the top level and the output path and digest under `inverse` for the redo plan that takes `a` back to `b`
 - **AND** applying the same inverse to `b` without requesting a redo saves no plan and returns no `inverse`
 
 #### Scenario: Cannot save the requested inverse

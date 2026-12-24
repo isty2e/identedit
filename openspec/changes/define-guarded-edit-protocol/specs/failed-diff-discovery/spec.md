@@ -7,12 +7,31 @@ Find where each change in a failed patch could go in the current file. Let the c
 ## ADDED Requirements
 
 ### Requirement: Read a diff without executing it
-`read --from-diff PATH [FILE]` SHALL read one UTF-8 diff from a file or `-` for stdin. It SHALL ignore one optional BOM at the start of the diff and preserve BOMs in row content. It SHALL reject other read modes, paging, anchors, node options, edit and execution options, and extra file operands before consuming stdin. Discovery SHALL NOT select an edit, write a target, publish a plan or report an execution outcome.
+`read --from-diff PATH [FILE]` SHALL read one UTF-8 diff from a file or `-` for stdin. It SHALL ignore one optional BOM at the start of the diff and preserve BOMs in row content. It SHALL reject any option other than `--json` alongside `--from-diff`, and extra file operands before consuming stdin. Discovery SHALL NOT select an edit, write a target, publish a plan or report an execution outcome.
 
 #### Scenario: One match from stdin
 - **WHEN** a caller pipes a bare hunk to `read --from-diff - f` and its removed line occurs once
 - **THEN** the caller sees the match and the file version, with no plan or write even for this single candidate
-- **AND** adding `--mode node --reference -` rejects the invocation before reading either input
+- **AND** adding `--list`, `--lines 1-20` or `--reference -` rejects the invocation before reading either input
+
+### Requirement: Separate unified input paths from timestamps
+In `---` and `+++` headers the reader SHALL interpret a tab as the separator before an optional timestamp field, which may be empty. A second tab SHALL invalidate the diff. This delimiter rule SHALL NOT apply to `*** Update File:` or an explicit `FILE`.
+
+#### Scenario: External timestamps and ambiguous extra fields
+- **WHEN** `---` and `+++` each name `a file` followed by a tab and a timestamp
+- **THEN** the reader searches `a file` even if the timestamps differ
+- **AND** it rejects `a file<TAB>other<TAB>` in either header instead of searching the prefix
+
+### Requirement: Decode the diff separately from the operand
+The UTF-8 requirement SHALL apply to the diff and target contents, not to the explicit `FILE` argument. The reader SHALL treat path text in a header as part of the diff grammar, never as a JSON path value.
+
+#### Scenario: Only the operand supplies the path
+- **WHEN** a bare hunk matches a text file named by a non-Unicode `FILE` argument
+- **THEN** `read --from-diff - FILE --json` reports that spelling as a native `file` value with the searched base and matches
+
+#### Scenario: A header resembles a native object
+- **WHEN** the two unified headers on Unix both name the literal file `{"Unix":[97]}` and a sibling `a` also exists
+- **THEN** the reader searches the file named by the header text, not `a`
 
 ### Requirement: Identify one existing source
 The reader SHALL accept numbered and unnumbered unified hunks, including Git file headers, `*** Update File:` sections and bare hunks with an explicit file. All sections SHALL describe updates to one existing UTF-8 file. A header can supply the operand. When the caller supplies `FILE` too, both SHALL resolve to the same guarded path and the response SHALL use the caller's spelling.

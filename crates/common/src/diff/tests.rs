@@ -3,7 +3,34 @@ use proptest::prelude::*;
 use super::*;
 
 fn diff(before: &str, after: &str) -> String {
-    render_file_diff(Path::new("sample.txt"), before, after, ColorMode::Never)
+    render_file_diff(
+        DiffPath::new(Path::new("sample.txt")).unwrap(),
+        before,
+        after,
+        ColorMode::Never,
+    )
+}
+
+#[test]
+fn generated_headers_preserve_one_unquoted_filename_field() {
+    for name in [
+        "",
+        " leading",
+        "trailing ",
+        "\"quoted",
+        "quoted\"",
+        "a\tb",
+        "a\nb",
+        "a\rb",
+        "a\x1bb",
+        "a\x7fb",
+    ] {
+        assert!(DiffPath::new(Path::new(name)).is_none(), "{name:?}");
+    }
+    let name = "dir/한 글.txt";
+    let header = DiffPath::new(Path::new(name)).unwrap();
+    let patch = render_file_diff(header, "a", "b", ColorMode::Never);
+    assert!(patch.starts_with(&format!("--- {name}\t\n+++ {name}\t\n")));
 }
 
 // Independent unified-patch consumer: validate coordinates, counts, old bytes,
@@ -151,7 +178,12 @@ fn color_is_optional_without_changing_payload_bytes() {
     let before = "old\r\n";
     let after = "new\r\n";
     let plain = diff(before, after);
-    let color = render_file_diff(Path::new("sample.txt"), before, after, ColorMode::Always);
+    let color = render_file_diff(
+        DiffPath::new(Path::new("sample.txt")).unwrap(),
+        before,
+        after,
+        ColorMode::Always,
+    );
     let stripped = [RED, GREEN, CYAN, RESET]
         .iter()
         .fold(color, |s, ansi| s.replace(ansi, ""));

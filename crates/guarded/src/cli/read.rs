@@ -1,57 +1,154 @@
 use std::fmt::Write;
-use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use clap::ValueEnum;
+use identedit_common::path::PathValue;
+use identedit_common::{Span, source_line_spans};
 use serde::Serialize;
 
-use super::InputSource;
-use crate::anchor::compute_line_hash;
+use super::address::{self, Addresses, Query};
+use super::{InputSource, Output};
+use crate::anchor::{compute_line_hash, line_number};
 use crate::discovery::{Change, Diff};
 use crate::error::IdenteditError;
 use crate::invalid;
-use crate::source::SourceSnapshot;
-use identedit_common::Span;
-use identedit_common::source_line_spans;
+use crate::nodes::Selection;
+use crate::source::{BaseToken, SourceSnapshot};
 
 mod nodes;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum Mode {
-    /// Return numbered text and a base for the whole file.
-    Line,
-    /// List structural references or inspect a symbol, configuration path or observed node.
-    Node,
-    /// Return only the file and base, without decoding the bytes.
-    Base,
-}
-
 #[derive(Debug, clap::Args)]
-#[command(group(clap::ArgGroup::new("view").required(true).args(["mode", "from_diff"])))]
 pub struct Args {
-    #[arg(long, value_enum)]
-    mode: Option<Mode>,
-    /// Find all locations for each change in a diff (use - for stdin). Supply FILE for bare hunks.
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["offset", "limit", "anchors", "node_options"])]
+    /// One or more source files. With --from-diff give at most one, required for bare hunks.
+    #[arg(value_name = "FILE")]
+    files: Vec<PathBuf>,
+    /// Find possible locations in a failed diff (use - for stdin); never edit.
+    #[arg(long, value_name = "PATH")]
     from_diff: Option<InputSource>,
-    /// First original line to display (one-based, per file).
+    /// Only return the path and base, even for binary files.
     #[arg(long)]
-    offset: Option<NonZeroUsize>,
-    /// Limit the page to this many original lines per file.
+    base_only: bool,
+    /// Require a previously observed version of a single file.
+    #[arg(long, value_name = "TOKEN")]
+    base: Option<BaseToken>,
+    /// Display one line or an inclusive page per file, e.g. 8, 8-15 or 8-.
+    #[arg(long, value_name = "RANGE", value_parser = page)]
+    lines: Option<Range<usize>>,
+    /// Add LINE:HASH anchors; also show source for lists.
     #[arg(long)]
-    limit: Option<NonZeroUsize>,
-    /// Include LINE:HASH anchors with the selected lines. Node lists also show source.
+    show_anchors: bool,
+    /// List all matches, optionally filtered by kind or name.
     #[arg(long)]
-    anchors: bool,
+    list: bool,
+    /// Exclude an exact kind from --list (repeatable).
+    #[arg(long, value_name = "KIND", value_parser = address::kind)]
+    exclude_kind: Vec<String>,
+    /// Include source with N lines on each side of a structural match.
+    #[arg(long, value_name = "N")]
+    context: Option<usize>,
     #[command(flatten)]
-    nodes: nodes::Options,
-    /// Emit each file with one base token and its selected view.
+    address: Addresses,
+    /// Emit a files array. Copy file (a string or native path object) and base into a request.
     #[arg(long)]
     json: bool,
-    /// One or more sources for --mode. With --from-diff, at most one, matching any diff headers.
-    #[arg(required_unless_present = "from_diff", value_name = "FILE")]
-    files: Vec<PathBuf>,
+}
+
+fn page(value: &str) -> Result<Range<usize>, String> {
+    if let Some(start) = value.strip_suffix('-') {
+        return Ok(line_number(start)?.get() - 1..usize::MAX);
+    }
+    let [first, last] = address::range(value, line_number, |n| n.get())?;
+    Ok(first.get() - 1..last.get())
+}
+
+enum Read {
+    Diff(InputSource, Option<PathBuf>),
+    Bases(Vec<PathBuf>),
+    Sources {
+        files: Vec<PathBuf>,
+        base: Option<BaseToken>,
+        page: Range<usize>,
+        anchors: bool,
+        view: SourceView,
+    },
+}
+
+enum SourceView {
+    Lines,
+    Inventory(Selection, Option<usize>),
+    One(Query, Option<usize>),
+}
+
+impl Args {
+    pub(super) fn run(self) -> Result<Output, String> {
+        let json = self.json;
+        let read = self.prepare()?;
+        Ok(match read.execute(json) {
+            Ok(output) => output,
+            Err(error) => Output::failure(error, !json, false),
+        })
+    }
+
+    fn prepare(self) -> Result<Read, String> {
+        let Self {
+            files,
+            from_diff,
+            base_only,
+            base,
+            lines,
+            show_anchors,
+            list,
+            exclude_kind,
+            context,
+            address,
+            json: _,
+        } = self;
+        if files.is_empty() && from_diff.is_none() {
+            return Err("Supply at least one file".into());
+        }
+        if base.is_some() && files.len() != 1 {
+            return Err("--base requires exactly one file".into());
+        }
+        let view = if list {
+            SourceView::Inventory(address.inventory(exclude_kind)?, context)
+        } else {
+            if !exclude_kind.is_empty() {
+                return Err("--exclude-kind requires --list".into());
+            }
+            match address.single(base.is_some())? {
+                Some(query) => SourceView::One(query, context),
+                None if context.is_some() => {
+                    return Err("--context requires a structural address or --list".into());
+                }
+                None => SourceView::Lines,
+            }
+        };
+        if from_diff.is_some() || base_only {
+            if !matches!(view, SourceView::Lines)
+                || base.is_some()
+                || lines.is_some()
+                || show_anchors
+            {
+                return Err(
+                    "--base-only and --from-diff do not accept other selectors, --base or paging"
+                        .into(),
+                );
+            }
+            return match from_diff {
+                Some(_) if base_only => Err("Choose --base-only or --from-diff".into()),
+                Some(_) if files.len() > 1 => Err("--from-diff accepts at most one file".into()),
+                Some(source) => Ok(Read::Diff(source, files.into_iter().next())),
+                None => Ok(Read::Bases(files)),
+            };
+        }
+        Ok(Read::Sources {
+            files,
+            base,
+            page: lines.unwrap_or(0..usize::MAX),
+            anchors: show_anchors,
+            view,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -61,7 +158,7 @@ struct Response<'a> {
 
 #[derive(Serialize)]
 struct ReadFile<'a> {
-    file: PathBuf,
+    file: PathValue,
     base: String,
     #[serde(flatten)]
     view: View<'a>,
@@ -71,99 +168,150 @@ struct ReadFile<'a> {
 #[serde(untagged)]
 enum View<'a> {
     Base {},
-    Lines(LineWindow),
-    Nodes { nodes: Vec<nodes::Hit> },
-    Changes { changes: Vec<Change<'a>> },
+    Lines {
+        total: usize,
+        #[serde(flatten)]
+        window: LineWindow,
+    },
+    Nodes {
+        total: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        match_count: Option<usize>,
+        nodes: Vec<nodes::Hit>,
+    },
+    Changes {
+        changes: Vec<Change<'a>>,
+    },
 }
 
 #[derive(Serialize)]
 struct LineWindow {
-    total: usize,
     first: Option<usize>,
     lines: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     anchors: Option<Vec<String>>,
 }
 
-impl Args {
-    pub(super) fn run(self) -> Result<String, IdenteditError> {
-        if let Some(diff_input) = self.from_diff {
-            if self.files.len() > 1 {
-                return Err(invalid("--from-diff accepts at most one source file"));
+impl Read {
+    fn execute(self, json: bool) -> Result<Output, IdenteditError> {
+        match self {
+            Self::Diff(diff_input, file) => {
+                let bytes = diff_input.read()?;
+                let input =
+                    std::str::from_utf8(&bytes).map_err(|_| invalid("Expected a UTF-8 diff"))?;
+                let diff = Diff::parse(input)?;
+                let source = diff.source(file.as_deref())?;
+                let text = source.text()?;
+                let lines: Vec<_> = source_line_spans(text)
+                    .map(|span| line_text(text, span))
+                    .collect();
+                let file = ReadFile {
+                    file: source.binding.file.clone(),
+                    base: source.base.to_string(),
+                    view: View::Changes {
+                        changes: diff.locate(&lines),
+                    },
+                };
+                Ok(Response { files: vec![file] }.render(json))
             }
-            let bytes = diff_input.read()?;
-            let input =
-                std::str::from_utf8(&bytes).map_err(|_| invalid("Expected a UTF-8 diff"))?;
-            let diff = Diff::parse(input)?;
-            let source = diff.source(self.files.first().map(PathBuf::as_path))?;
-            let text = source.text()?;
-            let lines: Vec<_> = source_line_spans(text)
-                .map(|span| line_text(text, span))
-                .collect();
-            let file = ReadFile {
-                file: source.binding.file.clone(),
-                base: source.base.to_string(),
-                view: View::Changes {
-                    changes: diff.locate(&lines),
-                },
-            };
-            return Response { files: vec![file] }.render(self.json);
-        }
-
-        let mode = self
-            .mode
-            .ok_or_else(|| invalid("Choose --mode or --from-diff"))?;
-        if matches!(mode, Mode::Base)
-            && (self.offset.is_some() || self.limit.is_some() || self.anchors)
-        {
-            return Err(invalid(
-                "Base mode does not accept --offset, --limit or --anchors",
-            ));
-        }
-        let start = self.offset.map_or(0, |n| n.get() - 1);
-        let end = start.saturating_add(self.limit.map_or(usize::MAX, NonZeroUsize::get));
-        let page = start..end;
-        let nodes = self.nodes.prepare(mode, self.files.len())?;
-        let mut files = Vec::new();
-        for file in &self.files {
-            let source = SourceSnapshot::read(file)?;
-            let view = if let Some(reader) = &nodes {
-                View::Nodes {
-                    nodes: reader.read(&source, &page, self.anchors)?,
-                }
-            } else if matches!(mode, Mode::Base) {
-                View::Base {}
-            } else {
-                View::Lines(LineWindow::page(source.text()?, &page, self.anchors))
-            };
-            files.push(ReadFile {
-                file: source.binding.file,
-                base: source.base.to_string(),
+            Self::Bases(files) => read_files(files, json, |_| Ok(View::Base {})),
+            Self::Sources {
+                files,
+                base,
+                page,
+                anchors,
                 view,
-            });
+            } => {
+                let reader = match view {
+                    SourceView::Lines => None,
+                    SourceView::Inventory(selection, context) => {
+                        Some(nodes::Reader::new(selection, context))
+                    }
+                    SourceView::One(query, context) => Some(nodes::Reader::new(
+                        Selection::One(query.resolve()?),
+                        context,
+                    )),
+                };
+                read_files(files, json, |source| {
+                    if let Some(reader) = &reader {
+                        return reader.read(source, &page, anchors, base);
+                    }
+                    if let Some(base) = base {
+                        source.check(base)?;
+                    }
+                    let text = source.text()?;
+                    let mut window = LineWindow::new(anchors);
+                    let mut total = 0;
+                    for (index, span) in source_line_spans(text).enumerate() {
+                        total += 1;
+                        if page.contains(&index) {
+                            window.push(text, span, index);
+                        }
+                    }
+                    Ok(View::Lines { total, window })
+                })
+            }
         }
-        Response { files }.render(self.json)
     }
 }
 
+fn read_files(
+    paths: Vec<PathBuf>,
+    json: bool,
+    view: impl Fn(&SourceSnapshot) -> Result<View<'static>, IdenteditError>,
+) -> Result<Output, IdenteditError> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let source = SourceSnapshot::read(&path)?;
+        files.push(ReadFile {
+            view: view(&source)?,
+            file: source.binding.file,
+            base: source.base.to_string(),
+        });
+    }
+    Ok(Response { files }.render(json))
+}
+
 impl Response<'_> {
-    fn render(self, json: bool) -> Result<String, IdenteditError> {
+    fn render(self, json: bool) -> Output {
         if json {
-            return serde_json::to_string(&self)
-                .map_err(|source| IdenteditError::ResponseSerialization { source });
+            return Output::json("read", false, serde_json::to_string(&self));
         }
+        Output::text("read", self.text(), Ok(String::new()))
+    }
+
+    fn text(self) -> serde_json::Result<String> {
         let mut output = String::new();
         for file in self.files {
-            writeln!(output, "# {} base={}", file.file.display(), file.base).unwrap();
+            write!(
+                output,
+                "# {} base={}",
+                serde_json::to_string(&file.file)?,
+                file.base
+            )
+            .unwrap();
             match file.view {
-                View::Base {} => {}
-                View::Lines(window) => window.write_text(&mut output),
+                View::Base {} => output.push('\n'),
+                View::Lines { total, window } => {
+                    writeln!(output, " total={total}").unwrap();
+                    window.write_text(&mut output);
+                }
                 View::Changes { changes } => {
+                    output.push('\n');
                     for change in changes {
                         change.write_text(&mut output);
                     }
                 }
-                View::Nodes { nodes } => {
+                View::Nodes {
+                    total,
+                    match_count,
+                    nodes,
+                } => {
+                    write!(output, " total={total}").unwrap();
+                    if let Some(n) = match_count {
+                        write!(output, " match_count={n}").unwrap();
+                    }
+                    output.push('\n');
                     for hit in nodes {
                         hit.write_text(&mut output)?;
                     }
@@ -179,24 +327,12 @@ fn line_text(text: &str, span: Span) -> &str {
 }
 
 impl LineWindow {
-    fn new(total: usize, anchors: bool) -> Self {
+    fn new(anchors: bool) -> Self {
         Self {
-            total,
             first: None,
             lines: Vec::new(),
             anchors: anchors.then(Vec::new),
         }
-    }
-
-    fn page(text: &str, page: &Range<usize>, anchors: bool) -> Self {
-        let mut window = Self::new(0, anchors);
-        for (index, span) in source_line_spans(text).enumerate() {
-            window.total += 1;
-            if page.contains(&index) {
-                window.push(text, span, index);
-            }
-        }
-        window
     }
 
     fn push(&mut self, text: &str, span: Span, index: usize) {

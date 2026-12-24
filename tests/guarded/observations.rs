@@ -4,7 +4,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::plan::receipt;
-use super::{patch_json, run_identedit, run_identedit_with_stdin};
+use super::{run_identedit, run_identedit_with_stdin, write_json};
 
 #[test]
 fn diagnostics_are_per_file_even_when_locations_run_out() {
@@ -26,10 +26,10 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     ]});
     let (plan, undo) = (plan.to_str().unwrap(), undo.to_str().unwrap());
     receipt(run_identedit_with_stdin(
-        &["guarded", "plan", "--request", "-", "-o", plan],
+        &["plan", "--request", "-", "-o", plan],
         &request.to_string(),
     ));
-    let preview = receipt(run_identedit(&["guarded", "preview", plan]));
+    let preview = receipt(run_identedit(&["preview", "--plan", plan]));
     assert_eq!(fs::read_to_string(&a).unwrap(), original);
     assert_eq!(fs::read_to_string(&b).unwrap(), second);
     let rows = &preview["file_effects"];
@@ -46,9 +46,10 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     );
 
     let commit = receipt(run_identedit(&[
-        "guarded",
         "apply",
         plan,
+        "--expect",
+        preview["plan_digest"].as_str().unwrap(),
         "--no-diff",
         "--save-inverse",
         undo,
@@ -60,10 +61,15 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
         original.replace("pass", "")
     );
     assert_eq!(fs::read_to_string(&b).unwrap(), "class B:\n    \n");
-    let restored = receipt(run_identedit(&["guarded", "apply", undo]));
+    let restored = receipt(run_identedit(&[
+        "apply",
+        undo,
+        "--expect",
+        commit["inverse"]["plan_digest"].as_str().unwrap(),
+    ]));
     assert_eq!(fs::read_to_string(&a).unwrap(), original);
     assert_eq!(fs::read_to_string(&b).unwrap(), second);
-    let immediate = patch_json(&request);
+    let immediate = write_json(&request);
     assert_eq!(immediate["file_effects"], *rows);
     for result in [&preview, &commit, &restored, &immediate] {
         assert!(result.get("structure_changes").is_none());
@@ -82,7 +88,6 @@ fn a_missing_installed_checker_cannot_borrow_its_bundled_namesake() {
             Command::new(env!("CARGO_BIN_EXE_identedit"))
                 .env("IDENTEDIT_HOME", dir.path())
                 .current_dir(dir.path())
-                .arg("guarded")
                 .args(args)
                 .output()
                 .unwrap(),
@@ -104,11 +109,23 @@ fn a_missing_installed_checker_cannot_borrow_its_bundled_namesake() {
     saved["sources"][0]["action"]["text"]["reporting"]["structural"]["grammar"] =
         json!("installed");
     fs::write(&plan, saved.to_string()).unwrap();
-    let preview = run(&["preview", "change"]);
-    let result = run(&["apply", "change", "--save-inverse", undo.to_str().unwrap()]);
+    let preview = run(&["preview", "--plan", "change"]);
+    let result = run(&[
+        "apply",
+        "change",
+        "--expect",
+        preview["plan_digest"].as_str().unwrap(),
+        "--save-inverse",
+        undo.to_str().unwrap(),
+    ]);
     assert_eq!(fs::read(&source).unwrap(), b"");
     assert_eq!(result["file_effects"], preview["file_effects"]);
-    let restored = run(&["apply", "undo"]);
+    let restored = run(&[
+        "apply",
+        "undo",
+        "--expect",
+        result["inverse"]["plan_digest"].as_str().unwrap(),
+    ]);
     assert_eq!(fs::read(&source).unwrap(), b"def f(): pass");
     assert_eq!(restored["file_effects"], preview["file_effects"]);
     let row = &preview["file_effects"][0];

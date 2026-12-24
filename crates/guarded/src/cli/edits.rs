@@ -1,271 +1,405 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
+use identedit_common::path::PathValue;
+
 use super::InputSource;
-use crate::anchor::LineAnchor;
+use super::address::{Addresses, Query, range};
+use crate::anchor::{LineAnchor, line_number};
 use crate::error::IdenteditError;
 use crate::invalid;
-use crate::nodes::{ConfigPath, NodeRef};
-use crate::plan::FixedPlan;
-use crate::request::{Base, Edit, FileRequest, Gap, Input, Operation, Selector, Target};
+use crate::plan::Origin;
+use crate::request::{Base, Edit, FileRequest, Gap, Input, Operation, Target};
 use crate::source::BaseToken;
 
 #[derive(Debug, clap::Parser)]
 pub struct Args {
-    /// Combine version 1 requests in order. Repeat for more files; use '-' for stdin once.
-    #[arg(
-        long,
-        value_name = "PATH",
-        conflicts_with = "inline",
-        required_unless_present = "file"
-    )]
+    /// Combine version 1 JSON requests in order. Repeat for more inputs; use - for stdin once.
+    /// Copy file and base from read --json without converting file to a string.
+    #[arg(long, value_name = "PATH")]
     request: Vec<InputSource>,
+    /// One file for an edit specified with flags instead of --request.
+    file: Option<PathBuf>,
+    /// Require the whole-file token returned by read.
+    #[arg(long, value_name = "TOKEN")]
+    base: Option<BaseToken>,
+    /// Bind a query, anchors or file boundary to the current contents.
+    #[arg(long)]
+    current: bool,
+    /// One line or an inclusive range (8 or 8-15). Requires --base.
+    #[arg(long, value_name = "RANGE", value_parser = line_range)]
+    lines: Option<[NonZeroUsize; 2]>,
+    /// One LINE:HASH or two joined by a hyphen.
+    #[arg(long, value_name = "RANGE", value_parser = anchor_range)]
+    anchors: Option<[LineAnchor; 2]>,
+    /// Insert literal text at the start or end, without adding a separator.
+    #[arg(long, value_parser = ["start", "end"])]
+    boundary: Option<String>,
     #[command(flatten)]
-    inline: Inline,
+    address: Addresses,
+    #[command(flatten)]
+    operation: Operations,
+    #[command(flatten)]
+    body: Bodies,
 }
 
 #[derive(Debug, clap::Args)]
-#[group(id = "inline", multiple = true)]
-struct Inline {
-    /// Target file. Put it before the target options.
-    file: Option<PathBuf>,
-    /// Use the whole-file token from guarded read.
-    #[arg(long, conflicts_with = "current")]
-    base: Option<BaseToken>,
-    /// Bind a query, anchors or a file boundary on the current contents.
+#[group(multiple = false)]
+struct Operations {
+    /// Replace lines, code or one configuration value.
     #[arg(long)]
-    current: bool,
-    /// First and optional last original line (inclusive). Requires --base.
-    #[arg(long, group = "target", action = clap::ArgAction::Set, num_args = 1..=2, requires = "base", value_name = "N")]
-    lines: Vec<NonZeroUsize>,
-    /// One or two LINE:HASH anchors.
-    #[arg(long, group = "target", action = clap::ArgAction::Set, num_args = 1..=2, value_parser = LineAnchor::parse, value_name = "LINE:HASH")]
-    anchors: Vec<LineAnchor>,
-    /// Insert literal text at the file start or end, without adding a separator.
-    #[arg(long, group = "target", value_parser = ["start","end"], requires = "insert")]
-    boundary: Option<String>,
-    /// Select a code node or configuration entry by its JSON reference from a file or '-' (stdin).
-    #[arg(
-        long,
-        group = "target",
-        requires = "base",
-        conflicts_with = "current",
-        value_name = "PATH"
-    )]
-    reference: Option<InputSource>,
-    /// Select one code symbol by local or qualified name.
-    #[arg(long, group = "target")]
-    symbol: Option<String>,
-    /// Select one setting by path (e.g. services[0].name) or [] for the root.
-    #[arg(long, group = "target", value_name = "PATH")]
-    config_path: Option<String>,
-    /// Select a YAML document by zero-based index.
-    #[arg(long, requires = "config_path", value_name = "N")]
-    document_index: Option<usize>,
-    /// Select one syntax kind or configuration role (member) with --name.
-    #[arg(long, group = "target")]
-    kind: Option<String>,
-    /// Match a name glob in the entire file with --kind.
-    #[arg(long, value_name = "GLOB")]
-    name: Option<String>,
-    /// Replace with lines, literal code or one configuration value. Use --replace=-value for a leading hyphen.
-    #[arg(long, group = "operation", value_name = "TEXT")]
-    replace: Option<String>,
-    /// Read replacement text from a UTF-8 file or '-' (stdin), including any trailing break.
-    #[arg(long, group = "operation", value_name = "PATH")]
-    replace_file: Option<InputSource>,
+    replace: bool,
     /// Append one value to a configuration sequence.
-    #[arg(long, group = "operation", value_name = "TEXT")]
-    append: Option<String>,
-    /// Read the value to append from a UTF-8 file or '-' (stdin).
-    #[arg(long, group = "operation", value_name = "PATH")]
-    append_file: Option<InputSource>,
-    /// Replace a value or create missing keys under --config-path.
-    #[arg(
-        long,
-        group = "operation",
-        requires = "config_path",
-        value_name = "TEXT"
-    )]
-    replace_or_create: Option<String>,
-    /// Read the value to replace or create from a UTF-8 file or '-' (stdin).
-    #[arg(
-        long,
-        group = "operation",
-        requires = "config_path",
-        value_name = "PATH"
-    )]
-    replace_or_create_file: Option<InputSource>,
-    /// Delete the selected lines, code node or configuration entry.
-    #[arg(long, group = "operation")]
+    #[arg(long)]
+    append: bool,
+    /// Replace or create a setting under --config-path.
+    #[arg(long)]
+    replace_or_create: bool,
+    /// Delete lines, a code node or a configuration entry. No body.
+    #[arg(long)]
     delete: bool,
-    /// Insert before one line ('' adds a blank line) or before a code node (nonempty literal).
-    #[arg(long, group = "operation", value_name = "TEXT")]
-    insert_before: Option<String>,
-    /// Insert after one line ('' adds a blank line) or after a code node (nonempty literal).
-    #[arg(long, group = "operation", value_name = "TEXT")]
-    insert_after: Option<String>,
+    /// Insert before one line or code node.
+    #[arg(long)]
+    insert_before: bool,
+    /// Insert after one line or code node.
+    #[arg(long)]
+    insert_after: bool,
     /// Insert nonempty literal text at --boundary.
-    #[arg(long, group = "operation", requires = "boundary", value_name = "TEXT")]
-    insert: Option<String>,
-    /// Move whole lines or an exact code node before one original line. Numbers require --base.
-    #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
-    move_before: Option<String>,
-    /// Move whole lines or an exact code node after one original line. Numbers require --base.
-    #[arg(long, group = "operation", value_name = "LINE|LINE:HASH")]
-    move_after: Option<String>,
-    /// Match a regular expression within one code node. Requires --scoped-replacement.
-    #[arg(long, group = "operation", value_name = "PATTERN")]
-    scoped_regex: Option<String>,
-    /// Expand captures ($1 or $name) for each --scoped-regex match. Use '' to remove matches.
-    #[arg(long, value_name = "TEXT")]
-    scoped_replacement: Option<String>,
+    #[arg(long)]
+    insert: bool,
+    /// Move lines or a code node before one original LINE or LINE:HASH. No body.
+    #[arg(long, value_name = "LINE", value_parser = destination)]
+    move_before: Option<Destination>,
+    /// Move lines or a code node after one original LINE or LINE:HASH. No body.
+    #[arg(long, value_name = "LINE", value_parser = destination)]
+    move_after: Option<Destination>,
+    /// Replace regex matches in one code node. Use $1 or $name for captures, $$ for a dollar.
+    #[arg(long, value_name = "PATTERN")]
+    scoped_regex: Option<regex::Regex>,
 }
 
-fn move_to_line(value: &str, side: fn(Target) -> Gap) -> Result<Operation, IdenteditError> {
-    let line = if value.contains(':') {
-        let anchor = LineAnchor::parse(value).map_err(|e| invalid(e.to_string()))?;
-        Target::Anchors([anchor.clone(), anchor])
+#[derive(Debug, clap::Args)]
+#[group(multiple = false)]
+struct Bodies {
+    /// Nonempty text; use --text=-value for a leading hyphen.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    text: Option<String>,
+    /// Nonempty UTF-8 from a file or - (stdin), preserving all line breaks.
+    #[arg(long, value_name = "PATH")]
+    text_file: Option<InputSource>,
+    /// Supply an intentional empty string.
+    #[arg(long)]
+    empty_text: bool,
+}
+
+fn line_range(value: &str) -> Result<[NonZeroUsize; 2], String> {
+    range(value, line_number, |n| n.get())
+}
+
+fn anchor_range(value: &str) -> Result<[LineAnchor; 2], String> {
+    range(value, LineAnchor::parse, LineAnchor::line)
+}
+
+#[derive(Debug, Clone)]
+enum Destination {
+    Number(NonZeroUsize),
+    Anchor(LineAnchor),
+}
+
+fn destination(value: &str) -> Result<Destination, String> {
+    if value.contains(':') {
+        LineAnchor::parse(value).map(Destination::Anchor)
     } else {
-        let number = value
-            .parse()
-            .map_err(|_| invalid("Expected a positive line number or LINE:HASH"))?;
-        Target::Lines([number; 2])
-    };
-    Ok(Operation::Move {
-        destination: 0,
-        gap: side(line),
-        prefix: None,
-        suffix: None,
-    })
+        line_number(value).map(Destination::Number)
+    }
 }
 
-fn check_stdin<'a>(inputs: impl Iterator<Item = &'a InputSource>) -> Result<(), IdenteditError> {
-    if inputs
-        .filter(|source| matches!(source, InputSource::Stdin))
-        .count()
-        > 1
-    {
-        return Err(invalid("Only one input can read stdin"));
+enum Site {
+    Lines([NonZeroUsize; 2]),
+    Anchors([LineAnchor; 2]),
+    Boundary(String),
+    Node(Query),
+}
+
+enum Body {
+    Text(String),
+    File(InputSource),
+}
+
+impl Body {
+    fn read(self) -> Result<String, IdenteditError> {
+        match self {
+            Self::Text(s) => Ok(s),
+            Self::File(source) => {
+                let bytes = source.read()?;
+                if bytes.is_empty() {
+                    return Err(invalid(
+                        "Empty text input; use --empty-text for an intentional empty string",
+                    ));
+                }
+                String::from_utf8(bytes).map_err(|_| invalid("Edit text must be UTF-8"))
+            }
+        }
     }
-    Ok(())
+}
+
+enum Action {
+    Replace(Body),
+    Append(Body),
+    ReplaceOrCreate(Body),
+    Delete,
+    InsertBefore(Body),
+    InsertAfter(Body),
+    Insert(Body),
+    Move(Destination, fn(Target) -> Gap),
+    Regex(regex::Regex, Body),
+}
+
+impl Bodies {
+    fn source(self) -> Result<Option<Body>, String> {
+        let Self {
+            text,
+            text_file,
+            empty_text,
+        } = self;
+        match (text, text_file, empty_text) {
+            (None, None, false) => Ok(None),
+            (Some(text), None, false) => Ok(Some(Body::Text(text))),
+            (None, Some(input), false) => Ok(Some(Body::File(input))),
+            (None, None, true) => Ok(Some(Body::Text(String::new()))),
+            _ => Err("Choose one text source".into()),
+        }
+    }
+}
+
+impl Operations {
+    fn prepare(self, body: Option<Body>) -> Result<Option<Action>, String> {
+        // The operation group enforces exclusivity. No body may be left unconsumed.
+        let Self {
+            replace,
+            append,
+            replace_or_create,
+            delete,
+            insert_before,
+            insert_after,
+            insert,
+            move_before,
+            move_after,
+            scoped_regex,
+        } = self;
+        let has_body = body.is_some();
+        let required = || body.ok_or("Supply --text, --text-file or --empty-text");
+        let action = if replace {
+            Action::Replace(required()?)
+        } else if append {
+            Action::Append(required()?)
+        } else if replace_or_create {
+            Action::ReplaceOrCreate(required()?)
+        } else if insert_before {
+            Action::InsertBefore(required()?)
+        } else if insert_after {
+            Action::InsertAfter(required()?)
+        } else if insert {
+            Action::Insert(required()?)
+        } else if let Some(pattern) = scoped_regex {
+            Action::Regex(pattern, required()?)
+        } else if has_body {
+            return Err("Unexpected text without an operation that takes a body".into());
+        } else if delete {
+            Action::Delete
+        } else if let Some(line) = move_before {
+            Action::Move(line, Gap::Before)
+        } else if let Some(line) = move_after {
+            Action::Move(line, Gap::After)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(action))
+    }
+}
+
+impl Action {
+    fn validate(&self, site: &Site, base: Base) -> Result<(), String> {
+        use Action::*;
+        match (self, site) {
+            (Insert(_), Site::Boundary(_)) => {}
+            (Insert(_), _) | (_, Site::Boundary(_)) => {
+                return Err("--insert and --boundary require each other".into());
+            }
+            (Replace(_) | Delete, _) => {}
+            (Append(_) | ReplaceOrCreate(_), Site::Node(Query::Config(_))) => {}
+            (ReplaceOrCreate(_), _) => {
+                return Err("--replace-or-create requires --config-path".into());
+            }
+            (Append(_), Site::Node(Query::Reference(_) | Query::Named(..))) => {}
+            (Append(_), _) => return Err("--append requires a configuration sequence".into()),
+            (_, Site::Node(Query::Config(_))) => {
+                return Err("This operation cannot target a configuration path".into());
+            }
+            (Regex(..), Site::Lines(_) | Site::Anchors(_)) => {
+                return Err("--scoped-regex requires a code node".into());
+            }
+            (InsertBefore(_) | InsertAfter(_), Site::Lines([a, b])) if a != b => {
+                return Err("Choose a single line for insertion".into());
+            }
+            (InsertBefore(_) | InsertAfter(_), Site::Anchors([a, b])) if a.line() != b.line() => {
+                return Err("Choose a single line for insertion".into());
+            }
+            (Move(Destination::Number(_), _), _) if matches!(base, Base::Current) => {
+                return Err("A numeric move destination requires --base".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn read(self) -> Result<Operation, IdenteditError> {
+        Ok(match self {
+            Self::Delete => Operation::Delete {},
+            Self::Move(line, side) => {
+                let target = match line {
+                    Destination::Number(n) => Target::Lines([n; 2]),
+                    Destination::Anchor(a) => Target::Anchors([a.clone(), a]),
+                };
+                Operation::Move {
+                    destination: 0,
+                    gap: side(target),
+                    prefix: None,
+                    suffix: None,
+                }
+            }
+            Self::Regex(pattern, body) => Operation::ScopedRegex {
+                pattern,
+                replacement: body.read()?,
+            },
+            Self::Replace(body) => Operation::Replace { text: body.read()? },
+            Self::Append(body) => Operation::Append { text: body.read()? },
+            Self::ReplaceOrCreate(body) => Operation::ReplaceOrCreate { text: body.read()? },
+            Self::InsertBefore(body) => Operation::InsertBefore { text: body.read()? },
+            Self::InsertAfter(body) => Operation::InsertAfter { text: body.read()? },
+            Self::Insert(body) => Operation::Insert { text: body.read()? },
+        })
+    }
+}
+
+pub(super) enum Requests {
+    Files(Vec<InputSource>),
+    Flags(Box<Inline>),
+}
+
+pub(super) struct Inline {
+    file: PathBuf,
+    base: Base,
+    site: Site,
+    action: Action,
 }
 
 impl Args {
-    pub(super) fn bind(self) -> Result<FixedPlan, IdenteditError> {
-        FixedPlan::bind(self.inputs()?)
+    pub(super) fn prepare(self) -> Result<Option<Requests>, String> {
+        let Self {
+            request,
+            file,
+            base,
+            current,
+            lines,
+            anchors,
+            boundary,
+            address,
+            operation,
+            body,
+        } = self;
+        let query = address.single(base.is_some())?;
+        let site = match (lines, anchors, boundary, query) {
+            (None, None, None, None) => None,
+            (Some(lines), None, None, None) if base.is_some() => Some(Site::Lines(lines)),
+            (Some(_), None, None, None) => return Err("--lines requires --base".into()),
+            (None, Some(a), None, None) => Some(Site::Anchors(a)),
+            (None, None, Some(b), None) => Some(Site::Boundary(b)),
+            (None, None, None, Some(q)) => Some(Site::Node(q)),
+            _ => return Err("Choose exactly one edit target".into()),
+        };
+        let body = body.source()?;
+        if matches!(site, Some(Site::Node(Query::Reference(InputSource::Stdin))))
+            && matches!(body, Some(Body::File(InputSource::Stdin)))
+        {
+            return Err("Only one input can read stdin".into());
+        }
+        let action = operation.prepare(body)?;
+        if file.is_none() && base.is_none() && !current && site.is_none() && action.is_none() {
+            if request
+                .iter()
+                .filter(|s| matches!(s, InputSource::Stdin))
+                .count()
+                > 1
+            {
+                return Err("Only one input can read stdin".into());
+            }
+            return Ok((!request.is_empty()).then_some(Requests::Files(request)));
+        }
+        if !request.is_empty() {
+            return Err("--request cannot be combined with a flag edit".into());
+        }
+        let file = file.ok_or("Missing target file")?;
+        let base = match (base, current) {
+            (Some(token), false) => Base::Observed(token),
+            (None, true) => Base::Current,
+            _ => {
+                return Err(
+                    "Choose --base or --current; for saved plans use preview --plan PATH".into(),
+                );
+            }
+        };
+        let site = site.ok_or("Choose an edit target")?;
+        let action = action.ok_or("Choose an edit operation")?;
+        action.validate(&site, base)?;
+        Ok(Some(Requests::Flags(Box::new(Inline {
+            file,
+            base,
+            site,
+            action,
+        }))))
     }
 
-    fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
-        if !self.request.is_empty() {
-            check_stdin(self.request.iter())?;
-            return self
-                .request
-                .iter()
+    pub(super) fn required(self) -> Result<Requests, String> {
+        self.prepare()?
+            .ok_or_else(|| "Provide one flag edit or --request PATH".into())
+    }
+}
+
+impl Requests {
+    pub(super) fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
+        match self {
+            Self::Files(files) => files
+                .into_iter()
                 .enumerate()
                 .map(|(ordinal, source)| {
                     let bytes = source
                         .read()
-                        .map_err(|e| e.with_origins([crate::plan::Origin::new(ordinal, "")]))?;
+                        .map_err(|e| e.with_origins([Origin::new(ordinal, "")]))?;
                     Input::decode(ordinal, &bytes)
                 })
-                .collect();
-        }
-        let args = self.inline;
-        let file = args.file.ok_or_else(|| invalid("Missing target file"))?;
-        let base = match (args.base, args.current) {
-            (Some(token), false) => Base::Observed(token),
-            (None, true) => Base::Current,
-            _ => return Err(invalid("Choose --base or --current")),
-        };
-        // Clap can waive a requirement when a different group member is present.
-        // Reject orphaned options before selecting a branch or reading stdin.
-        if args.kind.is_some() != args.name.is_some() {
-            return Err(invalid("Use --kind and --name together"));
-        }
-        if args.scoped_regex.is_some() != args.scoped_replacement.is_some() {
-            return Err(invalid(
-                "Use --scoped-regex and --scoped-replacement together",
-            ));
-        }
-        if args.config_path.is_none()
-            && (args.document_index.is_some()
-                || args.replace_or_create.is_some()
-                || args.replace_or_create_file.is_some())
-        {
-            return Err(invalid(
-                "Use --config-path with document selection or creation",
-            ));
-        }
-        let value_file = args
-            .replace_file
-            .as_ref()
-            .or(args.append_file.as_ref())
-            .or(args.replace_or_create_file.as_ref());
-        check_stdin(args.reference.iter().chain(value_file))?;
-        let target = if let [first, rest @ ..] = args.lines.as_slice() {
-            Target::Lines([*first, *rest.first().unwrap_or(first)])
-        } else if let [first, rest @ ..] = args.anchors.as_slice() {
-            Target::Anchors([first.clone(), rest.first().unwrap_or(first).clone()])
-        } else if let Some(name) = args.boundary {
-            Target::Boundary(name)
-        } else if let Some(source) = args.reference {
-            Target::Reference(NodeRef::decode(&source.read()?)?)
-        } else if let Some(symbol) = args.symbol {
-            Target::Symbol(symbol)
-        } else if let Some(path) = args.config_path {
-            Target::ConfigPath(ConfigPath::parse(&path, args.document_index)?)
-        } else if let (Some(kind), Some(name)) = (args.kind, args.name) {
-            Target::Selector(Selector { kind, name })
-        } else {
-            return Err(invalid(
-                "Choose a line, file boundary, code node or setting",
-            ));
-        };
-        let value = |text: Option<String>| match text {
-            Some(text) => Ok(text),
-            None => String::from_utf8(value_file.ok_or_else(|| invalid("Missing value"))?.read()?)
-                .map_err(|_| invalid("Value must be UTF-8")),
-        };
-        let op = if let Some(text) = args.insert {
-            Operation::Insert { text }
-        } else if let Some(text) = args.insert_before {
-            Operation::InsertBefore { text }
-        } else if let Some(text) = args.insert_after {
-            Operation::InsertAfter { text }
-        } else if let Some(line) = args.move_before {
-            move_to_line(&line, Gap::Before)?
-        } else if let Some(line) = args.move_after {
-            move_to_line(&line, Gap::After)?
-        } else if args.delete {
-            Operation::Delete {}
-        } else if args.replace.is_some() || args.replace_file.is_some() {
-            Operation::Replace {
-                text: value(args.replace)?,
+                .collect(),
+            Self::Flags(edit) => {
+                let Inline {
+                    file,
+                    base,
+                    site,
+                    action,
+                } = *edit;
+                let target = match site {
+                    Site::Lines(x) => Target::Lines(x),
+                    Site::Anchors(x) => Target::Anchors(x),
+                    Site::Boundary(x) => Target::Boundary(x),
+                    Site::Node(q) => q.target()?,
+                };
+                let op = action.read()?;
+                Ok(vec![Input::flags(FileRequest {
+                    file: PathValue(file.into_os_string()),
+                    base,
+                    edits: vec![Edit { target, op }],
+                })?])
             }
-        } else if args.append.is_some() || args.append_file.is_some() {
-            Operation::Append {
-                text: value(args.append)?,
-            }
-        } else if args.replace_or_create.is_some() || args.replace_or_create_file.is_some() {
-            Operation::ReplaceOrCreate {
-                text: value(args.replace_or_create)?,
-            }
-        } else if let (Some(pattern), Some(replacement)) =
-            (args.scoped_regex, args.scoped_replacement)
-        {
-            Operation::ScopedRegex {
-                pattern,
-                replacement,
-            }
-        } else {
-            return Err(invalid("Choose one edit operation"));
-        };
-        Ok(vec![Input::flags(FileRequest {
-            file,
-            base,
-            edits: vec![Edit { target, op }],
-        })?])
+        }
     }
 }
 
@@ -277,13 +411,16 @@ mod tests {
     #[test]
     fn flags_hash_the_equivalent_request_and_json_hashes_the_exact_input() {
         let flags = Args::try_parse_from([
-            "patch",
+            "write",
             "a",
             "--current",
             "--anchors",
             "1:12345678",
-            "--replace=-value",
+            "--replace",
+            "--text=-value",
         ])
+        .unwrap()
+        .required()
         .unwrap()
         .inputs()
         .unwrap()
@@ -295,49 +432,5 @@ mod tests {
         assert_ne!(input.summary, Input::decode(1, json).unwrap().summary);
         let padded = [&b" "[..], json].concat();
         assert_ne!(input.summary, Input::decode(0, &padded).unwrap().summary);
-    }
-
-    #[test]
-    fn reject_ambiguous_payloads_before_reading_stdin() {
-        let repeated = Args::try_parse_from(["patch", "--request", "-", "--request", "-"]).unwrap();
-        assert!(matches!(
-            repeated.inputs(),
-            Err(IdenteditError::InvalidRequest { .. })
-        ));
-        let base = format!("v1:{}", "0".repeat(64));
-        let double = Args::try_parse_from([
-            "patch",
-            "a",
-            "--base",
-            &base,
-            "--reference",
-            "-",
-            "--replace-file",
-            "-",
-        ])
-        .unwrap();
-        assert!(double.inputs().is_err());
-        for args in [
-            &["--request", "-", "--replace-file", "-"][..],
-            &["--request", "-", "a"],
-            &["--request", "-", "--symbol", "f"],
-            &["a", "--symbol", "f", "--anchors", "1:12345678", "--delete"],
-            &["a", "--current", "--reference", "-", "--delete"],
-            &["a", "--replace", "-value"],
-            &[
-                "a",
-                "--current",
-                "--anchors",
-                "1:12345678",
-                "--anchors",
-                "2:12345678",
-                "--delete",
-            ],
-        ] {
-            assert!(
-                Args::try_parse_from(["patch"].iter().chain(args)).is_err(),
-                "{args:?}"
-            );
-        }
     }
 }

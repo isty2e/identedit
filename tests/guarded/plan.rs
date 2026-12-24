@@ -41,7 +41,6 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     let plan = |second: &str| {
         run_identedit_with_stdin(
             &[
-                "guarded",
                 "plan",
                 "--request",
                 request.to_str().unwrap(),
@@ -83,7 +82,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
         );
     }
     fs::remove_file(request).unwrap();
-    let preview = || run_identedit(&["guarded", "preview", output.to_str().unwrap()]);
+    let preview = || run_identedit(&["preview", "--plan", output.to_str().unwrap()]);
     let checked = receipt(preview());
     assert_eq!(checked["status"], "preview");
     assert_eq!(checked["plan_digest"], planned["plan_digest"]);
@@ -95,8 +94,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert_eq!(fs::read(&check).unwrap(), [0xff]);
 
     let digest = checked["plan_digest"].as_str().unwrap();
-    let apply =
-        |plan: &str| run_identedit_with_stdin(&["guarded", "apply", "-", "--expect", digest], plan);
+    let apply = |plan: &str| run_identedit_with_stdin(&["apply", "-", "--expect", digest], plan);
     let artifact = std::str::from_utf8(&bytes).unwrap();
     fs::write(&check, [0xfe]).unwrap();
     for output in [preview(), apply(artifact)] {
@@ -126,14 +124,107 @@ pub(super) fn receipt(result: Output) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
+#[cfg(any(unix, windows))]
 #[test]
-fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
+fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, alias, saved] = ["a", "b", "z", "plan"].map(|p| dir.path().join(p));
+    fs::write(&a, "x\n").unwrap();
+    fs::write(&b, "y\n").unwrap();
+    fs::hard_link(&b, &alias).unwrap();
+    let page = super::read(&["--base-only", a.to_str().unwrap()]);
+    let mut request = json!({"version":1,"files":[
+        {"file":a,"base":page["files"][0]["base"],"edits":[
+            {"target":{"lines":[1,1]},"op":{"type":"move","destination":1,"gap":{"boundary":"end"}}}
+        ]},
+        {"file":b,"base":"current","edits":[]}
+    ]});
+    let output = saved.to_str().unwrap();
+    let plan = ["plan", "--request", "-", "-o", output];
+    for args in [
+        &plan[..],
+        &["preview", "--request", "-"],
+        &["write", "--request", "-", "--save-inverse", output],
+    ] {
+        let error = rejected(run_identedit_with_stdin(args, &request.to_string()));
+        assert_eq!(error["type"], "hard_linked");
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":"/files/1","file":b,"scope":"source"}])
+        );
+        assert!(error.get("publication").is_none());
+        assert!(!saved.exists());
+    }
+    request["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"file":alias,"base":"current","edits":[]}));
+    let conflict = rejected(run_identedit_with_stdin(&plan, &request.to_string()));
+    assert_eq!(conflict["type"], "invalid_request");
+    assert_eq!(
+        conflict["origins"],
+        json!([
+            {"input":0,"pointer":"/files/1","file":b,"scope":"source"},
+            {"input":0,"pointer":"/files/2","file":alias,"scope":"source"}
+        ])
+    );
+    assert!(!saved.exists());
+    assert_eq!(fs::read(&a).unwrap(), b"x\n");
+    assert_eq!(fs::read(&b).unwrap(), b"y\n");
+    fs::write(&alias, "shared").unwrap();
+    assert_eq!(fs::read(&b).unwrap(), b"shared");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn hard_linked_no_ops_and_binary_checks_survive_a_mixed_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let [same, check, target, saved] = ["a", "b", "c", "plan"].map(|p| dir.path().join(p));
+    fs::write(&same, "x\nx\n").unwrap();
+    fs::write(&check, [0xff]).unwrap();
+    fs::write(&target, "old").unwrap();
+    for path in [&same, &check] {
+        fs::hard_link(path, path.with_extension("link")).unwrap();
+    }
+    let page = super::read(&["--base-only", same.to_str().unwrap()]);
+    let request = json!({"version":1,"files":[
+        {"file":same,"base":page["files"][0]["base"],"edits":[
+            {"target":{"lines":[1,1]},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}}
+        ]},
+        {"file":check,"base":"current","edits":[]},
+        {"file":target,"base":"current","edits":[
+            {"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}
+        ]}
+    ]});
+    let name = saved.to_str().unwrap();
+    let plan = receipt(run_identedit_with_stdin(
+        &["plan", "--request", "-", "-o", name],
+        &request.to_string(),
+    ));
+    let result = receipt(run_identedit(&[
+        "apply",
+        name,
+        "--expect",
+        plan["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(result["change_count"], 1);
+    assert_eq!(fs::read(&target).unwrap(), b"old!");
+    assert_eq!(fs::read(&same).unwrap(), b"x\nx\n");
+    assert_eq!(fs::read(&check).unwrap(), [0xff]);
+    for path in [&same, &check] {
+        fs::write(path.with_extension("link"), "shared").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"shared");
+    }
+}
+
+#[test]
+fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     let dir = tempfile::tempdir().unwrap();
     let [file, alias, check, request, undo, redo] =
         ["a", "./a", "guard", "request", "undo", "redo"].map(|name| dir.path().join(name));
     fs::write(&file, "before\r\n").unwrap();
     fs::write(&check, [0xff]).unwrap();
-    let page = super::read(&["--mode", "base", file.to_str().unwrap()]);
+    let page = super::read(&["--base-only", file.to_str().unwrap()]);
     let first = json!({"version":1,"files":[
         {"file":file,"base":page["files"][0]["base"],"edits":[]},
         {"file":check,"base":"current","edits":[]}
@@ -147,10 +238,9 @@ fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         ]})
     );
     fs::write(&request, &first).unwrap();
-    let patch = receipt(run_identedit_with_stdin(
+    let written = receipt(run_identedit_with_stdin(
         &[
-            "guarded",
-            "patch",
+            "write",
             "--request",
             request.to_str().unwrap(),
             "--request",
@@ -161,7 +251,7 @@ fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         &second,
     ));
     fs::remove_file(request).unwrap();
-    assert_eq!(patch["status"], "committed");
+    assert_eq!(written["status"], "committed");
     assert_eq!(fs::read_to_string(&file).unwrap(), "β\r\n");
     let saved = fs::read(&undo).unwrap();
     let inverse: Value = serde_json::from_slice(&saved).unwrap();
@@ -175,14 +265,13 @@ fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     let source = &inverse["sources"][0];
     assert_eq!(source["first"]["binding"]["file"], json!(file));
     assert_eq!(source["aliases"][0]["binding"]["file"], json!(alias));
-    let digest = patch["inverse"]["plan_digest"].as_str().unwrap();
+    let digest = written["inverse"]["plan_digest"].as_str().unwrap();
     assert_eq!(
-        patch["inverse"],
+        written["inverse"],
         json!({"output":undo, "plan_digest":blake3::hash(&saved).to_string()})
     );
     let revert = || {
         run_identedit(&[
-            "guarded",
             "apply",
             undo.to_str().unwrap(),
             "--expect",
@@ -201,13 +290,35 @@ fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     fs::write(&check, [0xff]).unwrap();
     let preview = |path: &Path| {
         receipt(run_identedit(&[
-            "guarded",
             "preview",
+            "--plan",
             path.to_str().unwrap(),
         ]))
     };
     let proposed = preview(&undo);
     assert_eq!(proposed["plan_digest"], digest);
+    #[cfg(any(unix, windows))]
+    {
+        let other = dir.path().join("other");
+        fs::hard_link(&file, &other).unwrap();
+        for output in [
+            run_identedit(&["preview", "--plan", undo.to_str().unwrap()]),
+            revert(),
+        ] {
+            let error = rejected(output);
+            assert_eq!(error["type"], "hard_linked");
+            assert_eq!(
+                error["origins"],
+                json!([
+                    {"input":0,"pointer":"/files/0","file":file,"scope":"source"}
+                ])
+            );
+            assert!(error.get("publication").is_none());
+        }
+        assert!(!redo.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "β\r\n");
+        fs::remove_file(other).unwrap();
+    }
     let restored = receipt(revert());
     assert_eq!(restored["locations"], proposed["locations"]);
     assert_eq!(fs::read(&file).unwrap(), b"before\r\n");
@@ -217,14 +328,13 @@ fn patch_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         json!({"output":redo,"plan_digest":replay["plan_digest"]})
     );
     let reapplied = receipt(run_identedit(&[
-        "guarded",
         "apply",
         redo.to_str().unwrap(),
         "--expect",
         restored["inverse"]["plan_digest"].as_str().unwrap(),
     ]));
-    assert_eq!(reapplied["locations"], patch["locations"]);
-    assert_eq!(reapplied["file_effects"], patch["file_effects"]);
+    assert_eq!(reapplied["locations"], written["locations"]);
+    assert_eq!(reapplied["file_effects"], written["file_effects"]);
     assert!(reapplied.get("inverse").is_none());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
     assert_eq!(fs::read_to_string(file).unwrap(), "β\r\n");
@@ -238,32 +348,30 @@ fn a_fresh_preview_does_not_identify_a_lost_inverse() {
     fs::write(&file, "a").unwrap();
     let path = undo.to_str().unwrap();
     let replace = |command: &str, text: &str, output_flag: &str| {
-        let page = super::read(&["--mode", "base", file.to_str().unwrap()]);
+        let page = super::read(&["--base-only", file.to_str().unwrap()]);
         receipt(run_identedit(&[
-            "guarded",
             command,
             file.to_str().unwrap(),
             "--base",
             page["files"][0]["base"].as_str().unwrap(),
             "--lines",
             "1",
-            "1",
             "--replace",
+            "--text",
             text,
             output_flag,
             path,
         ]))
     };
-    let patch = replace("patch", "b", "--save-inverse");
+    let written = replace("write", "b", "--save-inverse");
     let original = fs::read(&undo).unwrap();
     fs::remove_file(&undo).unwrap();
     let other = replace("plan", "c", "-o");
-    let alternate = receipt(run_identedit(&["guarded", "preview", path]));
+    let alternate = receipt(run_identedit(&["preview", "--plan", path]));
     assert_eq!(alternate["plan_digest"], other["plan_digest"]);
     assert!(alternate["diff"]["text"].as_str().unwrap().contains("+c"));
     let refuse = |digest: &Value| {
         let error = rejected(run_identedit(&[
-            "guarded",
             "apply",
             path,
             "--expect",
@@ -276,7 +384,7 @@ fn a_fresh_preview_does_not_identify_a_lost_inverse() {
         assert!(!redo.exists());
         assert_eq!(fs::read(&file).unwrap(), b"b");
     };
-    refuse(&patch["inverse"]["plan_digest"]);
+    refuse(&written["inverse"]["plan_digest"]);
     fs::write(&undo, original).unwrap();
     refuse(&alternate["plan_digest"]);
 }
@@ -287,13 +395,7 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
     let file = dir.path().join("calls.py");
     let undo = dir.path().join("undo");
     fs::write(&file, "f()()").unwrap();
-    let page = super::read(&[
-        "--mode",
-        "node",
-        "--kind",
-        "argument_list",
-        file.to_str().unwrap(),
-    ]);
+    let page = super::read(&["--list", "--kind", "argument_list", file.to_str().unwrap()]);
     let first = &page["files"][0]["nodes"][0]["reference"];
     let request = json!({"version":1,"files":[{"file":file,"base":page["files"][0]["base"],"edits":[
         {"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}}
@@ -301,8 +403,7 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
     let save = || {
         run_identedit_with_stdin(
             &[
-                "guarded",
-                "patch",
+                "write",
                 "--request",
                 "-",
                 "--no-diff",
@@ -324,7 +425,6 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
     );
     assert_eq!(fs::read(&undo).unwrap(), before);
     let restored = receipt(run_identedit(&[
-        "guarded",
         "apply",
         undo.to_str().unwrap(),
         "--expect",
@@ -348,7 +448,6 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     let run = |args: &[&str], stdin: &fs::File| {
         std::process::Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(dir.path())
-            .arg("guarded")
             .args(args)
             .stdin(stdin.try_clone().unwrap())
             .output()
@@ -357,9 +456,15 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     for args in [
         &["plan", "--request", "-", "-o", "-"][..],
         &["plan", "--request", "-", "--output=-"],
-        &["patch", "--request", "-", "--save-inverse", "-"],
-        &["apply", "-", "--save-inverse=-"],
-        &["preview", "-", "--save-inverse", "undo"],
+        &["write", "--request", "-", "--save-inverse", "-"],
+        &[
+            "apply",
+            "-",
+            "--expect",
+            &"0".repeat(64),
+            "--save-inverse=-",
+        ],
+        &["preview", "--plan", "-", "--save-inverse", "undo"],
         &[
             "plan",
             "--request",
@@ -387,6 +492,7 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
                 "--boundary",
                 "end",
                 "--insert",
+                "--text",
                 text,
                 "-o",
                 path,
@@ -396,9 +502,17 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     };
     let other = save("c", "other");
     for args in [
-        &["apply", "--save-inverse", "undo", "--", "-/"][..],
-        &["preview", "--", "-/."],
-        &["patch", "--request=-/", "--request", "-"],
+        &[
+            "apply",
+            "--expect",
+            &"0".repeat(64),
+            "--save-inverse",
+            "undo",
+            "--",
+            "-/",
+        ][..],
+        &["preview", "--plan=-/."],
+        &["write", "--request=-/", "--request", "-"],
     ] {
         let mut stdin = fs::File::open(dir.path().join("other")).unwrap();
         let error = rejected(run(args, &stdin));
@@ -416,11 +530,11 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     };
     let name = literal["output"].as_str().unwrap();
     assert_eq!(
-        with_other(&["preview", name])["plan_digest"],
+        with_other(&["preview", "--plan", name])["plan_digest"],
         literal["plan_digest"]
     );
     assert_eq!(
-        with_other(&["preview", "-"])["plan_digest"],
+        with_other(&["preview", "--plan", "-"])["plan_digest"],
         other["plan_digest"]
     );
     with_other(&[
@@ -448,15 +562,7 @@ fn pinned_digest_is_compared_before_locking_targets() {
     fs::write(&file, "old").unwrap();
     let planned = receipt(plan_to(&file, &saved));
     let digest = planned["plan_digest"].as_str().unwrap();
-    let apply = || {
-        run_identedit(&[
-            "guarded",
-            "apply",
-            saved.to_str().unwrap(),
-            "--expect",
-            digest,
-        ])
-    };
+    let apply = || run_identedit(&["apply", saved.to_str().unwrap(), "--expect", digest]);
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -480,11 +586,17 @@ fn pinned_digest_is_compared_before_locking_targets() {
     fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);
     assert_eq!(fs::read(&file).unwrap(), b"old");
-    // The extra space is valid JSON. An unpinned apply accepts the supplied plan.
+    // Review the changed bytes and explicitly authorize their new digest.
+    let reviewed = receipt(run_identedit(&[
+        "preview",
+        "--plan",
+        saved.to_str().unwrap(),
+    ]));
     receipt(run_identedit(&[
-        "guarded",
         "apply",
         saved.to_str().unwrap(),
+        "--expect",
+        reviewed["plan_digest"].as_str().unwrap(),
     ]));
     assert_eq!(fs::read(file).unwrap(), b"old!");
 }
@@ -499,11 +611,12 @@ fn saved_commands_reject_legacy_changesets_and_unbound_requests() {
     }]});
     let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":[]}]});
     for input in [legacy, request] {
-        for command in ["preview", "apply"] {
-            let error = rejected(run_identedit_with_stdin(
-                &["guarded", command, "-"],
-                &input.to_string(),
-            ));
+        let digest = blake3::hash(input.to_string().as_bytes()).to_string();
+        for args in [
+            &["preview", "--plan", "-"][..],
+            &["apply", "-", "--expect", &digest],
+        ] {
+            let error = rejected(run_identedit_with_stdin(args, &input.to_string()));
             assert_eq!(error["type"], "invalid_request");
         }
     }
@@ -518,7 +631,7 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
     let published = receipt(plan_to(&file, &saved));
     let name = saved.to_str().unwrap();
     let preview =
-        |flags: &[&str]| run_identedit(&[&["guarded", "preview", name][..], flags].concat());
+        |flags: &[&str]| run_identedit(&[&["preview", "--plan", name][..], flags].concat());
 
     let mut json = receipt(preview(&[]));
     assert_eq!(json["plan_digest"], published["plan_digest"]);
@@ -535,26 +648,28 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
     json["plan_digest"] = json!(blake3::hash(input.as_bytes()).to_string());
     assert_eq!(
         receipt(run_identedit_with_stdin(
-            &["guarded", "preview", "-", "--no-diff"],
+            &["preview", "--plan", "-", "--no-diff"],
             &input
         )),
         json
     );
     let target = file.to_str().unwrap();
-    let edit = [target, "--current", "--boundary", "end", "--insert", "!"];
+    let edit = [
+        target,
+        "--current",
+        "--boundary",
+        "end",
+        "--insert",
+        "--text",
+        "!",
+    ];
     let other = dir.path().join("other.plan");
     let plan = [
-        &[
-            "guarded",
-            "plan",
-            "--no-diff",
-            "-o",
-            other.to_str().unwrap(),
-        ][..],
+        &["plan", "--no-diff", "-o", other.to_str().unwrap()][..],
         &edit,
     ]
     .concat();
-    let patch = [&["guarded", "patch"][..], &edit].concat();
+    let written = [&["write"][..], &edit].concat();
     let usage = |output: Output| {
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
@@ -564,9 +679,18 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
     usage(preview(&["--color", "always"]));
     usage(run_identedit(&plan));
     for flags in [&["--diff"][..], &["--color", "never"]] {
-        usage(run_identedit(&[&patch, flags].concat()));
+        usage(run_identedit(&[&written, flags].concat()));
         usage(run_identedit(
-            &[&["guarded", "apply", name][..], flags].concat(),
+            &[
+                &[
+                    "apply",
+                    name,
+                    "--expect",
+                    published["plan_digest"].as_str().unwrap(),
+                ][..],
+                flags,
+            ]
+            .concat(),
         ));
     }
     assert!(!other.exists());
@@ -583,9 +707,9 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
     };
     reset();
     fs::write(&check, [0xff]).unwrap();
-    let base = &super::read(&["--mode", "base", a.to_str().unwrap()])["files"][0]["base"];
+    let base = &super::read(&["--base-only", a.to_str().unwrap()])["files"][0]["base"];
     let request = request.to_str().unwrap();
-    let patch = ["guarded", "patch", "--request", request];
+    let written = ["write", "--request", request];
     for cross in [false, true] {
         let saved = dir.path().join(if cross { "cross" } else { "same" });
         let name = saved.to_str().unwrap();
@@ -601,17 +725,10 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             .to_string(),
         )
         .unwrap();
-        receipt(run_identedit(&[
-            "guarded",
-            "plan",
-            "--request",
-            request,
-            "-o",
-            name,
-        ]));
-        let preview = ["guarded", "preview", name];
+        receipt(run_identedit(&["plan", "--request", request, "-o", name]));
+        let preview = ["preview", "--plan", name];
         let checked = receipt(run_identedit(&preview));
-        let plain = run_identedit(&["guarded", "preview", name, "--diff", "--color", "never"]);
+        let plain = run_identedit(&["preview", "--plan", name, "--diff", "--color", "never"]);
         assert!(plain.status.success());
         assert_eq!(plain.stdout.is_empty(), !cross);
         assert_eq!(
@@ -645,7 +762,12 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             ])
         );
 
-        let apply = ["guarded", "apply", name];
+        let apply = [
+            "apply",
+            name,
+            "--expect",
+            checked["plan_digest"].as_str().unwrap(),
+        ];
         let commit = |args: &[&str]| {
             let result = receipt(run_identedit(args));
             assert_eq!(
@@ -660,7 +782,7 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             reset();
             result
         };
-        for args in [&patch[..], &apply[..]] {
+        for args in [&written[..], &apply[..]] {
             let mut committed = commit(args);
             assert_eq!(committed["status"], "committed");
             assert_eq!(committed["changed"], cross);
@@ -685,7 +807,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let [file, alias, checks, plan] =
         ["a", "./a", "checks", "saved"].map(|name| dir.path().join(name));
     fs::write(&file, "old").unwrap();
-    let base = &super::read(&["--mode", "base", file.to_str().unwrap()])["files"][0]["base"];
+    let base = &super::read(&["--base-only", file.to_str().unwrap()])["files"][0]["base"];
     fs::write(
         &checks,
         json!({"version":1,"files":[{"file":alias,"base":"current","edits":[]}]}).to_string(),
@@ -697,7 +819,6 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     .to_string();
     let run = |command, flags: &[&str]| {
         let args = [
-            "guarded",
             command,
             "--request",
             checks.to_str().unwrap(),
@@ -708,7 +829,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     };
     let name = plan.to_str().unwrap();
     receipt(run("plan", &["-o", name]));
-    let preview = receipt(run_identedit(&["guarded", "preview", name]));
+    let preview = receipt(run_identedit(&["preview", "--plan", name]));
     assert_eq!(
         preview["file_effects"],
         json!([{"file":alias,"effect":"different_bytes","scope":"out_of_scope"}])
@@ -716,8 +837,13 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let diff = preview["diff"]["text"].as_str().unwrap();
     assert!(diff.contains(alias.to_str().unwrap()), "{diff}");
     fs::write(&file, "old!").unwrap();
-    let entry = rejected(run("patch", &[]));
-    let source = rejected(run_identedit(&["guarded", "apply", name]));
+    let entry = rejected(run("write", &[]));
+    let source = rejected(run_identedit(&[
+        "apply",
+        name,
+        "--expect",
+        preview["plan_digest"].as_str().unwrap(),
+    ]));
     assert_eq!(entry["type"], "precondition_failed");
     assert_eq!(source["type"], entry["type"]);
     assert_eq!(
@@ -740,7 +866,7 @@ fn stale_text_is_rejected_even_if_the_proposal_is_already_present() {
     fs::write(&file, []).unwrap();
     let planned = plan_to(&file, &saved);
     assert!(planned.status.success(), "{planned:?}");
-    let preview = || run_identedit(&["guarded", "preview", saved.to_str().unwrap(), "--diff"]);
+    let preview = || run_identedit(&["preview", "--plan", saved.to_str().unwrap()]);
 
     for current in [b"!", b"\xff"] {
         fs::write(&file, current).unwrap();
@@ -765,14 +891,13 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
     let run = |cwd: &Path, args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(cwd)
-            .arg("guarded")
             .args(args)
             .output()
             .unwrap()
     };
     let absolute = a.join("file");
     let absolute = absolute.to_str().unwrap();
-    let observed = super::read(&["--mode", "base", absolute]);
+    let observed = super::read(&["--base-only", absolute]);
     let base = observed["files"][0]["base"].as_str().unwrap();
     for (operand, name) in [("file", "relative"), (absolute, "absolute")] {
         let saved = dir.path().join(name);
@@ -786,25 +911,44 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
                 base,
                 "--lines",
                 "1",
-                "1",
                 "--replace",
+                "--text",
                 "same",
                 "-o",
                 path,
             ],
         ));
-        let args = ["preview", path];
+        let args = ["preview", "--plan", path];
         let preview = receipt(run(&a, &args));
         assert_eq!(preview["would_change"], false);
         assert_eq!(preview["diff"]["text"], "");
-        let committed = receipt(run(&a, &["apply", path]));
+        let committed = receipt(run(
+            &a,
+            &[
+                "apply",
+                path,
+                "--expect",
+                preview["plan_digest"].as_str().unwrap(),
+            ],
+        ));
         assert_eq!(committed["status"], "committed");
         assert_eq!(committed["changed"], false);
         assert_eq!(committed["change_count"], 0);
         assert_eq!(committed["locations"], preview["locations"]);
         let elsewhere = run(&b, &args);
         if operand == "file" {
-            assert_eq!(rejected(run(&b, &["apply", path]))["type"], "path_changed");
+            assert_eq!(
+                rejected(run(
+                    &b,
+                    &[
+                        "apply",
+                        path,
+                        "--expect",
+                        preview["plan_digest"].as_str().unwrap()
+                    ]
+                ))["type"],
+                "path_changed"
+            );
             let error = rejected(elsewhere);
             assert_eq!(error["type"], "path_changed");
             assert_eq!(
@@ -822,19 +966,19 @@ fn plan_to(file: &Path, output: &Path) -> Output {
     save_append(file, output, "plan", "-o")
 }
 
-fn patch_with_inverse(file: &Path, output: &Path) -> Output {
-    save_append(file, output, "patch", "--save-inverse")
+fn write_with_inverse(file: &Path, output: &Path) -> Output {
+    save_append(file, output, "write", "--save-inverse")
 }
 
 fn save_append(file: &Path, output: &Path, command: &str, option: &str) -> Output {
     run_identedit(&[
-        "guarded",
         command,
         file.to_str().unwrap(),
         "--current",
         "--boundary",
         "end",
         "--insert",
+        "--text",
         "!",
         option,
         output.to_str().unwrap(),
@@ -854,7 +998,7 @@ fn output_must_be_a_new_file_and_never_a_target() {
 
     let invalid = dir.path().join("missing").join(".");
     for path in [&file, &empty, &saved, &invalid] {
-        for result in [plan_to(&file, path), patch_with_inverse(&file, path)] {
+        for result in [plan_to(&file, path), write_with_inverse(&file, path)] {
             assert_eq!(
                 rejected(result)["publication"],
                 json!({"output":path,"published":false})
@@ -866,7 +1010,7 @@ fn output_must_be_a_new_file_and_never_a_target() {
     assert_eq!(fs::read(&saved).unwrap(), original);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
 
-    let usage = run_identedit(&["guarded", "plan", "--request", "-"]);
+    let usage = run_identedit(&["plan", "--request", "-"]);
     assert!(!usage.status.success());
     assert!(usage.stdout.is_empty());
     assert!(!usage.stderr.is_empty());
@@ -889,10 +1033,10 @@ fn a_failed_directory_sync_reports_the_plan_already_published() {
     let can_open = fs::File::open(&parent).is_ok();
     let result = plan_to(&file, &output);
     let undo = parent.join("undo");
-    let patch = patch_with_inverse(&file, &undo);
+    let written = write_with_inverse(&file, &undo);
     fs::set_permissions(&parent, permissions).unwrap();
 
-    for (path, result) in [(&output, result), (&undo, patch)] {
+    for (path, result) in [(&output, result), (&undo, written)] {
         if can_open {
             // Privileged processes can still sync the directory.
             assert!(result.status.success(), "{result:?}");
@@ -926,7 +1070,7 @@ fn dangling_output_is_neither_replaced_nor_followed() {
     let [file, link, missing] = ["file", "link", "missing"].map(|p| dir.path().join(p));
     fs::write(&file, "original").unwrap();
     std::os::unix::fs::symlink(&missing, &link).unwrap();
-    for result in [plan_to(&file, &link), patch_with_inverse(&file, &link)] {
+    for result in [plan_to(&file, &link), write_with_inverse(&file, &link)] {
         assert_eq!(rejected(result)["publication"]["published"], false);
     }
     assert_eq!(fs::read_link(link).unwrap(), missing);
@@ -952,13 +1096,472 @@ fn an_inherited_acl_cannot_override_the_plan_mode() {
     assert!(!fs::read(output).unwrap().is_empty());
 }
 
+#[cfg(any(unix, windows))]
+mod native_names {
+    use super::*;
+    use std::ffi::OsString;
+    use std::process::Command;
+
+    fn name() -> (OsString, Value) {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            (
+                OsString::from_vec(b"\xff.py".to_vec()),
+                json!({"Unix":[255,46,112,121]}),
+            )
+        }
+        // APFS cannot store invalid UTF-8. A tab exercises the same diff refusal.
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            ("a\tb.py".into(), json!("a\tb.py"))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            (
+                OsString::from_wide(&[0xd800, 46, 112, 121]),
+                json!({"Windows":[55296,46,112,121]}),
+            )
+        }
+    }
+
+    fn cli(root: &Path, command: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_identedit"));
+        cmd.current_dir(root).arg(command);
+        cmd
+    }
+
+    #[test]
+    fn invalid_request_paths_precede_binding_and_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tag = if cfg!(windows) { "Windows" } else { "Unix" };
+        for bad in [r#""f\u0000""#, r#"{"TAG":[97],"TAG":[98]}"#] {
+            let request = r#"{"version":1,"files":[
+                {"file":"missing","base":"current","edits":[]},
+                {"file":BAD,"base":"current","edits":[]}
+            ]}"#
+            .replace("BAD", &bad.replace("TAG", tag));
+            fs::write(root.join("request"), request).unwrap();
+            let error = rejected(
+                cli(root, "plan")
+                    .args(["--request", "request", "-o", "plan"])
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(error["type"], "invalid_request");
+            assert_eq!(error["origins"], json!([{"input":0,"pointer":"/files/1"}]));
+            assert!(!root.join("plan").try_exists().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_v1_string_operand_can_have_a_native_parent_and_plan_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (name, wire) = name();
+        let root = dir.path().join(&name);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("f"), "original").unwrap();
+        let planned = receipt(
+            cli(&root, "plan")
+                .args([
+                    "f",
+                    "--current",
+                    "--boundary",
+                    "end",
+                    "--insert",
+                    "--text",
+                    "!",
+                    "-o",
+                ])
+                .arg(&name)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(planned["output"], wire);
+        let path = root.join(&name);
+        let mut bytes = fs::read(&path).unwrap();
+        let plan: Value = serde_json::from_slice(&bytes).unwrap();
+        let binding = &plan["sources"][0]["first"]["binding"];
+        assert_eq!(binding["file"], "f");
+        assert!(binding["resolved"].is_object() && binding["cwd"].is_object());
+        bytes.push(b'\n');
+        fs::write(&path, &bytes).unwrap();
+        let checked = receipt(
+            cli(&root, "preview")
+                .arg("--plan")
+                .arg(&name)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(checked["plan_digest"], blake3::hash(&bytes).to_string());
+        assert!(
+            checked["diff"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("--- f\t\n")
+        );
+    }
+
+    #[test]
+    fn parent_traversal_is_valid_in_operands_but_a_directory_suffix_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("f"), "original").unwrap();
+        let save = |file: &str| {
+            cli(root, "plan")
+                .args([
+                    file,
+                    "--current",
+                    "--boundary",
+                    "end",
+                    "--insert",
+                    "--text",
+                    "!",
+                    "-o",
+                    "plan",
+                ])
+                .output()
+                .unwrap()
+        };
+        for file in ["f/", "f/."] {
+            assert_eq!(rejected(save(file))["type"], "invalid_request");
+            assert!(!root.join("plan").try_exists().unwrap());
+        }
+        receipt(save("sub/../f"));
+        let preview = receipt(
+            cli(root, "preview")
+                .args(["--plan", "plan"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(preview["file_effects"][0]["file"], "sub/../f");
+        assert_eq!(fs::read(root.join("f")).unwrap(), b"original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_and_verbatim_operands_cannot_switch_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let verbatim = root.canonicalize().unwrap();
+        fs::write(root.join("report"), "plain").unwrap();
+        let write = |path: &Path| {
+            let mut cmd = cli(root, "write");
+            cmd.arg(path).args([
+                "--current",
+                "--boundary",
+                "end",
+                "--insert",
+                "--text",
+                "!",
+                "--no-diff",
+            ]);
+            cmd
+        };
+        for leaf in ["report.", "report "] {
+            let literal = verbatim.join(leaf);
+            fs::write(&literal, "literal").unwrap();
+            let ordinary = Path::new(leaf);
+            let read = cli(root, "read")
+                .arg(ordinary)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert_eq!(
+                crate::common::failure(read)["error"]["type"],
+                "invalid_request"
+            );
+            let rejected_write = write(ordinary)
+                .args(["--save-inverse", "undo"])
+                .output()
+                .unwrap();
+            assert_eq!(rejected(rejected_write)["type"], "invalid_request");
+            assert!(!root.join("undo").try_exists().unwrap());
+            assert_eq!(fs::read(&literal).unwrap(), b"literal");
+            let committed = receipt(write(&literal).output().unwrap());
+            assert_eq!(committed["file_effects"][0]["file"], json!(literal));
+            assert_eq!(fs::read(&literal).unwrap(), b"literal!");
+            assert_eq!(fs::read(root.join("report")).unwrap(), b"plain");
+        }
+        let output = root.join("new.");
+        let error = rejected(plan_to(&root.join("report"), &output));
+        assert_eq!(error["publication"]["published"], false);
+        assert!(!verbatim.join("new.").try_exists().unwrap());
+        assert!(!root.join("new").try_exists().unwrap());
+    }
+
+    #[test]
+    fn saved_bindings_are_validated_before_looking_up_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("f"), "original").unwrap();
+        let request = json!({"version":1,"files":[
+            {"file":std::ffi::OsStr::new("./f"),"base":"current","edits":[]}
+        ]});
+        fs::write(root.join("request"), request.to_string()).unwrap();
+        receipt(
+            cli(root, "plan")
+                .args(["--request", "request", "-o", "plan"])
+                .output()
+                .unwrap(),
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(root.join("plan")).unwrap()).unwrap();
+        let binding = &saved["sources"][0]["first"]["binding"];
+        assert_eq!(binding["file"], "./f");
+        fs::remove_file(root.join("f")).unwrap();
+
+        let tag = if cfg!(windows) { "Windows" } else { "Unix" };
+        let foreign = if cfg!(windows) {
+            json!({"Unix":[97]})
+        } else {
+            json!({"Windows":[97]})
+        };
+        let recorded = |tail: &str| {
+            let mut path = root.as_os_str().to_owned();
+            path.push(std::path::MAIN_SEPARATOR_STR);
+            path.push(tail.replace('/', std::path::MAIN_SEPARATOR_STR));
+            json!(path)
+        };
+        let mut invalid_paths = vec![
+            ("file", json!("f/")),
+            ("file", json!("f/.")),
+            ("resolved", recorded("f/")),
+            ("resolved", recorded("f/.")),
+            ("resolved", recorded("sub/../f")),
+            ("cwd", recorded("sub/.")),
+        ];
+        for field in ["file", "resolved", "cwd"] {
+            let nul = if field == "file" {
+                json!("a\0/f")
+            } else {
+                let mut path = binding[field].clone();
+                let units = path[tag].as_array_mut().unwrap();
+                units.insert(units.len() - 2, json!(0));
+                path
+            };
+            invalid_paths.extend([(field, nul), (field, foreign.clone())]);
+        }
+        for (field, bad) in invalid_paths {
+            let mut invalid = saved.clone();
+            invalid["sources"][0]["first"]["binding"][field] = bad;
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            fs::write(root.join("plan"), &bytes).unwrap();
+            let error = rejected(
+                cli(root, "apply")
+                    .args([
+                        "plan",
+                        "--expect",
+                        &blake3::hash(&bytes).to_string(),
+                        "--save-inverse",
+                        "undo",
+                    ])
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(error["type"], "invalid_request", "{field}: {error}");
+            assert!(!root.join("undo").try_exists().unwrap());
+        }
+    }
+
+    #[test]
+    fn flag_edits_and_notices_do_not_need_a_diff_header_for_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (file, wire) = name();
+        let target = root.join(&file);
+        fs::write(&target, "def bad():\n\ndef ok(): pass\n").unwrap();
+        let preview = cli(root, "preview")
+            .arg(&file)
+            .args([
+                "--current",
+                "--symbol",
+                "ok",
+                "--replace",
+                "--text",
+                "def ok(): pass",
+                "--diff",
+            ])
+            .output()
+            .unwrap();
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(preview.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(preview.stderr).unwrap(),
+            format!("diagnostic: {wire} total=1 first=empty_block\n")
+        );
+
+        let written = receipt(
+            cli(root, "write")
+                .arg(&file)
+                .args([
+                    "--current",
+                    "--boundary",
+                    "end",
+                    "--insert",
+                    "--text",
+                    "# done",
+                    "--no-diff",
+                ])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(written["file_effects"][0]["file"], wire);
+        assert_eq!(
+            fs::read(target).unwrap(),
+            b"def bad():\n\ndef ok(): pass\n# done"
+        );
+    }
+
+    #[test]
+    fn mixed_read_hands_exact_paths_to_a_plan_and_its_inverse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (file, wire) = name();
+        let target = root.join(&file);
+        let sibling = root.join("�.py");
+        fs::write(&target, "old\n").unwrap();
+        fs::write(&sibling, "untouched").unwrap();
+        let mut files = receipt(
+            cli(root, "read")
+                .args(["--json", "--base-only", "�.py"])
+                .arg(&file)
+                .output()
+                .unwrap(),
+        )["files"]
+            .take();
+        assert_eq!(files[0]["file"], "�.py");
+        assert_eq!(files[1]["file"], wire);
+        files[0]["edits"] = json!([]);
+        files[1]["edits"] =
+            json!([{"target":{"lines":[1,1]},"op":{"type":"replace","text":"new"}}]);
+        fs::write(
+            root.join("request"),
+            json!({"version":1,"files":files}).to_string(),
+        )
+        .unwrap();
+
+        let planned = receipt(
+            cli(root, "plan")
+                .args(["--request", "request", "-o", "forward"])
+                .output()
+                .unwrap(),
+        );
+        fs::remove_file(root.join("request")).unwrap();
+        let preview = receipt(
+            cli(root, "preview")
+                .args(["--plan", "forward", "--no-diff"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(preview["plan_digest"], planned["plan_digest"]);
+        assert_eq!(preview["locations"]["entries"][0]["file"], wire);
+        assert!(
+            preview["file_effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["file"] == wire && row["effect"] == "different_bytes")
+        );
+
+        let apply = || {
+            let mut cmd = cli(root, "apply");
+            cmd.args([
+                "forward",
+                "--expect",
+                preview["plan_digest"].as_str().unwrap(),
+                "--save-inverse",
+                "undo",
+            ]);
+            cmd
+        };
+        let error = rejected(apply().output().unwrap());
+        assert_eq!(error["type"], "invalid_request");
+        assert_eq!(error["origins"][0]["file"], wire);
+        assert!(!root.join("undo").try_exists().unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"old\n");
+        assert_eq!(fs::read(&sibling).unwrap(), b"untouched");
+
+        let written = receipt(apply().arg("--no-diff").output().unwrap());
+        assert_eq!(written["file_effects"], preview["file_effects"]);
+        assert_eq!(fs::read(&target).unwrap(), b"new\n");
+        let restored = receipt(
+            cli(root, "apply")
+                .args([
+                    "undo",
+                    "--expect",
+                    written["inverse"]["plan_digest"].as_str().unwrap(),
+                    "--no-diff",
+                ])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(restored["locations"]["entries"][0]["file"], wire);
+        assert_eq!(fs::read(target).unwrap(), b"old\n");
+        assert_eq!(fs::read(sibling).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn read_candidates_and_bare_hunks_keep_the_operand_and_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (file, wire) = name();
+        fs::write(root.join(&file), "def f(): pass\ndef f(): pass\n").unwrap();
+        let lookup = cli(root, "read")
+            .arg(&file)
+            .args(["--json", "--symbol", "f"])
+            .output()
+            .unwrap();
+        let error = &crate::common::failure(lookup)["error"];
+        assert_eq!(error["type"], "ambiguous_target");
+        assert_eq!(error["file"], wire);
+        assert_eq!(error["candidates"].as_array().unwrap().len(), 2);
+        assert!(error["base"].is_string());
+
+        fs::write(
+            root.join("diff"),
+            "@@ -1 +1 @@\n-def f(): pass\n+def g(): pass\n",
+        )
+        .unwrap();
+        let found = receipt(
+            cli(root, "read")
+                .args(["--json", "--from-diff", "diff"])
+                .arg(&file)
+                .output()
+                .unwrap(),
+        );
+        let hit = &found["files"][0];
+        assert_eq!(hit["file"], wire);
+        assert_eq!(hit["base"], error["base"]);
+        assert_eq!(hit["changes"][0]["candidates"].as_array().unwrap().len(), 2);
+
+        let text = cli(root, "read")
+            .arg(&file)
+            .arg("--base-only")
+            .output()
+            .unwrap();
+        assert!(text.status.success(), "{text:?}");
+        assert_eq!(
+            String::from_utf8(text.stdout).unwrap(),
+            format!("# {wire} base={}\n", error["base"].as_str().unwrap())
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
-fn a_plan_cannot_be_an_alternate_stream_of_the_target() {
+fn alternate_streams_are_neither_targets_nor_plan_outputs() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     let stream = dir.path().join("file:plan");
     fs::write(&file, "original").unwrap();
+    let read = run_identedit(&["read", "--json", stream.to_str().unwrap()]);
+    assert_eq!(
+        crate::common::failure(read)["error"]["type"],
+        "invalid_request"
+    );
     let error = rejected(plan_to(&file, &stream));
     assert_eq!(error["publication"]["published"], false);
     assert!(fs::read(stream).is_err());

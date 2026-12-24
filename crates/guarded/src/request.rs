@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
 
+use identedit_common::path::PathValue;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -9,7 +9,6 @@ use super::nodes::{Address, ConfigPath, NodeRef};
 use super::source::BaseToken;
 use crate::anchor::LineAnchor;
 use crate::error::IdenteditError;
-use crate::text::compile_scoped_regex;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Origin {
@@ -21,7 +20,7 @@ pub(crate) struct Origin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct FileOrigin {
-    file: PathBuf,
+    file: PathValue,
     scope: FileScope,
 }
 
@@ -50,12 +49,12 @@ pub(super) struct FilePosition {
 }
 
 impl FilePosition {
-    pub(super) fn origin(self, file: &Path, scope: FileScope) -> Origin {
+    pub(super) fn origin(self, file: &PathValue, scope: FileScope) -> Origin {
         Origin {
             input: self.input,
             pointer: format!("/files/{}", self.index),
             target: Some(FileOrigin {
-                file: file.to_owned(),
+                file: file.clone(),
                 scope,
             }),
         }
@@ -114,7 +113,7 @@ struct Request<F> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileRequest<E = Edit> {
-    pub file: PathBuf,
+    pub file: PathValue,
     pub base: Base,
     pub edits: Vec<E>,
 }
@@ -170,7 +169,8 @@ pub(crate) enum Target {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selector {
     pub kind: String,
-    pub name: String,
+    #[serde(with = "pattern")]
+    pub name: glob::Pattern,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -212,7 +212,8 @@ pub(crate) enum Operation {
         suffix: Option<String>,
     },
     ScopedRegex {
-        pattern: String,
+        #[serde(with = "pattern")]
+        pattern: regex::Regex,
         replacement: String,
     },
 }
@@ -223,6 +224,29 @@ pub(crate) enum Gap {
     Before(Target),
     After(Target),
     Boundary(String),
+}
+
+// Keep the compiled argument for binding and the exact spelling for flag request digests.
+mod pattern {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::fmt::Display;
+    use std::str::FromStr;
+
+    pub(super) fn serialize<T: Display, S: Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, T: FromStr, D: Deserializer<'de>>(d: D) -> Result<T, D::Error>
+    where
+        T::Err: Display,
+    {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 // Only omission means None. An explicit null must fail like any other wrong type.
@@ -355,9 +379,6 @@ impl Target {
                     return Err(position
                         .problem(&format!("{path}/selector/kind"), "Expected a nonempty kind"));
                 }
-                let name = glob::Pattern::new(&name).map_err(|e| {
-                    position.problem(&format!("{path}/selector/name"), &e.to_string())
-                })?;
                 return Ok(Site::Node(Address::Selector { kind, name }));
             }
         };
@@ -519,9 +540,9 @@ impl Edit {
                     replacement,
                 },
             ) => {
-                let regex = compile_scoped_regex(&pattern)
-                    .map_err(|e| IdenteditError::from(e).with_origins([position.origin()]))?;
-                TextEdit::Node(address, NodeOp::ScopedRegex(regex, replacement))
+                crate::text::validate_replacement(&pattern, &replacement)
+                    .map_err(|reason| position.problem("/op/replacement", &reason))?;
+                TextEdit::Node(address, NodeOp::ScopedRegex(pattern, replacement))
             }
             (_, Operation::ScopedRegex { .. }) => {
                 return Err(problem("Scoped regex requires a code node"));

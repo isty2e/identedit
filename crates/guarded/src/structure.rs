@@ -7,10 +7,10 @@ use crate::error::IdenteditError;
 use identedit_common::Span;
 use identedit_common::provider::{ConfigFormat, ParsedSource, Syntax, fallback_nodes, visit_nodes};
 
-mod json_yaml;
+mod json;
 mod toml;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
     Syntax {
@@ -59,6 +59,7 @@ impl Subject {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Occurrence {
     pub(crate) subject: Subject,
     pub(crate) name: Option<String>,
@@ -79,7 +80,7 @@ impl Occurrence {
 pub(crate) enum Definition<'tree> {
     Entry {
         node: Node<'tree>,
-        value: Option<Node<'tree>>,
+        value: Node<'tree>,
     },
     Table(Node<'tree>),
     Implicit,
@@ -89,7 +90,7 @@ pub(crate) enum Definition<'tree> {
 impl<'tree> Definition<'tree> {
     pub(crate) fn value(self) -> Option<Node<'tree>> {
         match self {
-            Self::Entry { value, .. } => value,
+            Self::Entry { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -146,22 +147,14 @@ impl<'tree> Occurrences<'tree> {
         id
     }
 
-    pub(crate) fn roots(&self, document_index: Option<usize>) -> Result<&[usize], IdenteditError> {
-        let roots = self.children.get(&None).map_or(&[][..], Vec::as_slice);
-        match (self.config, document_index) {
-            (None, _) => Err(unsupported(
-                "A configuration path requires a configuration file",
-            )),
-            (Some((ConfigFormat::Yaml, _)), Some(index)) => {
-                roots.get(index).map(std::slice::from_ref).ok_or_else(|| {
-                    unsupported(&format!("YAML document index {index} is out of range"))
-                })
-            }
-            (_, Some(_)) => Err(unsupported("Only YAML supports a document index")),
-            (Some((ConfigFormat::Json, _)), None) if roots.len() > 1 => {
-                Err(unsupported("Expected a single configuration document"))
-            }
-            (_, None) => Ok(roots),
+    pub(crate) fn root(&self) -> Result<Option<usize>, IdenteditError> {
+        if self.config.is_none() {
+            return Err(unsupported("Configuration paths require JSON or TOML"));
+        }
+        match self.children.get(&None).map(Vec::as_slice) {
+            None | Some([]) => Ok(None),
+            Some([id]) => Ok(Some(*id)),
+            Some(_) => Err(unsupported("Expected a single configuration document")),
         }
     }
 
@@ -171,32 +164,6 @@ impl<'tree> Occurrences<'tree> {
 
     pub(crate) fn ancestors(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.settings[id].parent, |&id| self.settings[id].parent)
-    }
-
-    // A YAML block at EOF can include trailing comments and line breaks. The
-    // last entry determines the value extent both before and after an edit.
-    pub(crate) fn entry_end(&self, mut id: usize, source: &str) -> usize {
-        while self.settings[id]
-            .definition
-            .value()
-            .is_some_and(|n| matches!(n.kind(), "block_sequence" | "block_mapping"))
-            && let Some(&last) = self.children(id).last()
-        {
-            id = last;
-        }
-        let end = self.nodes[id].spans[0].end;
-        // A final block scalar includes the file terminator in its syntax
-        // span, unlike the same scalar followed by a sibling.
-        if end == source.len()
-            && self.settings[id]
-                .definition
-                .value()
-                .is_some_and(|n| n.kind() == "block_scalar")
-        {
-            let line = source.strip_suffix('\n').unwrap_or(source);
-            return line.strip_suffix('\r').unwrap_or(line).len();
-        }
-        end
     }
 }
 
@@ -218,9 +185,8 @@ pub(crate) fn from_tree<'t>(
 ) -> Result<Occurrences<'t>, IdenteditError> {
     let root = tree.root_node();
     match ConfigFormat::of(tree) {
-        Some(ConfigFormat::Json) => return json_yaml::json(tree, source),
+        Some(ConfigFormat::Json) => return json::collect(tree, source),
         Some(ConfigFormat::Toml) => return toml::collect(tree, source),
-        Some(ConfigFormat::Yaml) => return json_yaml::yaml(tree, source),
         None => {}
     }
     let mut nodes = Vec::new();

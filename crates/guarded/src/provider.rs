@@ -49,8 +49,7 @@ pub(crate) fn occurrence_provider<'a>(
     registry: &'a ProviderRegistry,
     path: &Path,
 ) -> Result<&'a dyn StructureProvider, IdenteditError> {
-    // TOML and YAML already precede installed grammars. JSON must also
-    // return configuration entries rather than raw syntax tokens.
+    // Like TOML, JSON must expose configuration entries even with an installed grammar.
     if JsonProvider.can_handle(path) {
         Ok(&JsonProvider)
     } else {

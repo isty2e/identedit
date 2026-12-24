@@ -9,7 +9,6 @@ use super::plan::{ReportScope, Role, Splice};
 use super::request::{Content, EditPosition, LineGap, NodeOp, TextEdit};
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
-use crate::text::compose_move_text;
 use identedit_common::Span;
 use identedit_common::provider::ProviderRegistry;
 
@@ -188,7 +187,7 @@ impl<'a> BoundEdits<'a> {
                 Content::Cut => (Role::Source, String::new()),
                 Content::Paste { prefix, suffix } => (
                     Role::Destination,
-                    compose_move_text(fragments[&position], &prefix, &suffix),
+                    [prefix.as_str(), fragments[&position], suffix.as_str()].concat(),
                 ),
             }));
         }

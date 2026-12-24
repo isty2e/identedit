@@ -2,7 +2,7 @@ model {
   plans = boundary "04 · Fixed plans" {
     summary "A portable request describes intent. A saved plan is bound to exact local inputs."
     description """
-      Open [[view:plan-models]]. [[composition.planner]] fixes the effects. A saved plan encodes them; it is neither an editable request nor a lock. An immediate patch can save an inverse without saving the forward plan. See [[view:reverse-edit]].
+      Open [[view:plan-models]]. [[composition.planner]] fixes the effects. A saved plan encodes them; it is neither an editable request nor a lock. An immediate `write` can save an inverse without saving the forward plan. See [[view:reverse-edit]].
     """
 
     codec = operation "Save or load" {
@@ -12,9 +12,9 @@ model {
 
         Supply [[reports.diagnostic]] with `NotInstalled` on failure before the install call, `Unconfirmed` on an error from the call itself, or `Installed` once it succeeds, even if directory sync then fails. Never retry the install or remove the output on error.
 
-        `LoadedPlan` pairs the fixed plan with the digest of the same input buffer. Check any expected digest before decoding. Never hash a re-encoding or reopen the path to identify what was reviewed.
+        `LoadedPlan` pairs the fixed plan with the digest of the same input buffer. Compare the expected digest before decoding. It is required for apply, optional for saved preview. Never hash a re-encoding or reopen the path to identify what was reviewed.
 
-        Decode a versioned sequence of sources with native resolved paths and working directories. Reject legacy versions, inconsistent records, reversed spans and overlaps. Locked preflight checks bounds and results against the actual bytes.
+        Each v1 plan or inverse uses the [[requests.file]] path format for every operand. Always tag resolved paths and recorded working directories with the OS family. Validate all paths before target lookup. Reject legacy versions, inconsistent records, reversed spans and overlaps. Locked preflight checks bounds and results against the actual bytes.
       """
     }
 
@@ -24,7 +24,7 @@ model {
         - `bytes: Bytes`
         - `plan_digest: PlanDigest = hash(bytes)`
 
-        A successful save returns `{output, plan_digest}` outside the artifact. Preview identifies the bytes it reads now. After a lost receipt, a new preview can support a new review but cannot identify what was saved earlier. An independent `--expect` pins the bytes, not their author or a transaction outcome.
+        A successful save returns `{output, plan_digest}` outside the artifact. `preview --plan` returns the digest of the bytes it reads now, on stderr for `--diff`. After a lost receipt, a new preview can support a new review but cannot identify what was saved earlier. An independent `--expect` pins the bytes, not their author or a transaction outcome.
       """
     }
 
@@ -70,7 +70,9 @@ model {
         - `position: FilePosition` (input ordinal, file index)
         - `binding: Absolute(spelling) | Relative(spelling, physicalCwd)`
 
-        Keep each spelling paired with its position so a failed check can identify the original entry after loading or inversion. Resolve existing parents, reject final links and compare with the separately recorded subject. No inode pin survives across invocations. Rechecking just the first spelling loses conditions on other aliases.
+        Keep each spelling paired with its position so a failed check can identify the original entry after loading or inversion. The plan loader validates the shape of every binding, including aliases, before opening any target. The spelling and the resolved subject must end in the same file name. Only the spelling can contain `.` or `..` components. A recorded working directory can be a root.
+
+        Targets and plan outputs share file name validation and parent resolution. Reject a Windows path if resolving its parent separately changes the entry. The resolved target must be a regular file, not a symbolic link; a plan output must be absent. Recheck each alias against the recorded subject. No inode pin survives across invocations.
       """
     }
 
@@ -97,7 +99,7 @@ model {
 
         Keep the policy across save and inversion. Store no executable or verdict. The planner’s format checks cannot substitute for diagnostics on the complete result.
 
-        The loader checks the provider family and grammar policy without loading an installed grammar. Inversion copies the policy without selecting nodes again. For JSON preview and commit, [[reports.observe]] resolves the recorded policy and checks the current proposal.
+        The loader checks the provider family and grammar policy without loading an installed grammar. Inversion copies the policy without selecting nodes again. For both preview formats and commit, [[reports.observe]] resolves the recorded policy and checks the current proposal.
       """
     }
 

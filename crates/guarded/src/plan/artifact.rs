@@ -99,7 +99,7 @@ impl Coverage {
         let mut positions = Vec::with_capacity(1 + source.aliases.len());
         for operand in std::iter::once(&source.first).chain(&source.aliases) {
             operand.binding.validate()?;
-            if operand.binding.resolved.as_os_str() != source.binding().resolved.as_os_str()
+            if !operand.binding.same_location(source.binding())
                 || !self.files.insert(operand.position)
             {
                 return Err(invalid("Inconsistent operand bindings in plan"));

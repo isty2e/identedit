@@ -8,13 +8,15 @@ model {
     reader = operation "Observe" {
       summary "Resolve a path, read it once and derive all views from that buffer."
       description """
-        Filesystem I/O ends at [[source.snapshot]]. Never reopen for the hash or feed normalized parser text into the base token. A base-only read works on binary input.
+        Filesystem I/O ends at [[source.snapshot]]. Never reopen for the hash or feed normalized parser text into the base token. `--base-only` works on binary input. A single line or structural read can require a matching `--base`. A reference requires it. Finish every requested file before returning success.
 
-        For `guarded read --from-diff`, `guarded::discovery::parse` requires at least one hunk per section. `append_blocks` checks that each hunk contributes a change. Report missing hunk headers and row prefixes at their input positions.
+        For `read --from-diff`, `guarded::discovery::parse` requires at least one hunk per section. `append_blocks` checks that each hunk contributes a change. Report missing hunk headers and row prefixes at their input positions.
 
         Strip a BOM only at the start of the diff. A range prefix requires two checked counts. A bare blank record needs room in both counts. Count LF or CRLF data records before splitting logical rows. Labels and localized end markers contribute no rows.
 
         `Header` recognizes patch directives independently of which ones the section parser accepts. The hunk's remaining counts distinguish a unified file header pair from changed rows. Reject the pair inside an unnumbered hunk.
+
+        A diff header is literal text, not a JSON path. Bare hunks can use an explicit non-Unicode file argument. In a unified header, one tab separates the path from an optional timestamp. Reject extra fields. In an update directive or an explicit operand, a tab belongs to the path. This input grammar is independent of the output check in [[execution.preflight]].
 
         Reject the entire diff if any block has identical removed and added rows, including changes to line endings alone. Validate all sections and resolve one source before searching.
 
@@ -25,10 +27,11 @@ model {
     snapshot = local "SourceSnapshot" {
       summary "resolved path · original bytes"
       description """
+        - `file: PathValue`
         - `resolved: ResolvedPath`
         - `bytes: Bytes`
 
-        The source for both the token and displayed windows. The path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
+        Return the operand spelling with the base in every read view and on ambiguous lookups. Callers can copy both values into [[requests.file]]. The resolved path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
       """
     }
 
@@ -46,8 +49,8 @@ model {
       description """
         - `file: Operand`
         - `base: BaseToken`
-        - `view: BaseOnly | Lines(LineWindow) | Nodes(NodeHit[]) | Changes(NonEmpty<BlockMatches>)`
-        - `NodeHit = { reference: NodeRef, name: Text?, covering_lines: [LineNo, LineNo]?, windows: LineWindow[] }`
+        - `view: BaseOnly | Lines(LineWindow) | List(total: LineCount, match_count: Count, nodes: NodeHit[]) | One(total: LineCount, node: NodeHit) | Changes(NonEmpty<BlockMatches>)`
+        - `NodeHit = { reference: NodeRef, name: Text?, covering_lines: [LineNo, LineNo]?, windows: LineSlice[] }`
         - `BlockMatches = { source_hunk_index: Index, block_index: Index, change: Change, candidates: Candidate[] }`
         - `Change = Range(removed: NonEmpty<Text>, added: Text[]) | Insert(side: AfterLeft | BeforeRight | NoContext, added: NonEmpty<Text>)`
         - `Candidate = { location: Lines(first, last) | Gap(rowsBefore), context: Matches | Differs | None, before: Text[], after: Text[] }`
@@ -60,21 +63,21 @@ model {
 
         For a nonempty code span `[s,e)`, show the inclusive lines of bytes `s` and `e-1` from the original line index. Keep the range independent of windows, context and the reference. Omit it for gaps and settings. The caller can reuse or adjust it with the file's base for a line edit.
 
-        One entry in `files[]`. The file header scopes all references. The line view flattens its fields into this entry. Merge overlapping windows within each hit, never across references. Do not repeat the file or base per row.
+        One entry in `files[]`. Both structural views emit `nodes`, with exactly one hit for a single lookup. For line and structural reads put `total` on the file, even for empty pages in text mode. `--list` also reports `match_count` after filtering the entire file but before paging. Merge overlapping windows within each hit, never across references.
 
-        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Resolve each symbol, configuration path or reference against the full source before paging. A path read selects an existing occurrence, never a creation site.
+        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Without `--list`, resolve each symbol, kind/name pair, configuration path or reference against the full source before paging. Keep an off-page hit even when its windows are empty. A path read selects an existing occurrence, never a creation site.
       """
     }
 
     window = exchange "LineWindow" {
       summary "total · first · lines[] · optional anchors[]"
       description """
-        - `total: LineCount`
+        - `total: LineCount` (file level only)
         - `first: LineNo?`
         - `lines: Text[]`
         - `anchors: Anchor[]?`
 
-        `first` is one-based and null exactly for an empty page. Text excludes terminators; tabs and spaces survive. `lines[i]` addresses `first + i`. Optional anchors align by index; `Anchor = line + 8 hex digits` covers one line's content.
+        `LineSlice` holds only `first`, `lines` and optional `anchors`. A line view flattens the slice beside its total. A node hit can have several slices under the file's one total. `first` is one-based and null exactly for an empty page. Text excludes terminators; tabs and spaces survive. `lines[i]` addresses `first + i`. Optional anchors align by index; `Anchor = line + 8 hex digits` covers one line's content.
       """
     }
 
@@ -87,13 +90,13 @@ model {
         - `shape = Scalar | Mapping | Sequence`
         - `identity: NodeIdentity`
 
-        Use one half-open byte span for code. Keep configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
+        Use one half-open byte span for syntax, including YAML. Keep JSON and TOML configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
 
-        Only members can have key names. The provider supplies decoded scalar text on the hit, independently of the reference. An omitted YAML key has no name; an explicit empty string has a name of length zero.
+        Only members can have key names. The provider returns the decoded key on the hit, independently of the reference. An empty string is a name.
 
         Match the complete list, subject and identity under the enclosing base. Even identical ranges and roles can name different parents of a dotted key. The identity distinguishes them across invocations. Bind to [[composition.selection]] without using a process-local ID as the wire identity.
 
-        In the guarded build, `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
+        `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
       """
     }
 

@@ -1,3 +1,7 @@
+unsafe extern "C" {
+    fn foreign_function(value: i32) -> i32;
+}
+
 pub struct Processor {
     value: i32,
 }

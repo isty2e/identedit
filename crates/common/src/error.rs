@@ -1,11 +1,12 @@
-use std::path::Path;
+use crate::path::PathValue;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum IdenteditError {
-    #[error("I/O error at '{path}': {source}")]
+    #[error("I/O error at {}: {source}", PathValue(.path))]
     Io {
-        path: String,
+        path: PathBuf,
         #[source]
         source: std::io::Error,
     },
@@ -13,11 +14,11 @@ pub enum IdenteditError {
     #[error("Invalid request: {message}")]
     InvalidRequest { message: String },
 
-    #[error("File '{path}' is busy")]
-    ResourceBusy { path: String },
+    #[error("File {} is busy", PathValue(.path))]
+    ResourceBusy { path: PathBuf },
 
-    #[error("Path or file changed: '{path}'")]
-    PathChanged { path: String },
+    #[error("Path or file changed: {}", PathValue(.path))]
+    PathChanged { path: PathBuf },
 
     #[error("No structure provider available for extension '{extension}'")]
     NoProvider {
@@ -38,7 +39,7 @@ pub enum IdenteditError {
 impl IdenteditError {
     pub fn io(path: &Path, source: std::io::Error) -> Self {
         Self::Io {
-            path: path.display().to_string(),
+            path: path.to_owned(),
             source,
         }
     }

@@ -2,189 +2,95 @@
 
 [![CI](https://github.com/isty2e/identedit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/isty2e/identedit/actions/workflows/ci.yml)
 
-Transactional code and configuration editing for agents.
+Identedit is a command-line editor for agents. You can change a function, a range of lines and a configuration value together, even across files. Give it the file versions you read and it will refuse the batch if any path or file content no longer matches. Or ask it to look up a target by name at edit time.
 
-## Why
+## Get the CLI
 
-Agents often edit code through text-oriented tools such as `sed`, unified patches, and regex replacement. Those tools become unreliable when target text repeats, files change between read and write, or several files must change together.
+These examples use the **source checkout**. If you use [v0.9.0](https://github.com/isty2e/identedit/tree/v0.9.0), follow that tag’s instructions or [migrate your scripts and skill together](skills/identedit/references/protocol.md#migration-and-rollback). The command sets and saved edits are incompatible.
 
-Identedit treats edits as verified operations:
-
-- **Precondition-checked.** Edits validate their supplied target conditions before writing. A line-range edit checks its boundary anchors, not the lines between them; see the [line editing reference](skills/identedit/references/line-editing.md).
-- **Transactional.** Multi-file edits are checked before writing. If a later write fails, Identedit attempts to undo changes it has already made and reports incomplete recovery.
-- **Structural or line-anchored.** Agents can address functions and classes, exact lines, file boundaries, or nested config paths.
-- **Diagnosable.** Failures return structured errors with recovery information.
-
-## Choose an entry point
-
-Use `patch` for one verified edit. For multiline replacement, put the exact new node text in `/tmp/new_body.py`; Identedit does not reindent or trim it:
+With Rust 1.90 or newer and Cargo installed, run this from the repository root:
 
 ```bash
-identedit patch src/example.py --symbol process_data \
-  --replace --text-file /tmp/new_body.py
-
-identedit patch config.yaml --config-path server.port --set-value 8080
+cargo build --release --locked &&
+export PATH="$PWD/target/release:$PATH" &&
+identedit preview --help
 ```
 
-Use `edit` -> `apply` for multiple operations, structural moves, or multi-file edits; see the [mixed code/config batch](#build-a-multi-file-changeset) below.
+Cargo may fetch the [pinned JSON grammar](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) from GitHub at build time. For a persistent install, use `cargo install --locked --path .`.
 
-Use line anchors when structural targeting is too coarse:
+For a published version, choose a matching archive and `.sha256` file from [GitHub Releases](https://github.com/isty2e/identedit/releases). Verify the checksum before extracting `identedit` onto your `PATH`. The release archives target x86-64 and ARM64 on Linux (GNU) and macOS. Use the documentation at the same tag as the binary.
+
+## Try an edit
+
+Run these examples in the same Bash session. Start with two files in a new directory:
 
 ```bash
-identedit read --mode line src/example.py
-identedit patch src/example.py --at "4:9e0f1a2b" \
-  --replace "    return x + y"
+work=$(mktemp -d) && cd "$work" &&
+printf 'def timeout():\n    return 10\n' > client.py &&
+printf '{"server":{"port":8000}}\n' > settings.json &&
+identedit read client.py settings.json --lines 1-2
 ```
 
-Use failed-diff handoff to discover exact candidates after a conventional patch loses its context. This mode never writes:
+`preview` shows what would change. `write` commits immediately. Here `--current` asks for a fresh, unique match each time. The regex searches just the selected function, including any comments and strings in it.
 
 ```bash
-identedit patch --from-diff failed.diff src/example.py
+identedit preview client.py --current --symbol timeout \
+  --scoped-regex 'return 10' --text 'return 30' --diff --color never
 ```
 
-The supported CLI commands are `read`, `edit`, `apply`, `patch`, `merge`, and `grammar`. Identedit does not expose a supported Rust library API.
-
-## Install
-
-### Prebuilt binaries
-
-1. Open [GitHub Releases](https://github.com/isty2e/identedit/releases) and choose a version.
-2. Download the archive for your platform:
-   - `identedit-<tag>-x86_64-unknown-linux-gnu.tar.gz`
-   - `identedit-<tag>-aarch64-unknown-linux-gnu.tar.gz`
-   - `identedit-<tag>-x86_64-apple-darwin.tar.gz`
-   - `identedit-<tag>-aarch64-apple-darwin.tar.gz`
-3. Verify the accompanying SHA-256 checksum, extract the archive, and place `identedit` on your `PATH`.
-
-### From source
+If that’s the change you want and a fresh lookup is appropriate:
 
 ```bash
-cargo install --path .
+identedit write client.py --current --symbol timeout \
+  --scoped-regex 'return 10' --text 'return 30' &&
+identedit write settings.json --current --config-path server.port --replace --text 8080
 ```
 
-Source builds use a [pinned upstream JSON grammar](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) for explicit positive exponents such as `1e+09`. Cargo fetches this build dependency from GitHub as needed; it adds no external runtime requirement.
+Success has `status: "committed"`. Repeating the **port assignment** succeeds with `changed: false` because the bytes already match. Repeating the regex fails because `return 10` no longer occurs.
 
-Core editing commands are intended to run on macOS, Linux, and Windows. `identedit grammar install` currently requires macOS or Linux.
+## Apply exactly what you reviewed
 
-## Common workflows
-
-### Inspect an edit target
-
-Read a complete symbol with nearby code and both node and line addresses, or read a bounded range of lines:
+A direct preview doesn’t reserve the files or freeze the replacement text. To review a fixed change, save a plan first. This example uses `jq` to copy the version from a read and the digest from the save receipt. Keep both receipts and plans private: they can contain source text.
 
 ```bash
-identedit read src/example.py --symbol Processor.process_data --context 3
-identedit read --mode line --offset 40 --limit 30 src/example.py
+identedit read client.py --lines 2 --json > page.json &&
+base=$(jq -er '.files[0].base' page.json) &&
+identedit plan client.py --base "$base" --lines 2 \
+  --replace --text '    return 45' -o timeout.plan > saved.json &&
+digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
+identedit preview --plan timeout.plan --expect "$digest"
 ```
 
-Line numbers stay relative to the original file. The output labels context and reports omitted lines; it does not reindent source. Add `--json` for structured output.
-
-### Preview a structural replacement
-
-Use `--symbol` for a unique local name or containing-name path. Ambiguous targets fail without writing and return candidate context.
+Review the paths and `diff.text`. The `base` covers the resolved path and **all** file bytes, even outside line 2. The digest identifies the exact plan bytes. To commit and save an undo plan:
 
 ```bash
-identedit patch src/example.py --symbol Processor.process_data \
-  --replace --text-file /tmp/new_body.py --dry-run --diff
-
-identedit patch src/example.py --symbol Processor.process_data \
-  --replace --text-file /tmp/new_body.py
+identedit apply timeout.plan --expect "$digest" --save-inverse undo.plan
 ```
 
-Use `--kind` plus `--name` when kind-specific glob matching is required:
+Keep `inverse.plan_digest` from the commit for undo. Choose new paths for both plans. Identedit won’t overwrite an existing plan. See the [multi-file walkthrough](skills/identedit/references/transactions.md#review-a-batch) to edit a line and a function, check a binary dependency, undo both edits and test a stale refusal.
 
-```bash
-identedit patch src/example.py \
-  --kind function_definition --name 'process_*' \
-  --replace --text-file /tmp/new_body.py
-```
+[Copy `file` and `base` from `read --json`](skills/identedit/references/protocol.md#file-names) without converting the path to a string. [Diff headers](skills/identedit/references/protocol.md#diff-output) use the first path you supply for each changed file.
 
-### Edit a nested config value
+Use `--no-diff` with `preview`, `write` or `apply` if any of those paths isn’t Unicode, contains an ASCII control character or starts or ends with an ASCII space or double quote. This omits the diff for **every file** in the batch.
 
-For several settings in one plan, use [config intents in `edit --json`](skills/identedit/references/config-path-patching.md#batch-edit-intents). Paths address the original source; overlapping writes are rejected.
+If two names are hard links to one file, replacing just one would separate them. Identedit [checks for a single hard link](skills/identedit/references/transactions.md#what-the-transaction-protects) before changing a file, including during undo.
 
-```bash
-identedit patch config.yaml --config-path server.port --set-value 8080
-identedit patch config.json --config-path items --append-value 4
-identedit patch config.toml --config-path database.enabled --delete
-```
+## What to check after a command
 
-Config paths use dot-separated bare keys and bracket-quoted JSON strings for literal keys:
+- **Exit code and status.** `preview` and `plan` don’t commit. A successful `write` or `apply` can report a no-op or [syntax findings](skills/identedit/references/protocol.md#syntax-diagnostics). Findings don’t block commits. Check the diff and run the project’s tests. Line edits alone don’t request syntax checks.
+- **Failures.** If a later replacement fails, Identedit tries to restore the files it already changed. Inspect `restored` and `unresolved`. This isn’t crash recovery or protection against a writer that ignores locks.
+- **Missing receipt.** A broken pipe doesn’t undo a write. [Inspect the files and any saved plans](skills/identedit/references/transactions.md#lost-receipt) before deciding what to do. Don’t repeat an append just because the response is missing.
 
-```bash
-identedit patch config.yaml \
-  --config-path 'services["sidecar.port"].enabled' --set-value true
-```
+## Guides
 
-### Build a multi-file changeset
+- [Agent skill](skills/identedit/SKILL.md) and [CLI, request JSON, results and errors](skills/identedit/references/protocol.md)
+- [Line ranges, anchors and whole-line moves](skills/identedit/references/line-editing.md)
+- [Symbols, references and literal code moves](skills/identedit/references/structural-pipeline.md)
+- [JSON and TOML paths](skills/identedit/references/config-path-patching.md). For YAML, select a [syntax node](skills/identedit/references/structural-pipeline.md#reuse-a-reference) or a line range.
+- [Find candidate locations after a patch fails](skills/identedit/references/failed-diff-handoff.md)
+- [Plans, undo and recovery](skills/identedit/references/transactions.md)
+- [Bundled languages and installing trusted grammars](skills/identedit/references/languages.md)
 
-`edit` only builds a changeset. `apply --dry-run` validates it without writing. If a later commit fails, `apply` attempts guarded rollback and reports any incomplete recovery.
+Use `identedit --help` for commands and `identedit read --help` for read options. The supported interface is the CLI, not a Rust library API.
 
-Save this as `request.json` to rewrite `timeout=` in the raw text of two unique methods in `src/client.py` and update two existing keys in `config.toml`:
-
-```json
-{
-  "command": "edit",
-  "files": [
-    {"file": "src/client.py", "operations": [
-      {"target": {"type": "symbol", "name": "Client.fetch"},
-       "op": {"type": "scoped_regex", "pattern": "timeout=", "replacement": "deadline="}},
-      {"target": {"type": "symbol", "name": "Client.stream"},
-       "op": {"type": "scoped_regex", "pattern": "timeout=", "replacement": "deadline="}}
-    ]},
-    {"file": "config.toml", "operations": [
-      {"target": {"type": "config_path", "path": "client.retries"},
-       "op": {"type": "set", "new_text": "5"}},
-      {"target": {"type": "config_path", "path": "client.backoff"},
-       "op": {"type": "set", "new_text": "\"exponential\""}}
-    ]}
-  ]
-}
-```
-
-Use `read` when a name is ambiguous or an earlier observation must still match.
-For every match of a structural pattern, use `ast-grep`.
-
-```bash
-identedit edit --json < request.json > changeset.json
-identedit apply --dry-run --diff --color never changeset.json
-identedit apply changeset.json
-```
-
-Successful `patch` and `apply` commits include the actual change as JSON `diff: {text, file_moves}`. Use `--no-diff` to omit it, for example after inspecting the same change. Large edits can produce large responses; see the [change diff contract](skills/identedit/references/protocol.md#committed-change-diffs).
-
-## Safety boundary
-
-- `edit` and `apply --dry-run` never modify files.
-- `patch --dry-run --diff` and `apply --dry-run --diff` print [unified diffs](skills/identedit/references/protocol.md#text-diff-previews) of validated changes without writing. Use `apply --dry-run` without `--diff` for [whole-file moves](skills/identedit/references/protocol.md#whole-file-moves).
-- Failed-diff handoff discovers candidates but never applies them.
-- Line repair is opt-in and fails rather than choosing an ambiguous remap.
-- Node-operation files must pass a final parse by their selected syntax provider before any transaction writes, including in dry-run. Line/file-boundary-only files and fallback edits are excluded; see the [scope and limitations](skills/identedit/references/protocol.md#node-result-parsing).
-- Identedit verifies edit preconditions, not semantic correctness. Run project-specific tests and linters after non-trivial edits.
-- Use direct editing when placement depends on project-specific comment semantics or unsupported config-format behavior.
-
-## Supported languages
-
-Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, C, C++, Java, Kotlin, Ruby, C#, Swift, PHP, Perl, Lua, Bash, Zsh, Fish, HTML, CSS, SCSS, Markdown, JSON, YAML, TOML, XML, Protobuf, SQL, HCL, Dockerfile
-
-On macOS and Linux, [install additional grammars](skills/identedit/references/languages.md#dynamic-grammar-install) by name from the pinned catalog or from a Git repository you trust.
-
-## Documentation
-
-- Agent routing and operating rules: [`skills/identedit/SKILL.md`](skills/identedit/SKILL.md)
-- CLI output, hashes, anchors, and error envelope: [`protocol.md`](skills/identedit/references/protocol.md)
-- Structural and multi-file pipeline: [`structural-pipeline.md`](skills/identedit/references/structural-pipeline.md)
-- Line-anchored editing and repair: [`line-editing.md`](skills/identedit/references/line-editing.md)
-- JSON/YAML/TOML path editing: [`config-path-patching.md`](skills/identedit/references/config-path-patching.md)
-- Failed unified-diff recovery: [`failed-diff-handoff.md`](skills/identedit/references/failed-diff-handoff.md)
-- Transactions and error recovery: [`transactions.md`](skills/identedit/references/transactions.md)
-- Bundled and dynamic languages: [`languages.md`](skills/identedit/references/languages.md)
-- Command flags and defaults: `identedit <command> --help`
-
-## Feedback
-
-Open or update a [GitHub issue](https://github.com/isty2e/identedit/issues) with:
-
-- what you were trying to do;
-- what happened, including the error or unexpected output;
-- what you expected instead.
+[Report an issue](https://github.com/isty2e/identedit/issues) with your version, the command, what you expected and what happened. Redact private paths and source text.

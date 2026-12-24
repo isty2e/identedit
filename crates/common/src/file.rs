@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::error::IdenteditError;
+use crate::path::PathValue;
 #[cfg(windows)]
 use crate::windows_file;
 
@@ -80,7 +81,7 @@ impl<'a> ApplyTarget<'a> {
                     .is_some_and(|code| Some(code) == fs2::lock_contended_error().raw_os_error())
             {
                 IdenteditError::ResourceBusy {
-                    path: self.operand.display().to_string(),
+                    path: self.operand.to_owned(),
                 }
             } else {
                 IdenteditError::io(self.operand, error)
@@ -101,8 +102,8 @@ impl<'a> ApplyTarget<'a> {
         if metadata.file_type().is_symlink() {
             return Err(IdenteditError::InvalidRequest {
                 message: format!(
-                    "Refusing to apply changes through symbolic link '{}'",
-                    self.operand.display()
+                    "Refusing to apply changes through symbolic link {}",
+                    PathValue(self.operand)
                 ),
             });
         }
@@ -121,6 +122,15 @@ pub struct LockedOriginal {
 }
 
 impl ApplyFileLock {
+    pub fn hard_link_count(&self) -> std::io::Result<u64> {
+        #[cfg(unix)]
+        return Ok(self.file.metadata()?.nlink());
+        #[cfg(windows)]
+        return windows_file::hard_link_count(&self.file);
+        #[cfg(not(any(unix, windows)))]
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     pub fn read_original(&self, target: ApplyTarget<'_>) -> Result<LockedOriginal, IdenteditError> {
         use std::io::{Read, Seek};
 
@@ -173,7 +183,7 @@ impl PathFingerprint {
     pub fn verify(&self, path: &Path, current: Self) -> Result<(), IdenteditError> {
         if current != *self {
             return Err(IdenteditError::PathChanged {
-                path: path.display().to_string(),
+                path: path.to_owned(),
             });
         }
         Ok(())

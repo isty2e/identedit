@@ -3,26 +3,21 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use super::{Change, Changes, Document, EditPosition, Write};
-use crate::config::settings::{
-    is_comma_delimited_container, line_end_after_offset, line_end_with_ending_after_offset,
-    line_start_before_offset, trailing_comment,
+use super::layout::is_comma_delimited_container;
+use super::layout::placement::{
+    comment_at, line_end_after_offset, line_end_with_ending_after_offset, line_start_before_offset,
 };
+use super::settings::trailing_comment;
+use super::{Change, Changes, Document, EditPosition, Write};
 use crate::structure::Definition;
 
 pub(super) fn expand(doc: &Document<'_>, changes: &Changes, writes: &mut Vec<Write>) {
     let entries = doc.entries;
     let mut groups = BTreeMap::new();
     let mut removals = Vec::new();
-    for (&target, (pos, change)) in changes {
-        let (Some(id), Change::Delete) = (target, change) else {
-            continue;
-        };
-        let parent = entries.settings[id].parent.unwrap();
-        if let Some((span, empty)) = empty_collection(doc, changes, parent, id) {
-            removals.push(Write::literal(*pos, span, empty));
-            continue;
-        }
+    for (&id, (source, change)) in &changes.entries {
+        let Change::Delete = change else { continue };
+        let pos = source.position;
         let mut pending = vec![id];
         while let Some(index) = pending.pop() {
             let def = entries.settings[index].definition;
@@ -43,23 +38,17 @@ pub(super) fn expand(doc: &Document<'_>, changes: &Changes, writes: &mut Vec<Wri
                 let (_, deleted) = groups
                     .entry(list.start_byte())
                     .or_insert_with(|| (list, BTreeMap::new()));
-                deleted.insert(node.start_byte(), *pos);
+                deleted.insert(node.start_byte(), pos);
                 continue;
             }
             for part in &entries.nodes[index].spans {
                 let start = line_start_before_offset(doc.text, part.start);
-                let end = if doc.format == super::ConfigFormat::Yaml {
-                    entries.entry_end(index, doc.text)
-                } else {
-                    part.end
-                };
                 let range = if doc.text[start..part.start].trim_ascii().is_empty() {
-                    start..line_end_with_ending_after_offset(doc.text, end)
+                    start..line_end_with_ending_after_offset(doc.text, part.end)
                 } else {
-                    // Keep the dash of an enclosing compact sequence and the next line's indent.
-                    part.start..line_end_after_offset(doc.text, end)
+                    part.start..line_end_after_offset(doc.text, part.end)
                 };
-                removals.push(Write::literal(*pos, range, String::new()));
+                removals.push(Write::literal(pos, range, String::new()));
             }
         }
     }
@@ -69,34 +58,6 @@ pub(super) fn expand(doc: &Document<'_>, changes: &Changes, writes: &mut Vec<Wri
     for removal in removals {
         keep_comments(doc, removal, writes);
     }
-}
-
-fn empty_collection(
-    doc: &Document<'_>,
-    changes: &Changes,
-    parent: usize,
-    id: usize,
-) -> Option<(Range<usize>, String)> {
-    let container = doc.entries.settings[parent].definition.value()?;
-    let empty = match container.kind() {
-        "block_mapping" | "flow_pair" => "{}",
-        "block_sequence" => "[]",
-        _ => return None,
-    };
-    let siblings = doc.entries.children(parent);
-    (siblings.first() == Some(&id)
-        && !matches!(changes.get(&Some(parent)), Some((_, Change::Append(_))))
-        && siblings
-            .iter()
-            .all(|child| matches!(changes.get(&Some(*child)), Some((_, Change::Delete)))))
-    .then(|| {
-        let start = doc.entries.nodes[id].spans[0].start;
-        let mut end = doc.entries.entry_end(id, doc.text);
-        if container.kind() != "flow_pair" {
-            end = line_end_after_offset(doc.text, end);
-        }
-        (start..end, doc.indent_value(parent, empty.into()))
-    })
 }
 
 // A standalone comment in a deleted multiline entry still belongs to the file.
@@ -117,25 +78,22 @@ fn keep_comments(doc: &Document<'_>, mut removal: Write, writes: &mut Vec<Write>
         let body = doc.text[next..end].trim_start_matches([' ', '\t']);
         let at = end - body.len();
         if body.starts_with(['#', '/'])
-            && let Some(comment) = doc.tree.root_node().descendant_for_byte_range(at, at + 1)
-            && comment.kind() == "comment"
-            && comment.start_byte() == at
+            && let Some(comment) = comment_at(doc.tree.root_node(), at)
             && doc.text[comment.end_byte()..line_end_after_offset(doc.text, comment.end_byte())]
                 .trim()
                 .is_empty()
         {
-            let stop = if removal.replacement.is_empty()
-                && line_start_before_offset(doc.text, removal.span.start) == removal.span.start
-            {
-                next
-            } else {
-                line
-            };
+            let stop =
+                if line_start_before_offset(doc.text, removal.span.start) == removal.span.start {
+                    next
+                } else {
+                    line
+                };
             if removal.span.start < stop {
                 writes.push(Write::literal(
                     removal.position,
                     removal.span.start..stop,
-                    std::mem::take(&mut removal.replacement),
+                    String::new(),
                 ));
             }
             removal.span.start =
@@ -158,7 +116,6 @@ fn delimited(
     for token in list.children(&mut list.walk()) {
         if token.kind() == "," {
             if let Some((_, comma)) = entries.last_mut() {
-                // YAML requires separation before '#', even after removing a neighbor.
                 let end = if trailing_comment(token).is_some() {
                     token.end_byte()
                 } else {
