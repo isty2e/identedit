@@ -25,6 +25,7 @@ tree-sitter-language = "0.1"
 
 [build-dependencies]
 cc = "1.1"
+tree-sitter-generate = { version = "=0.26.13", default-features = false }
 
 [dev-dependencies]
 tree-sitter = "0.25"
