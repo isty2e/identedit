@@ -33,7 +33,16 @@ Each step must be unique. In `{"a":{"x":1},"a":{"y":2}}`, `a.y` fails even thoug
 
 ## Rules
 
-Supply **one encoded value** in the target format via `--text` or `--text-file`. In JSON requests `op.text` is a string containing that encoding. For example, `--text '""'` supplies an empty quoted string; `--empty-text` supplies no value and fails. Write `null` explicitly where supported.
+Supply **one encoded value** in the target format. The new value sets the type, even if the old value was a string. For example, replacing `edition = "2024"` with `--text '2021'` writes `edition = 2021`. To keep a string, pass the quotes too. Check the diff with `preview` before writing if the type matters.
+
+| Wanted value | Bash or zsh | JSON request field |
+| --- | --- | --- |
+| Integer | `--text '2021'` | `"text":"2021"` |
+| String of digits | `--text '"2021"'` | `"text":"\"2021\""` |
+| Empty string | `--text '""'` | `"text":"\"\""` |
+| String containing `a"b\c` | `--text '"a\"b\\c"'` | `"text":"\"a\\\"b\\\\c\""` |
+
+`--text-file PATH` and `--text-file -` take the encoded value directly, without the shell’s outer single quotes or the JSON request’s extra escaping. `--empty-text` and `"text":""` supply no encoded value and fail. Write `null` explicitly in JSON.
 
 - `--replace` (`replace`) changes the value of a mapping member or sequence element. `--delete` (`delete`) removes the whole entry and needed separators, with no body. Neither acts on a document root.
 - `--append` (`append`) adds one element to an existing sequence. A nested collection counts as one value. Use `--config-path '[]'` for a root sequence.

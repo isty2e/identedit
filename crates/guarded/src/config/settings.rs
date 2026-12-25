@@ -44,18 +44,22 @@ impl Insertion {
     }
 }
 
+const STRING_HINT: &str =
+    "If you meant a string, include its quotes, for example \"2021\" or \"\" for an empty string";
+const EXPECT_INLINE_TABLE: &str = "Append one TOML inline table, for example { name = \"api\" }";
+
 impl Document<'_> {
     pub(super) fn value<'s>(&self, text: &'s str) -> Result<&'s str, IdenteditError> {
         match self.format {
             ConfigFormat::Json => {
-                validate_json(text)
-                    .map_err(|error| invalid(format!("Expected one valid JSON value: {error}")))?;
+                validate_json(text).map_err(|error| {
+                    invalid(format!(
+                        "Expected one valid JSON value: {error}. {STRING_HINT}"
+                    ))
+                })?;
                 Ok(text)
             }
-            ConfigFormat::Toml => {
-                parse_toml_value_fragment(text)?;
-                Ok(text.trim_end_matches(['\r', '\n']))
-            }
+            ConfigFormat::Toml => parse_toml_value_fragment(text, STRING_HINT),
         }
     }
 
@@ -64,13 +68,12 @@ impl Document<'_> {
         id: usize,
         text: &str,
     ) -> Result<(Range<usize>, String), IdenteditError> {
-        let text = self.value(text)?;
         let Definition::Entry { value, .. } = self.entries.settings[id].definition else {
             return Err(invalid(
                 "Replacing a TOML declaration requires an assigned value",
             ));
         };
-        Ok((value.byte_range(), text.to_owned()))
+        Ok((value.byte_range(), self.value(text)?.to_owned()))
     }
 
     pub(crate) fn append(&self, id: usize, text: &str) -> Result<Insertion, IdenteditError> {
@@ -84,7 +87,6 @@ impl Document<'_> {
         ) {
             return Err(invalid("Append requires a configuration sequence"));
         }
-        let text = self.value(text)?;
         let def = entries.settings[id].definition;
         let last = entries.children(id).last().copied();
         let newline = line_ending_literal(self.text);
@@ -93,6 +95,7 @@ impl Document<'_> {
             let parts = &entries.nodes[last.unwrap()].spans;
             let header = &self.text[parts[0].start..parts[0].end];
             let end = line_end_after_offset(self.text, parts.last().unwrap().end);
+            let text = parse_toml_value_fragment(text, EXPECT_INLINE_TABLE)?;
             let fields = table_fields(text, newline)?;
             return Ok(Insertion::new(
                 end,
@@ -100,6 +103,7 @@ impl Document<'_> {
                 &format!("{newline}{header}{fields}"),
             ));
         }
+        let text = self.value(text)?;
         let container = def.value().ok_or_else(|| invalid("Missing sequence"))?;
         let tail = container
             .children(&mut container.walk())
@@ -191,7 +195,7 @@ fn table_fields(text: &str, newline: &str) -> Result<String, IdenteditError> {
         .named_child(0)
         .and_then(|n| n.named_child(1))
         .filter(|n| n.kind() == "inline_table")
-        .ok_or_else(|| invalid("Append one inline table to a TOML array of tables"))?;
+        .ok_or_else(|| invalid(EXPECT_INLINE_TABLE))?;
     if !wrapper[table.end_byte()..].trim_ascii().is_empty() {
         return Err(invalid(
             "Cannot attach a trailing comment when expanding a TOML inline table",

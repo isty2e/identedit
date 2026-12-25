@@ -269,12 +269,101 @@ fn config_errors_distinguish_the_original_from_the_value_and_result() {
         let error = &response["error"];
         assert_eq!(error["type"], "invalid_request");
         let message = error["message"].as_str().unwrap();
-        assert!(!message.trim_end().ends_with(':'), "{message}");
+        assert!(
+            !message.trim_end().ends_with(':') && !message.contains(": ."),
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("\"2021\""),
+            subject.ends_with(" value"),
+            "{message}"
+        );
         assert!(
             message.contains(&format!("Config path {key}:")) && message.contains(subject),
             "{message}"
         );
     }
+}
+
+#[test]
+fn setting_values_take_their_type_from_the_encoded_text() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, source) in [
+        ("a.json", r#"{"edition":"2024"}"#),
+        ("a.toml", "edition = \"2024\""),
+    ] {
+        let path = dir.path().join(file);
+        let path = path.to_str().unwrap();
+        fs::write(path, source).unwrap();
+        let edit = [
+            "write",
+            path,
+            "--current",
+            "--config-path",
+            "edition",
+            "--replace",
+        ];
+        for value in ["2021", r#""2021""#, r#""a\"b\\c""#, r#""""#] {
+            success(run_identedit(&[&edit[..], &["--text", value]].concat()));
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                source.replace("\"2024\"", value)
+            );
+        }
+        let before = fs::read(path).unwrap();
+        for args in [
+            &["--text", "plain"][..],
+            &["--empty-text"],
+            &["--text-file", "-"],
+        ] {
+            let result = failure(run_identedit_with_stdin(&[&edit[..], args].concat(), ""));
+            let error = &result["error"];
+            assert_eq!(error["type"], "invalid_request");
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains("\"\"") && !message.contains(": ."),
+                "{error}"
+            );
+            assert_eq!(fs::read(path).unwrap(), before);
+        }
+    }
+    for (source, key, op, reason) in [
+        ("[a]\n", "a", "--replace", "assigned value"),
+        ("[[items]]\n", "items", "--append", "inline table"),
+    ] {
+        let response = rejects("toml", source, key, op, "plain");
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(reason) && !message.contains("\"2021\""),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn table_append_keeps_the_parse_reason_alongside_the_inline_table_hint() {
+    let response = rejects(
+        "toml",
+        "[[items]]\nname = \"a\"\n",
+        "items",
+        "--append",
+        "{ port = 8080, port = 9090 }",
+    );
+    let error = &response["error"];
+    assert_eq!(error["type"], "invalid_request");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0/edits/0"}])
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("duplicate key") && message.contains("port"),
+        "{message}"
+    );
+    assert!(
+        message.contains("inline table") && !message.contains("\"2021\""),
+        "{message}"
+    );
 }
 
 #[test]

@@ -135,7 +135,7 @@ impl Body {
                 let bytes = source.read()?;
                 if bytes.is_empty() {
                     return Err(invalid(
-                        "Empty text input; use --empty-text for an intentional empty string",
+                        "Empty text input; use --empty-text only for edits that accept an empty body. For an empty JSON or TOML string, supply two double quotes (\"\")",
                     ));
                 }
                 String::from_utf8(bytes).map_err(|_| invalid("Edit text must be UTF-8"))

@@ -43,7 +43,7 @@ Pick one of `--text TEXT`, `--text-file PATH` (`-` for stdin) or `--empty-text`.
 
 - **Lines:** `--replace` rewrites an inclusive range. `--insert-before` and `--insert-after` take one line as the target. Empty text supplies one blank line; a trailing break adds one. `--delete` removes the lines. Numeric addresses, including move destinations, need a base. With `--current`, anchors from `--show-anchors` check endpoints only, not earlier interior lines.
 - **Code:** only the node bytes change. Start a Python method replacement at `def` if the indentation precedes the node; include the full intended indentation on every following line. No indentation or separators are inferred. `--scoped-regex` matches raw text, including comments and strings. Quote captures literally, e.g. `--text '${1}_new'`. Inspect `covering_lines` for a [whole-line move](references/line-editing.md#moving-whole-lines) instead of a [literal fragment move](references/structural-pipeline.md#moving-a-code-fragment).
-- **Settings:** `--replace` changes one encoded value. Use `--append` for one new sequence item, `--replace-or-create` for a path with missing keys, `--delete` for a member or element. Batch distinct keys in one request. For YAML, use `read FILE --list --lines N --context 0 --json` and a syntax reference, or edit lines with the observed base.
+- **Settings:** `--replace` changes one encoded value. Use `--text '"2021"'` for a string, `--text 2021` for a number. Use `--append` for one new sequence item, `--replace-or-create` for a path with missing keys, `--delete` for a member or element. Batch distinct keys in one request. For YAML, use `read FILE --list --lines N --context 0 --json` and a syntax reference, or edit lines with the observed base.
 
 ## Review and commit
 

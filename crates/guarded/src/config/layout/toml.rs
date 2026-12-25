@@ -14,21 +14,26 @@ use super::placement::{
     line_start_before_offset,
 };
 
-pub fn toml_error(context: &str, error: &toml::de::Error) -> IdenteditError {
+fn toml_message(context: &str, error: &toml::de::Error) -> String {
     match error.message().trim() {
-        "" => invalid(context),
-        reason => invalid(format!("{context}: {reason}")),
+        "" => context.to_owned(),
+        reason => format!("{context}: {reason}"),
     }
 }
 
-pub fn parse_toml_value_fragment(fragment: &str) -> Result<(), IdenteditError> {
+pub(in crate::config) fn parse_toml_value_fragment<'a>(
+    fragment: &'a str,
+    hint: &str,
+) -> Result<&'a str, IdenteditError> {
     let wrapped = format!("__identedit_tmp__ = {fragment}");
-    let table: toml::Table =
-        toml::from_str(&wrapped).map_err(|e| toml_error("Expected one complete TOML value", &e))?;
+    let table: toml::Table = toml::from_str(&wrapped).map_err(|error| {
+        let reason = toml_message("Expected one complete TOML value", &error);
+        invalid(format!("{reason}. {hint}"))
+    })?;
     if table.len() != 1 || !table.contains_key("__identedit_tmp__") {
         return Err(invalid("Expected one TOML value without additional items"));
     }
-    Ok(())
+    Ok(fragment.trim_end_matches(['\r', '\n']))
 }
 
 pub fn comment_hides_text(output: &str, payload: &Range<usize>) -> bool {
@@ -138,10 +143,10 @@ fn check_header(doc: &Document<'_>, header: &str, newline: &str) -> Result<(), I
     let proposed = format!("{}{newline}{header}", doc.text);
     let parse = |text: &str| toml::from_str::<toml::Table>(&doc.format.parser_text(text));
     if let Err(error) = parse(&proposed) {
-        return Err(match parse(doc.text) {
-            Err(original) => toml_error("Cannot parse the original TOML", &original),
-            Ok(_) => toml_error("Cannot add the new TOML table", &error),
-        });
+        return Err(invalid(match parse(doc.text) {
+            Err(original) => toml_message("Cannot parse the original TOML", &original),
+            Ok(_) => toml_message("Cannot add the new TOML table", &error),
+        }));
     }
     Ok(())
 }

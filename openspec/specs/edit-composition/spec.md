@@ -298,6 +298,14 @@ Every step of a configuration path SHALL resolve uniquely up to any missing suff
 - **THEN** the path `a` is ambiguous, but replacing the second member through its reference with `2` produces `{"a":1,"a":2}`
 - **AND** disjoint replacements of the two members can compose, while two replacements of the same occurrence conflict
 
+### Requirement: Use the type of the encoded value
+The encoded value determines the new type, even for a replacement. The provider SHALL NOT infer a type from the original or add quotes. For a value parse failure where a string is allowed, explain how to quote a string if that was the intent. Do not suggest a string for an invalid target, an invalid original, a table-only append or an invalid combined result.
+
+#### Scenario: Distinguish a numeric string from a number
+- **WHEN** the original TOML assignment is `edition = "2024"`
+- **THEN** supplying `2021` changes the type to integer, while supplying `"2021"` keeps a string
+- **AND** the same rule applies to flag text, text files, stdin and the decoded JSON request field `op.text`
+
 ### Requirement: Confine format-aware writes to the requested changes
 Each member or element replacement, new leaf or append SHALL supply one value. Deletion SHALL remove the entry and necessary separators. The provider SHALL check each payload in context and the combined format edits on the original. It SHALL preserve the parent, order and multiplicity of surviving occurrences and all content outside requested changes. If it cannot establish this, the batch SHALL fail. Independent raw edits are outside this check and can change the final path or role.
 
