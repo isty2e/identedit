@@ -63,6 +63,7 @@ fn requests_reject_malformed_framing_and_nested_members_before_sibling_writes_or
         for command in ["plan", "write"] {
             let mut args = vec![
                 command,
+                "--json",
                 "--request",
                 "-",
                 "--request",
@@ -90,6 +91,7 @@ fn a_matching_digest_is_not_a_substitute_for_decoding_the_entire_plan() {
     let plan = plan.to_str().unwrap();
     success(run_identedit(&[
         "plan",
+        "--json",
         target.to_str().unwrap(),
         "--current",
         "--boundary",
@@ -110,7 +112,9 @@ fn a_matching_digest_is_not_a_substitute_for_decoding_the_entire_plan() {
     for bytes in cases {
         fs::write(plan, &bytes).unwrap();
         let digest = blake3::hash(&bytes).to_string();
-        let result = failure(run_identedit(&["apply", plan, "--expect", &digest]));
+        let result = failure(run_identedit(&[
+            "apply", "--json", plan, "--expect", &digest,
+        ]));
         assert_eq!(result["error"]["type"], "invalid_request", "{result}");
         assert_eq!(result["status"], "rejected");
         assert!(result.get("changed").is_none());

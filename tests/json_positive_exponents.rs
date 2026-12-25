@@ -29,7 +29,7 @@ fn positive_exponents_keep_exact_entry_and_value_spans_without_materializing_num
         }]}]});
         let run = |command| {
             success(run_identedit_with_stdin(
-                &[command, "--request", "-"],
+                &[command, "--json", "--request", "-"],
                 &request.to_string(),
             ))
         };
@@ -68,6 +68,7 @@ fn append_and_create_preserve_exponents_but_a_spelling_change_invalidates_the_ba
         let write = || {
             run_identedit(&[
                 "write",
+                "--json",
                 path,
                 "--base",
                 page["base"].as_str().unwrap(),
@@ -104,6 +105,7 @@ fn malformed_exponents_distinguish_source_errors_from_invalid_payloads() {
         fs::write(path, source).unwrap();
         let result = failure(run_identedit(&[
             "write",
+            "--json",
             path,
             "--current",
             "--config-path",

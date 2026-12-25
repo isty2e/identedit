@@ -26,10 +26,10 @@ fn diagnostic_limits_are_per_file() {
     ]});
     let (plan, undo) = (plan.to_str().unwrap(), undo.to_str().unwrap());
     receipt(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", plan],
+        &["plan", "--json", "--request", "-", "-o", plan],
         &request.to_string(),
     ));
-    let preview = receipt(run_identedit(&["preview", "--plan", plan]));
+    let preview = receipt(run_identedit(&["preview", "--json", "--plan", plan]));
     assert_eq!(fs::read_to_string(&a).unwrap(), original);
     assert_eq!(fs::read_to_string(&b).unwrap(), second);
     let rows = &preview["file_effects"];
@@ -38,6 +38,36 @@ fn diagnostic_limits_are_per_file() {
     assert_eq!(findings["total"], 18);
     assert_eq!(findings["omitted"], 2);
     assert_eq!(findings["entries"].as_array().unwrap().len(), 16);
+    let summary =
+        crate::common::text_success(run_identedit(&["preview", "--plan", plan, "--no-diff"]));
+    let (report_a, report_b) = summary.split_once(&json!(alias).to_string()).unwrap();
+    assert!(report_a.contains("18 findings, 2 omitted"));
+    let entries = findings["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let span = &item["span"];
+            format!(
+                "{} at proposed bytes {}..{}",
+                item["kind"].as_str().unwrap(),
+                span["start"],
+                span["end"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        report_a
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .collect::<Vec<_>>(),
+        entries
+    );
+    assert!(
+        report_b.contains("1 finding)")
+            && report_b.ends_with("empty_block at proposed bytes 0..8\n"),
+        "{report_b}"
+    );
     assert_eq!(rows[1]["file"], json!(alias));
     assert_eq!(
         rows[1]["diagnostics"]["entries"],
@@ -46,6 +76,7 @@ fn diagnostic_limits_are_per_file() {
 
     let commit = receipt(run_identedit(&[
         "apply",
+        "--json",
         plan,
         "--expect",
         preview["plan_digest"].as_str().unwrap(),
@@ -65,6 +96,7 @@ fn diagnostic_limits_are_per_file() {
     assert_eq!(fs::read_to_string(&b).unwrap(), "class B:\n    \n");
     let restored = receipt(run_identedit(&[
         "apply",
+        "--json",
         undo,
         "--expect",
         commit["inverse"]["plan_digest"].as_str().unwrap(),
@@ -96,7 +128,7 @@ fn fixed_plans_keep_their_diagnostic_policy_even_for_matching_filenames_and_name
     let plan = plan.to_str().unwrap();
     let undo = undo.to_str().unwrap();
     receipt(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", plan],
+        &["plan", "--json", "--request", "-", "-o", plan],
         &json!({"version":1,"files":entries}).to_string(),
     ));
     // Simulate two v1 policies no longer produced for Python files.
@@ -106,9 +138,22 @@ fn fixed_plans_keep_their_diagnostic_policy_even_for_matching_filenames_and_name
     saved["sources"][2]["action"]["text"]["reporting"]["structural"] =
         json!({"provider":"fallback","grammar":"no_parser"});
     fs::write(plan, saved.to_string()).unwrap();
-    let preview = receipt(run_identedit(&["preview", "--plan", plan]));
+    let preview = receipt(run_identedit(&["preview", "--json", "--plan", plan]));
+    let summary =
+        crate::common::text_success(run_identedit(&["preview", "--plan", plan, "--no-diff"]));
+    for (file, outcome) in files.iter().zip([
+        "syntax unavailable: checker_unavailable",
+        "syntax: 0 findings",
+        "syntax unavailable: unsupported_provider",
+    ]) {
+        assert!(
+            summary.contains(&format!("{} ({outcome})", json!(file))),
+            "{summary}"
+        );
+    }
     let result = receipt(run_identedit(&[
         "apply",
+        "--json",
         plan,
         "--expect",
         preview["plan_digest"].as_str().unwrap(),
@@ -120,6 +165,7 @@ fn fixed_plans_keep_their_diagnostic_policy_even_for_matching_filenames_and_name
     }
     let restored = receipt(run_identedit(&[
         "apply",
+        "--json",
         undo,
         "--expect",
         result["inverse"]["plan_digest"].as_str().unwrap(),

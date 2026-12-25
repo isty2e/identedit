@@ -41,7 +41,7 @@ identedit preview sample.py --base "$base" --ref "$ref" \
 
 `--ref` leaves stdin free for `--text-file -`. In a request, copy the string to `target.reference` and the observed version to the file entry’s `base`. A move’s gap reference needs the destination entry’s base. Never use `current` or pair an old reference with a new base. If either check fails, read again and choose on that version.
 
-For `ambiguous_target` on a kind/name pair, inspect `error.file`, `error.base` and `error.candidates`. The error gives at most 16 candidates. If `error.candidate_summary.omitted` is positive, repeat the filters with `read FILE --base TOKEN --list --kind KIND --name GLOB --json` without paging. Check the context before choosing. A duplicate key during path traversal may leave no complete candidate.
+For `ambiguous_target` on a kind/name pair, the text error gives the file, its base and up to 16 candidate locations. Only JSON includes references in `error.candidates`. If you need a reference or the error omits candidates, repeat the filters with `read FILE --base TOKEN --list --kind KIND --name GLOB --json` without paging. Check the context before choosing. A duplicate key during path traversal may leave no complete candidate.
 
 ### Looking up a configuration path
 

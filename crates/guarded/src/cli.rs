@@ -58,19 +58,26 @@ fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
     })
 }
 
-const NO_DIFF_HELP: &str = "Omit only the diff. Use for changes reviewed separately or paths that cannot appear in diff headers. \
-    Receipts report file effects and versions, not individual input ranges or regex match counts.";
+#[derive(Debug, clap::Args)]
+pub struct ReportOptions {
+    /// Return a compact JSON receipt with file versions, or an execution error, on stdout.
+    #[arg(long)]
+    json: bool,
+    /// Omit only the diff. Use for changes reviewed separately or paths unsuitable for diff headers.
+    #[arg(long)]
+    no_diff: bool,
+}
 
 #[derive(Debug, clap::Args)]
 pub struct CommitOptions {
     /// Save a private undo plan at a new path (./- for a file named -).
     ///
-    /// Keep inverse.plan_digest for apply --expect. A failed commit can still
-    /// leave the plan in place. Check error.publication before retrying.
+    /// Keep the inverse digest for apply --expect. A failed commit can still
+    /// leave the plan in place. Check the publication outcome before retrying.
     #[arg(long, value_name = "PATH", value_parser = plan_output())]
     save_inverse: Option<PathBuf>,
-    #[arg(long, help = NO_DIFF_HELP)]
-    no_diff: bool,
+    #[command(flatten)]
+    report: ReportOptions,
 }
 
 #[derive(Debug, Subcommand)]
@@ -84,7 +91,7 @@ Ranges use line:byte with one-based lines, zero-based bytes and an exclusive end
 Use --from-diff PATH to inspect a failed patch. Choose the target yourself before editing."
     )]
     Read(Box<read::Args>),
-    /// Check a fresh edit or a saved plan without writing. JSON by default.
+    /// Check a fresh edit or a saved plan without writing.
     #[command(
         after_help = "Use FILE (--base TOKEN | --current) TARGET OPERATION [BODY], repeat --request PATH,
 or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current --kind function_definition --name f --delete"
@@ -98,19 +105,19 @@ or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current
         /// Require this digest when checking a saved plan.
         #[arg(long, value_name = "DIGEST")]
         expect: Option<blake3::Hash>,
+        #[command(flatten)]
+        report: ReportOptions,
         /// Send only the unified diff to stdout, with digest and diagnostic notices on stderr.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["json", "no_diff"])]
         diff: bool,
         /// Colorize --diff output (default: auto).
         #[arg(long, value_enum, value_name = "WHEN")]
         color: Option<ColorMode>,
-        #[arg(long, help = NO_DIFF_HELP)]
-        no_diff: bool,
     },
     /// Commit one flag edit or a batch of --request inputs now. Findings do not prevent writes.
     #[command(
-        after_help = "Use the same request as preview. Check status before inspecting file_effects.
-A successful no-op reports committed with changed=false. Never retry blindly after losing a receipt."
+        after_help = "Use the same request as preview. A successful no-op is still committed.
+Use --json for file_effects and result_base. Never repeat a write to recover a missing receipt."
     )]
     Write {
         #[command(flatten)]
@@ -123,6 +130,9 @@ A successful no-op reports committed with changed=false. Never retry blindly aft
         /// New plan file (./- for a file named -). Never replaces an existing entry.
         #[arg(short, long, value_name = "PATH", value_parser = plan_output())]
         output: PathBuf,
+        /// Return a compact JSON receipt or execution error on stdout.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         edits: Box<edits::Args>,
     },
@@ -168,35 +178,39 @@ enum Source {
     Saved(InputSource, Option<blake3::Hash>),
 }
 
-enum Action {
-    Preview {
-        color: Option<ColorMode>,
-        no_diff: bool,
-    },
-    Commit(CommitOptions),
+enum View {
+    Report(ReportOptions),
+    Patch(ColorMode),
 }
 
 impl Command {
     pub fn run(self) -> Result<Output, String> {
-        let (source, action) = match self {
+        Ok(match self {
             Self::Read(args) => return args.run(),
-            Self::Plan { output, edits } => {
+            Self::Plan {
+                output,
+                edits,
+                json,
+            } => {
                 let result = edits
                     .required()?
                     .inputs()
                     .and_then(|inputs| FixedPlan::bind_and_publish(inputs, &output));
-                return Ok(match result {
-                    Ok(receipt) => Output::json("planned", true, &PlanResponse { receipt }),
-                    Err(error) => Output::failure(error.into_edit_failure(), false, true),
-                });
+                match result {
+                    Ok(receipt) if json => Output::json("planned", true, &PlanResponse { receipt }),
+                    Ok(receipt) => {
+                        Output::text("planned", true, receipt.text("planned"), Ok(String::new()))
+                    }
+                    Err(error) => Output::failure(error.into_edit_failure(), json, true),
+                }
             }
             Self::Preview {
                 edits,
                 plan,
                 expect,
+                report,
                 diff,
                 color,
-                no_diff,
             } => {
                 let source = match (edits.prepare()?, plan, expect) {
                     (Some(requests), None, None) => Source::Fresh(requests),
@@ -208,83 +222,92 @@ impl Command {
                         );
                     }
                 };
-                let color = match (diff, no_diff, color) {
-                    (true, false, when) => Some(when.unwrap_or(ColorMode::Auto)),
-                    (false, _, None) => None,
-                    (false, _, Some(_)) => return Err("--color requires --diff".into()),
-                    (true, true, _) => return Err("Choose --diff or --no-diff".into()),
+                let view = match (diff, color) {
+                    (true, when) => View::Patch(when.unwrap_or(ColorMode::Auto)),
+                    (false, None) => View::Report(report),
+                    (false, Some(_)) => return Err("--color requires --diff".into()),
                 };
-                (source, Action::Preview { color, no_diff })
+                source.run(Mode::Preview, view)
             }
-            Self::Write { edits, options } => {
-                (Source::Fresh(edits.required()?), Action::Commit(options))
-            }
+            Self::Write { edits, options } => Source::Fresh(edits.required()?).commit(options),
             Self::Apply {
                 plan,
                 expect,
                 options,
-            } => (Source::Saved(plan, Some(expect)), Action::Commit(options)),
-        };
-        let text = matches!(action, Action::Preview { color: Some(_), .. });
-        let effectful = matches!(action, Action::Commit(_));
-        Ok(source
-            .execute(action)
-            .unwrap_or_else(|error| Output::failure(error.into_edit_failure(), text, effectful)))
+            } => Source::Saved(plan, Some(expect)).commit(options),
+        })
     }
 }
 
 impl Source {
-    fn execute(self, action: Action) -> Result<Output, IdenteditError> {
-        let (plan, plan_digest) = match self {
+    fn commit(self, options: CommitOptions) -> Output {
+        let mode = options
+            .save_inverse
+            .as_deref()
+            .map_or(Mode::Commit, Mode::CommitWithInverse);
+        self.run(mode, View::Report(options.report))
+    }
+
+    fn run(self, mode: Mode<'_>, view: View) -> Output {
+        let effectful = !matches!(mode, Mode::Preview);
+        let (json, include_diff) = match &view {
+            View::Report(report) => (report.json, !report.no_diff),
+            View::Patch(_) => (false, true),
+        };
+        let failure =
+            |error: IdenteditError| Output::failure(error.into_edit_failure(), json, effectful);
+        let (plan, plan_digest) = match self.bind() {
+            Ok(bound) => bound,
+            Err(error) => return failure(error),
+        };
+        let receipt = match execute(&plan, mode, include_diff) {
+            Ok(receipt) => receipt,
+            Err(error) => return failure(error),
+        };
+        let status = receipt.status();
+        if let View::Patch(color) = view {
+            return Output::text(
+                status,
+                false,
+                Ok(receipt.render_diff(color)),
+                receipt.notices(plan_digest),
+            );
+        }
+        if !json {
+            return Output::text(
+                status,
+                effectful,
+                receipt.text(plan_digest),
+                Ok(String::new()),
+            );
+        }
+        let diff = include_diff.then(|| TextDiff {
+            text: receipt.render_diff(ColorMode::Never),
+        });
+        Output::json(
+            status,
+            effectful,
+            &ExecutionResponse {
+                source: matches!(mode, Mode::Preview).then_some(if plan_digest.is_some() {
+                    "plan"
+                } else {
+                    "request"
+                }),
+                plan_digest: plan_digest.map(|digest| digest.to_string()),
+                receipt,
+                diff,
+            },
+        )
+    }
+
+    fn bind(self) -> Result<(FixedPlan, Option<blake3::Hash>), IdenteditError> {
+        Ok(match self {
             Self::Fresh(requests) => (FixedPlan::bind(requests.inputs()?)?, None),
             Self::Saved(source, expected) => {
                 let loaded = LoadedPlan::decode(&source.read()?, expected)?;
                 (loaded.plan, Some(loaded.digest))
             }
-        };
-        let (mode, no_diff, source, status) = match &action {
-            Action::Preview { no_diff, .. } => (
-                Mode::Preview,
-                *no_diff,
-                Some(if plan_digest.is_some() {
-                    "plan"
-                } else {
-                    "request"
-                }),
-                "preview",
-            ),
-            Action::Commit(options) => (
-                options
-                    .save_inverse
-                    .as_deref()
-                    .map_or(Mode::Commit, Mode::CommitWithInverse),
-                options.no_diff,
-                None,
-                "committed",
-            ),
-        };
-        let receipt = execute(&plan, mode, !no_diff)?;
-        if let Action::Preview {
-            color: Some(color), ..
-        } = action
-        {
-            let text = receipt.render_diff(color);
-            let notices = receipt.notices(plan_digest);
-            return Ok(Output::text("preview", Ok(text), notices));
-        }
-        let diff = (!no_diff).then(|| TextDiff {
-            text: receipt.render_diff(ColorMode::Never),
-        });
-        Ok(Output::json(
-            status,
-            matches!(action, Action::Commit(_)),
-            &ExecutionResponse {
-                source,
-                plan_digest: plan_digest.map(|digest| digest.to_string()),
-                receipt,
-                diff,
-            },
-        ))
+        })
     }
 }
 
@@ -303,13 +326,14 @@ pub struct Output {
 impl Output {
     fn text(
         status: &'static str,
+        effectful: bool,
         stdout: serde_json::Result<String>,
         stderr: serde_json::Result<String>,
     ) -> Self {
         Self {
             code: 0,
             status,
-            effectful: false,
+            effectful,
             streams: stdout.and_then(|out| stderr.map(|err| (out, err))),
         }
     }
@@ -323,23 +347,14 @@ impl Output {
         }
     }
 
-    fn failure(error: IdenteditError, text: bool, effectful: bool) -> Self {
-        use crate::error::GuardedFailure;
-        let status = match &error {
-            IdenteditError::GuardedFailure { outcome, .. } => match outcome {
-                GuardedFailure::Rejected => "rejected",
-                GuardedFailure::RolledBack { .. } => "rolled_back",
-                GuardedFailure::RollbackFailed { .. } => "rollback_failed",
-            },
-            _ => "failed",
+    fn failure(error: IdenteditError, json: bool, effectful: bool) -> Self {
+        let response = crate::error_response::error_response(&error);
+        let status = response.status();
+        let streams = if json {
+            json_line(&response).map(|line| (line, String::new()))
+        } else {
+            response.text().map(|text| (String::new(), text))
         };
-        let streams = json_line(&crate::error_response::error_response(&error)).map(|line| {
-            if text {
-                (String::new(), line)
-            } else {
-                (line, String::new())
-            }
-        });
         Self {
             code: 1,
             status,

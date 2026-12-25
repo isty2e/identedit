@@ -4,6 +4,8 @@
 
 Let a caller review fixed edits, hand them to another process and reject execution against different targets or input versions.
 
+> This delta records the original proposal. See the current [output options](../../../../specs/edit-execution/spec.md#requirement-select-the-output-on-each-command) and [plan and inverse digests](../../../../specs/reviewed-plans/spec.md#requirement-return-the-identity-of-the-artifact-in-hand) for text and JSON receipts.
+
 ## ADDED Requirements
 
 ### Requirement: Publish one fixed plan

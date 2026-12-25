@@ -33,7 +33,7 @@ model {
         - `resolved: ResolvedPath`
         - `bytes: Bytes`
 
-        Return the operand spelling with the base in every read view and on ambiguous lookups. Callers can copy both values into [[requests.file]]. The resolved path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
+        Return the operand spelling with the base in every successful read view and on ambiguous kind/name lookups. Callers can copy both values into [[requests.file]]. The resolved path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
       """
     }
 

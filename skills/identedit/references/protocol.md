@@ -9,14 +9,16 @@ Use `read` to inspect files, `preview` to check an edit, `write` to commit a fre
 ```text
 identedit read FILE... [VIEW] [--json]
 identedit read --from-diff PATH [FILE] [--json]
-identedit preview REQUEST [--diff [--color WHEN] | --no-diff]
-identedit preview --plan PATH [--expect DIGEST] [--diff [--color WHEN] | --no-diff]
-identedit write REQUEST [--save-inverse PATH] [--no-diff]
-identedit plan REQUEST -o PATH
-identedit apply PATH --expect DIGEST [--save-inverse PATH] [--no-diff]
+identedit preview REQUEST [REPORT | --diff [--color WHEN]]
+identedit preview --plan PATH [--expect DIGEST] [REPORT | --diff [--color WHEN]]
+identedit write REQUEST [--save-inverse PATH] [REPORT]
+identedit plan REQUEST -o PATH [--json]
+identedit apply PATH --expect DIGEST [--save-inverse PATH] [REPORT]
 ```
 
-`--json` selects read output only. Edit commands default to JSON. Don’t mix flags for a single target with `--request`, or either form with `--plan`. `-o` means `--output`.
+All commands print text by default, even to a pipe. `--json` selects output, never input. `REPORT` allows `--json`, `--no-diff` or both. Neither combines with `--diff`.
+
+Don’t mix flags for a single target with `--request`, or either form with `--plan`. `-o` means `--output`.
 
 Only the exact token `-` selects stdin for a request, plan input, diff or text file. Use stdin at most once. `./-` names a literal file. A target always names a file. Plan outputs must be new files, never `-`.
 
@@ -118,7 +120,11 @@ With an external generator, keep the `&&` after the generation step. Testing a p
 
 ## Completion and file effects
 
-Check the exit code first. On exit 0 with JSON:
+Check the exit code first. The default text starts with the outcome. A one-file edit names the file on that line. A batch reports how many files would change or changed and lists every file. `unchanged` means the edit reproduced the original bytes. `check only` means no edit targeted the file.
+
+A successful `plan` prints the saved path and full digest without a diff. A saved preview labels the digest it reviewed; `apply` labels the one it applied. Use the separately labeled `inverse:` path and digest for undo.
+
+On exit 0 with `--json`:
 
 | Command | `status` | What to inspect |
 | --- | --- | --- |
@@ -126,7 +132,7 @@ Check the exit code first. On exit 0 with JSON:
 | `preview` | `preview` | `would_change`; `source: "request"` without a digest, or `source: "plan"` with `plan_digest` |
 | `write`, `apply` | `committed` | `changed`; `apply` also reports the consumed `plan_digest`. Both report `inverse.output` and `inverse.plan_digest` only when requested. |
 
-For preview and commit, `file_effects` has one row per resolved path in lock order. `file` uses the first supplied spelling. `checked_files` counts rows. `change_count` counts rows with `effect: "different_bytes"`; only a positive count sets `would_change` or `changed` to true. `same_bytes` means a text edit reproduced the original bytes. `check_only` means no edits or incoming moves, possibly a binary file.
+For JSON preview and commit, `file_effects` has one row per resolved path in lock order. `file` uses the first supplied spelling. `checked_files` counts rows. `change_count` counts rows with `effect: "different_bytes"`; only a positive count sets `would_change` or `changed` to true. `same_bytes` means a text edit reproduced the original bytes. `check_only` means no edits or incoming moves, possibly a binary file.
 
 Each row carries one token you can use with `--base`:
 
@@ -140,7 +146,7 @@ The token covers the resolved path and complete file, including line endings. It
 ```bash
 work=$(mktemp -d) &&
 printf '{"port":8080}\n' > "$work/server.json" &&
-identedit write "$work/server.json" --current --config-path port --replace --text 8080 > "$work/result.json" &&
+identedit write --json "$work/server.json" --current --config-path port --replace --text 8080 > "$work/result.json" &&
 jq -e '.status == "committed" and .changed == false and
   .file_effects[0].effect == "same_bytes"' "$work/result.json"
 ```
@@ -151,7 +157,9 @@ Successful edits don’t list individual input ranges or regex match counts. A m
 
 ### Syntax diagnostics
 
-Inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines or file boundary edits only. `structural` means a code or configuration operation, including either end of a code move. Even on a no-op, the row gives `provider`, `grammar` and `diagnostics` for the **complete proposed file**, including any raw edits.
+The text report shows the finding count, including zero, or why a check was unavailable. It lists up to 16 findings per file with any known byte ranges in the proposal and says how many it omitted. A file outside the scope of syntax checks has no syntax label.
+
+In JSON, inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines or file boundary edits only. `structural` means a code or configuration operation, including either end of a code move. Even on a no-op, the row gives `provider`, `grammar` and `diagnostics` for the **complete proposed file**, including any raw edits.
 
 - `status: "checked"`: `total`, `omitted` and the first 16 `entries` per file. `syntax_error` reports one finding when all candidate grammars reject the proposal. Either grammar can accept a C/C++ header. Bundled Python also reports `empty_block` for each empty required suite in an accepted tree, even pre-existing ones. A `span`, when available, uses zero-based bytes in the **proposal**, including a BOM, from `start` up to but excluding `end`.
 - `status: "unavailable"`: `unsupported_provider` means the plan recorded `provider: "fallback"` and `grammar: "no_parser"`, for example when moving code to the end of `notes.txt`. `checker_unavailable` means no grammar accepted and at least one checker couldn’t load or return a tree. This includes every saved `installed` check. Neither reason means the file passed.
@@ -161,7 +169,7 @@ Inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines o
 ```bash
 work=$(mktemp -d) &&
 printf 'class A:\n    def f(self): pass\n' > "$work/example.py" &&
-identedit write "$work/example.py" --current --kind function_definition --name f --delete > "$work/result.json" &&
+identedit write --json "$work/example.py" --current --kind function_definition --name f --delete > "$work/result.json" &&
 jq -e '.status == "committed" and .changed and
   .file_effects[0].diagnostics.entries[0].kind == "empty_block"' "$work/result.json"
 ```
@@ -170,26 +178,26 @@ To stop on findings, review the saved plan’s JSON preview first. Decide separa
 
 ### Diff output
 
-JSON `diff.text` is the full uncolored unified diff. `--no-diff` omits only `diff`. On success `preview --diff` prints only the diff on stdout, possibly zero bytes. Stderr carries `plan_digest=D` for a saved plan and `diagnostic:` summaries for findings or unavailable checks. Only this view takes `--color always|auto|never` (default `auto`). `never` gives the exact bytes of `diff.text`. Hunk numbers count LF, not standalone CR; don’t use them as line addresses.
+The full uncolored unified diff comes last in text and appears in `diff.text` in JSON. `--no-diff` omits only the diff in either format. On success `preview --diff` prints only the diff on stdout, possibly zero bytes. Stderr carries `plan_digest=D` for a saved plan and `diagnostic:` summaries for findings or unavailable checks. Only this view takes `--color always|auto|never` (default `auto`). `never` gives the exact bytes of `diff.text`. Hunk numbers count LF, not standalone CR; don’t use them as line addresses.
 
 A diff header uses the first path you supplied for each file whose bytes change. Check the entire path, not just the file name. It must be Unicode and contain no ASCII control characters (including tabs, newlines and DEL). An ASCII space or double quote is allowed inside the path but not at either end. Saving a plan, checking a file and making a byte-for-byte no-op require no header.
 
-If any header would be invalid, `preview`, `write` and `apply` reject the batch before writing files or saving an inverse. Use `--no-diff` to skip **all** headers and hunks, even for files with ordinary names. Omit `--diff` and `--color` when previewing this way. Check `file_effects` for the paths and review the replacement text separately before committing.
+If any header would be invalid, `preview`, `write` and `apply` reject the batch before writing files or saving an inverse. Use `--no-diff` to skip **all** headers and hunks, even for files with ordinary names. Omit `--diff` and `--color` when previewing this way. Check the listed paths and review the replacement text separately before committing.
 
 ## Errors and exit codes
 
-These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are `read` without `--json` and `preview --diff`. Each structured success or error is one compact JSON object followed by a newline. This doesn’t change the saved plan format.
+These rules cover `read`, `preview`, `write`, `plan` and `apply`. With `--json` each success or execution error is one compact JSON object followed by a newline. This doesn’t change the saved plan format.
 
 | Exit | Result |
 | --- | --- |
 | 0 | Selected result on stdout, including no-ops and findings. |
-| 1 | Input or execution failure. One typed JSON error on stdout in JSON views, or on stderr with empty stdout in text views. Not a safe-retry signal. |
+| 1 | Input or execution failure. With `--json`, a typed error on stdout. Otherwise, including `preview --diff`, a text error on stderr and empty stdout. Not a safe-retry signal. |
 | 2 | Invalid invocation. Usage diagnostic on stderr, empty stdout. No inputs opened or files changed by Identedit. |
 | 3 | Output delivery failed. Output may be partial. Check stderr, targets and artifact paths. The command may already have committed. |
 
 For example, a missing or malformed `apply --expect` is usage error 2. A well-formed but wrong digest is exit 1, as are an empty text file, malformed request or unknown capture. Don’t infer success or failure from the amount of output. See [recovery and lost receipts](transactions.md#when-a-save-or-commit-fails).
 
-Branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Keep the pair together: two inputs can both point to `/files/0/edits/0`. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
+In JSON, branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Keep the pair together: two inputs can both point to `/files/0/edits/0`. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
 
 For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
 
@@ -203,6 +211,8 @@ For either hard-link error, first check [what was saved or restored](transaction
 If you intend to separate one name, copy the contents to a **new** file. Writing over the shared file in place would change it under every name. Verify that the bytes match and the copy has exactly one link. On macOS and Linux, `cmp ./a.txt ./copy.txt` compares the bytes and `ls -li ./copy.txt` shows the link count after the permissions. Once you’ve ruled out concurrent changes, replace only the intended name with the verified copy and preview again.
 
 ## Migration and rollback
+
+If your script parses output from an earlier source build, add `--json` before switching binaries. A successful write can be followed by a `jq` failure if it receives text. Inspect the targets and any saved plans instead of repeating the write. In v0.9.0, `edit --json`, `patch --json` and `apply --json` selected **input** from stdin. The current CLI takes requests via `--request PATH` or `--request -`; `apply` takes a saved plan.
 
 If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Text rows no longer contain JSON references.
 

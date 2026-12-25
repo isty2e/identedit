@@ -2,7 +2,7 @@
 
 Use `write` for a fresh request. Use `plan` when the bytes you apply must match a review. Keep the original [requests](protocol.md#requests) to combine or revise them later. A saved plan fixes the paths, file versions and edits, not a search to run again.
 
-Keep plans, diffs and receipts private. An inverse can contain deleted secrets. Choose **new** plan paths outside the target list. `plan -o` and `--save-inverse` never overwrite an existing entry. Redirecting stdout saves a receipt or an error, not a plan.
+Keep plans, diffs and receipts private. An inverse can contain deleted secrets. Choose **new** plan paths outside the target list. `plan -o` and `--save-inverse` never overwrite an existing entry. Redirecting stdout saves the result, not a plan. Use `--json` to capture either a receipt or an execution error on stdout.
 
 ## Review a batch
 
@@ -34,12 +34,12 @@ jq -es '.[0].files as $text | .[1].files[0] as $guard |
 identedit preview --request request.json
 ```
 
-This preview has `source: "request"`. It saves nothing. To freeze the edit, save it and check the save receipt **before** using the output path. A failed save can leave an older, valid plan at that path.
+This preview checks the request without saving it. To freeze the edit, save it and check the save receipt **before** using the output path. A failed save can leave an older, valid plan at that path.
 
 ```bash
-identedit plan --request request.json -o change.plan > saved.json &&
+identedit plan --json --request request.json -o change.plan > saved.json &&
 digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
-identedit preview --plan change.plan --expect "$digest" > review.json &&
+identedit preview --json --plan change.plan --expect "$digest" > review.json &&
 jq -e 'select(.status == "preview" and .source == "plan") |
   {plan_digest, would_change, file_effects, diff}' review.json
 ```
@@ -51,7 +51,7 @@ Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`
 If you accept that review, apply the plan with the **same digest**. This example saves an inverse. It compares the effects and diagnostics without the phase-specific versions, then checks the diff and the files:
 
 ```bash
-identedit apply change.plan --expect "$digest" --save-inverse undo.plan > result.json &&
+identedit apply --json change.plan --expect "$digest" --save-inverse undo.plan > result.json &&
 jq -es '.[1].status == "committed" and .[1].changed and
   .[1].plan_digest == .[0].plan_digest and .[1].change_count == 2 and
   (.[1].file_effects | map(del(.result_base))) ==
@@ -68,7 +68,7 @@ A failed comparison **after** `apply` doesn’t cancel the commit. Inspect `resu
 
 ## Continue from a file version
 
-Batch edits you already know about. For a later edit, take `file` and its version from the same `file_effects` row. Preview gives you the `input_base` it checked. A successful commit gives you the `result_base` to use next. `read --base-only` observes the file **now** and can silently pick up someone else’s edit. Never repeat a write to recover a token.
+Batch edits you already know about. If you’ll need a version for a later edit, request `--json` up front. Take `file` and its version from the same `file_effects` row. Preview gives you the `input_base` it checked. A successful commit gives you the `result_base` to use next. `read --base-only` observes the file **now** and can silently pick up someone else’s edit. Never repeat a write to recover a token.
 
 Use `--base` directly only if you know the target in that version. For example, inserting a line above `host` and `port` can move `port` from line 3 to 4. With the new version, targeting line 3 now edits `host`. An old structural reference fails, but an array index or reused name can still select the wrong item.
 
@@ -81,7 +81,7 @@ identedit read client.py --base "$base" --lines 1-2
 
 ## Undo and redo
 
-`write` and `apply` save no inverse unless requested. If requested, the inverse must be saved even for a no-op. On success use **`inverse.plan_digest`**, not the top-level digest. Undo checks the whole batch, including unchanged text and the binary dependency.
+`write` and `apply` save no inverse unless requested. If requested, the inverse must be saved even for a no-op. On success use the digest on the `inverse:` line, **`inverse.plan_digest`** in JSON. The top-level digest identifies the plan you just applied. Undo checks the whole batch, including unchanged text and the binary dependency.
 
 ```bash
 undo=$(jq -er 'select(.status == "committed") | .inverse.plan_digest' result.json) &&
@@ -91,7 +91,7 @@ identedit preview --plan undo.plan --expect "$undo"
 Check that both files will go back to 10. An inverse restores bytes, even if that brings back a syntax error. To accept the restoration:
 
 ```bash
-identedit apply undo.plan --expect "$undo" > restored.json &&
+identedit apply --json undo.plan --expect "$undo" > restored.json &&
 jq -e '.status == "committed"' restored.json &&
 cmp notes.txt <(printf 'timeout: 10\nseconds\n') &&
 cmp client.py <(printf 'def timeout():\n    return 10\n')
@@ -110,7 +110,7 @@ printf '\376' > dependency.bin
 
 ```bash
 rc=0
-identedit apply change.plan --expect "$digest" > stale.json || rc=$?
+identedit apply --json change.plan --expect "$digest" > stale.json || rc=$?
 test "$rc" -eq 1 &&
 jq -e '.status == "rejected" and .error.type == "precondition_failed" and
   .error.origins[0].file == "dependency.bin"' stale.json &&
@@ -133,7 +133,7 @@ The file version doesn’t include the link count. The writer checks the count u
 
 ## When a save or commit fails
 
-First check the [exit code and error channel](protocol.md#errors-and-exit-codes). For an execution failure, `error` describes the cause. Top-level `status` tells you what happened to the targets:
+First check the [exit code and error channel](protocol.md#errors-and-exit-codes). On execution failure, the text on stderr lists any unresolved or restored paths and the plan installation outcome before the cause. With `--json`, inspect `error` for the cause and `status` for what happened to the targets:
 
 - `rejected`: no replacement detected. After a rename error, inspect the paths. Some filesystems can report an error after replacing a file; the writer can only include that file in recovery if it can still identify it.
 - `rolled_back`: the writer verified restoration of every visible replacement. See `restored`.
@@ -143,7 +143,7 @@ Recovery works backward through visible replacements. It won’t overwrite a fil
 
 Unlike applying an undo plan, automatic recovery can restore a verified file even if its link count changed or is unavailable. It restores the bytes at the bound path, not the link relationships. Another name added to the edited file can retain the edits.
 
-Check `error.publication` separately. Absent means no save started. If present, `output` names the path. `published: false` means no install attempted, `null` means the outcome is unknown, and `true` means installed before a later failure. Don’t collapse these with `// false` in `jq`. Recovery never removes a published inverse. Its existence doesn’t establish that the edit committed.
+In JSON, check `error.publication` separately. Absent means no save started. If present, `output` names the path. `published: false` means no install attempted, `null` means the outcome is unknown, and `true` means installed before a later failure. Don’t collapse these with `// false` in `jq`. Recovery never removes a published inverse. Its existence doesn’t establish that the edit committed.
 
 ## Lost receipt
 
@@ -162,7 +162,7 @@ If you kept an independent inverse digest, require it with `--expect` and stop o
 
 ```bash
 identedit read state.txt &&
-identedit preview --plan candidate.plan > candidate.json &&
+identedit preview --json --plan candidate.plan > candidate.json &&
 jq -e 'select(.status == "preview") | {file_effects, diff, plan_digest}' candidate.json
 ```
 

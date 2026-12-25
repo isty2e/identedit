@@ -2,9 +2,20 @@
 
 ## Purpose
 
-Give scripts one way to decide what happened after an immediate edit or a saved plan, regardless of the target type.
+Show people and scripts what happened after an immediate edit or a saved plan, regardless of the target type.
 
 ## Requirements
+
+### Requirement: Select the output on each command
+`read`, `preview`, `write`, `plan` and `apply` SHALL default to text on terminals, in pipes and under redirection. Each SHALL accept `--json` to select structured output only. Neither output choice SHALL change input selection or the edits. Only `preview` SHALL accept `--diff`. Only `preview`, `write` and `apply` SHALL accept `--no-diff`, with or without `--json`.
+
+#### Scenario: A literal flag in the edit
+- **WHEN** a caller supplies `--text=--json` to a valid write and pipes its output
+- **THEN** the replacement is the literal string `--json` and the receipt is text unless the caller also passes the separate `--json` flag
+
+#### Scenario: Incompatible views
+- **WHEN** a caller combines `preview --request - --json` with `--diff` or `--color never`
+- **THEN** the command exits 2 with a usage diagnostic on stderr, empty stdout and stdin unread
 
 ### Requirement: Reject invalid command forms before input
 `read`, `preview`, `write`, `plan` and `apply` SHALL consume every argument in exactly one valid command form before opening inputs, reading stdin or writing files. They SHALL reject missing, conflicting, repeated non-repeatable or unused options, invalid argument syntax and multiple stdin sources. Among input paths only the exact token `-` SHALL select stdin. A target operand SHALL always name a file. No option SHALL silently override another.
@@ -64,7 +75,7 @@ Version 1 requests SHALL accept `file` as a Unicode string or a native object fo
 - **AND** no target, plan or inverse is written
 
 ### Requirement: Quote paths in text reports
-In `read`, `preview`, `write`, `plan` and `apply`, Identedit SHALL render each path it inserts in a text read header, diagnostic notice or decoded `error.message` as one compact JSON path value, without additional quoting. Escape strings as in JSON. This rule does not apply to source text, configuration keys, diff headers or messages supplied by the OS or a library.
+In `read`, `preview`, `write`, `plan` and `apply`, Identedit SHALL render each path it inserts in a text header, file effect, plan receipt, diagnostic notice, error, recovery list or decoded `error.message` as one compact JSON path value, without additional quoting. Escape strings as in JSON. This rule does not apply to source text, configuration keys, diff headers or messages supplied by the OS or a library.
 
 #### Scenario: An unchanged structural file still needs a notice
 - **WHEN** the only edit preserves the bytes of a file with a non-Unicode name and the structural checker reports a finding
@@ -101,7 +112,7 @@ At cutover the CLI SHALL reject `patch`, `edit`, `merge`, the development `guard
 - **THEN** `preview --plan` still shows A, but a fresh `write` with the same target base reads B
 
 ### Requirement: Separate preview from completion
-`preview` SHALL report the checked proposal without changing targets, publishing a plan, staging replacements or reserving a write. `write` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. Only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
+`preview` SHALL report the checked proposal without changing targets, publishing a plan, staging replacements or reserving a write. `write` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. In JSON, only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
 
 #### Scenario: One predicate for every target
 - **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, text move or mixed batch
@@ -118,6 +129,14 @@ Preview and check-only sources SHALL use shared locks without requiring write ac
 - **WHEN** a cooperating reader holds a shared lock on a source the caller can read and write
 - **THEN** a preview and a check-only commit can still inspect the source
 - **AND** a text commit reports contention until the reader releases its lock
+
+### Requirement: Lead text reports with the outcome
+Default text for `preview`, `write` and `apply` SHALL lead with the phase and net effect. For one file, put the effect and path on that line. For a batch give changes (including zero) out of all checked files, then list each in `file_effects` order by its first spelling. Distinguish proposed from committed changes and unchanged text from check only. Omit edit versions and parser metadata. `plan` SHALL give only planned status, saved path and full digest.
+
+#### Scenario: A batch with two identical basenames
+- **WHEN** a text preview checks a binary dependency and sets the same edition in `a/Cargo.toml` and `b/Cargo.toml`, changing only the first
+- **THEN** the report says one of three files would change, names both paths with distinct effects and identifies the dependency as check only
+- **AND** committing with `--no-diff` reports one change and the same three paths without a patch
 
 ### Requirement: Count net effects by input file
 JSON preview and commit SHALL list every distinct checked source once in `file_effects`. Each row identifies the `file`. Its `effect` is `check_only` for a check without text edits, `same_bytes` for edits that reproduce the input bytes, or `different_bytes` for edits that change them. `checked_files` SHALL count all rows, `change_count` only `different_bytes`. The phase's flag SHALL be true exactly when `change_count` is positive.
@@ -142,7 +161,7 @@ JSON preview and commit SHALL list every distinct checked source once in `file_e
 - **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Return the file version for the reported phase
-Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and saved previews return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. Use the verified original under the phase's key for `same_bytes` and `check_only`. `--no-diff` preserves the token. `preview --diff` and failures, including either rollback outcome, SHALL NOT return these fields.
+Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and saved previews return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. Use the verified original under the phase's key for `same_bytes` and `check_only`. `--no-diff` preserves the token. Text output, `preview --diff` and failures, including either rollback outcome, SHALL NOT return these fields.
 
 #### Scenario: An inverse restores the original version
 - **WHEN** a saved edit changes a file from version A to B and its inverse restores A
@@ -157,7 +176,7 @@ Use the resolved path and complete bytes verified or installed by this execution
 - **THEN** the receipt identifies B and a subsequent edit guarded by B fails while C is present
 
 ### Requirement: Preserve reporting scope across execution paths
-Preview in either format and commit SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request diagnostics even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request none. Saved and inverse plans SHALL preserve this scope and policy.
+All preview and commit views SHALL use the recorded provider policy for `diagnostics` on the complete proposed bytes. Each file with a structural edit, including a configuration operation or either end of a code move, SHALL request diagnostics even on a no-op. Line edits (including moves), boundary inserts and checks alone SHALL request none. Saved and inverse plans SHALL preserve this scope and policy.
 
 #### Scenario: Same inserted bytes, different operation
 - **WHEN** moving a one-line function to an empty file by reference or by line number would insert the same bytes
@@ -174,7 +193,7 @@ Preview in either format and commit SHALL use the recorded provider policy for `
 - **AND** the finding alone does not reject the batch
 
 ### Requirement: Report findings independently of the edit outcome
-A finding or unavailable checker SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. Preview in either format and commit SHALL derive diagnostics from verified buffers before staging or publishing an inverse, without reopening targets. A failure SHALL NOT return a partial success report. A clean diagnostic does not establish compiler acceptance or correct placement.
+A finding or unavailable checker SHALL NOT by itself prevent a commit, change its exit status or trigger rollback. All preview and commit views SHALL derive diagnostics from verified buffers before staging or publishing an inverse, without reopening targets. A failure SHALL NOT return a partial success report. A clean diagnostic does not establish compiler acceptance or correct placement.
 
 #### Scenario: Two deletions empty a Python suite
 - **WHEN** deleting both methods leaves a class with an empty required block under the bundled Python check
@@ -245,7 +264,7 @@ For a parser-backed policy, diagnostics SHALL inspect the entire proposal, inclu
 - **AND** if both reject it, diagnostics report a single `syntax_error` without a dialect-specific span
 
 ### Requirement: Bound diagnostics per file
-Checked diagnostics SHALL give `total`, `omitted` and the first 16 `entries` in tree preorder or all if fewer. Count findings before limiting. `omitted` is `total` minus the number shown. The bound applies independently to each file.
+For each file, checked diagnostics SHALL give `total` before limiting, the first 16 `entries` in tree preorder (or all if fewer) and `omitted` equal to total minus entries shown. Default text SHALL show the same ordered kinds, known half-open ranges labeled as proposed bytes, total and any omissions. Show zero findings for a clean check, the reason for an unavailable check and no syntax label outside the check scope.
 
 #### Scenario: A second file retains its findings
 - **WHEN** one file contains 18 empty Python suites after editing and a second contains one
@@ -253,17 +272,17 @@ Checked diagnostics SHALL give `total`, `omitted` and the first 16 `entries` in 
 - **AND** the second lists its finding even with `--no-diff`
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. `--no-diff` on `preview`, `write` or `apply` SHALL omit `diff` and preserve every other field, including any inverse receipt. Only `preview --diff` selects a text diff on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
+JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. Default text SHALL end with the same complete uncolored diff. `--no-diff` SHALL omit only the diff in either format, preserving any inverse receipt. Only `preview --diff` selects patch-only stdout on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
 
 #### Scenario: A cross-file move in both views
 - **WHEN** a batch moves a block of lines between files and checks a binary file
-- **THEN** `diff.text` and text-only preview show the removal and insertion
+- **THEN** `diff.text`, the default text report and `preview --diff` show the removal and insertion
 - **AND** `--no-diff` omits `diff` but still reports three checked sources and two changes
 
 #### Scenario: A move reproduces the original file
 - **WHEN** the only edit moves the first line of `x\nx\nx\n` after the third
 - **THEN** the two contributions to that file yield `same_bytes` and `diff.text` is the empty string
-- **AND** text-only preview succeeds with empty stdout, while commit reports `committed` with `changed: false`
+- **AND** `preview --diff` succeeds with empty stdout, default preview reports unchanged text, and JSON commit reports `committed` with `changed: false`
 
 #### Scenario: Suppress the diff without losing diagnostics
 - **WHEN** a caller uses `--no-diff` for a batch with an empty Python block and a second file with an unavailable checker
@@ -282,7 +301,7 @@ For changed bytes, `preview`, `write` and `apply` SHALL use the first spelling i
 - **THEN** the diff is empty and the receipt reports both effects
 
 ### Requirement: Keep diagnostics in the diff view
-`preview --diff` SHALL use the same checked proposal and diagnostic policy as JSON. On success it SHALL write only the diff to stdout. On stderr it SHALL summarize each structural file with findings or an unavailable check, identifying the file with the finding count and first kind or the reason for unavailability. It SHALL NOT warn for clean or out-of-scope files. Only `--diff` SHALL accept `--color always|auto|never`. `--diff` and `--no-diff` SHALL be mutually exclusive.
+`preview --diff` SHALL use the same checked proposal and diagnostic policy as JSON. On success it SHALL write only the diff to stdout. On stderr it SHALL summarize each structural file with findings or an unavailable check, identifying the file with the finding count and first kind or the reason for unavailability. It SHALL NOT warn for clean or out-of-scope files. Only `--diff` SHALL accept `--color always|auto|never`. `--diff` SHALL conflict with both `--no-diff` and `--json`.
 
 #### Scenario: Warnings are not hunks or failures
 - **WHEN** an edit leaves an empty Python block, a second file’s checker is unavailable and a third file has only a line edit
@@ -429,16 +448,28 @@ Every structured success or error SHALL be one compact JSON object followed by L
 - **THEN** the JSON occupies one line and decoding `diff.text` recovers the spaces and line breaks
 
 ### Requirement: Route command results by the chosen view
-The five read and edit commands SHALL exit 0 on success, 1 on input or execution failure and 2 on usage error, subject to delivery. Success SHALL use stdout for the selected result. Usage errors SHALL use stderr with empty stdout. Exit 1 SHALL return one typed JSON error on stdout for JSON commands, or on stderr with empty stdout for text `read` and `preview --diff`. Warnings SHALL NOT accompany an error. Exit 1 alone SHALL NOT imply that no effects occurred.
+The five read and edit commands SHALL exit 0 on success, 1 on input or execution failure and 2 on usage error, subject to delivery. Success SHALL use stdout for the selected result. Usage errors SHALL use stderr with empty stdout. Exit 1 SHALL return one typed error on stdout with `--json` and a text error on stderr with empty stdout otherwise, including `preview --diff`. Neither a diff nor success notices SHALL accompany an error. Exit 1 alone SHALL NOT imply that no effects occurred.
 
-#### Scenario: The same stale plan in two views
+#### Scenario: The same stale plan in three views
 - **WHEN** a changed source invalidates a saved plan
-- **THEN** JSON preview reports the failure on stdout and `preview --diff` reports it on stderr without producing a diff
-- **AND** both exit 1 with the same cause and no success warnings
+- **THEN** JSON preview reports the failure on stdout and both default preview and `preview --diff` report it on stderr without producing a diff
+- **AND** all exit 1 with the same cause and no success warnings
 
 #### Scenario: Required selection versus optional diagnostics
 - **WHEN** a provider required to select a syntax node cannot load
 - **THEN** preview fails with exit 1, unlike a missing result checker after successful selection
+
+### Requirement: Preserve failure evidence in text
+Text errors SHALL lead with read failure, rejection, verified rollback or failed rollback. Give unresolved and restored paths and any publication state before the cause. Distinguish no save started, install not attempted, installed and uncertain. Keep the type and message, any stage, all input ordinals and pointers with file and scope when known, and `matches_proposed` if known, including false. Escape control characters in free-form messages.
+
+#### Scenario: A replacement fails after saving an inverse
+- **WHEN** the writer cannot restore one target after a later replacement fails and the inverse was installed
+- **THEN** stderr identifies `rollback_failed`, the unresolved target, any verified restorations and the installed plan before describing the original failure
+- **AND** the error gives no commit receipt
+
+#### Scenario: A selector contains a fake status line
+- **WHEN** a missing kind contains a newline followed by `rolled_back`
+- **THEN** the text message escapes the newline and does not present a second outcome
 
 ### Requirement: Keep delivery separate from the command outcome
 A detected failure to encode, write or flush required output SHALL take precedence with exit 3, including when reporting a failure. The CLI SHALL NOT panic, append a second response, repeat an operation or initiate rollback for a delivery failure. If encoding or stdout fails and stderr works, the CLI SHALL identify delivery failure, give the known status if available and advise inspection before retrying an effectful command.

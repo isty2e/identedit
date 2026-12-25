@@ -133,7 +133,7 @@ fn unchanged_line_preview_is_empty() {
 #[test]
 fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication() {
     use common::{failure, success};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -154,13 +154,28 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
             .output()
             .unwrap()
     };
-    let plan = success(run(&["plan", "--request", "request", "-o", "plan"]));
+    let plan = success(run(&[
+        "plan",
+        "--json",
+        "--request",
+        "request",
+        "-o",
+        "plan",
+    ]));
     let digest = plan["plan_digest"].as_str().unwrap();
     for args in [
-        &["preview", "--request", "request"][..],
-        &["write", "--request", "request", "--save-inverse", "undo"],
+        &["preview", "--json", "--request", "request"][..],
+        &[
+            "write",
+            "--json",
+            "--request",
+            "request",
+            "--save-inverse",
+            "undo",
+        ],
         &[
             "apply",
+            "--json",
             "plan",
             "--expect",
             digest,
@@ -175,12 +190,25 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
         assert!(error.get("diff").is_none());
     }
     for (source, path) in [("--request", "request"), ("--plan", "plan")] {
-        let result = run(&["preview", source, path, "--diff"]);
-        assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
-        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
-        assert_eq!(error["error"]["type"], "invalid_request");
+        let error = common::text_failure(run(&["preview", source, path, "--diff"]));
+        assert_eq!(error, common::text_failure(run(&["preview", source, path])));
+        assert!(
+            error.contains("invalid_request") && error.contains("--no-diff"),
+            "{error}"
+        );
+        assert!(error.contains(&json!(name).to_string()));
     }
+    let error = common::text_failure(run(&[
+        "write",
+        "--request",
+        "request",
+        "--save-inverse",
+        "undo",
+    ]));
+    assert!(error.contains("rejected") && error.contains("invalid_request"));
+    let text = common::text_success(run(&["preview", "--plan", "plan", "--no-diff"]));
+    assert!(text.contains(&json!(name).to_string()));
+    assert!(!text.contains("--- "));
     assert!(!root.join("undo").exists());
     for file in ["a", "base", name] {
         assert_eq!(fs::read(root.join(file)).unwrap(), b"old\n");
@@ -188,6 +216,7 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
 
     let commit = success(run(&[
         "apply",
+        "--json",
         "plan",
         "--expect",
         digest,
@@ -202,7 +231,14 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
     }
     assert_eq!(fs::read(root.join("base")).unwrap(), b"old\n");
     let undo = commit["inverse"]["plan_digest"].as_str().unwrap();
-    success(run(&["apply", "undo", "--expect", undo, "--no-diff"]));
+    success(run(&[
+        "apply",
+        "--json",
+        "undo",
+        "--expect",
+        undo,
+        "--no-diff",
+    ]));
     assert_eq!(fs::read(root.join(name)).unwrap(), b"old\n");
 }
 
@@ -227,7 +263,7 @@ fn only_changed_bytes_need_a_header_and_it_uses_the_first_spelling() {
         fs::write(root.join("request"), request.to_string()).unwrap();
         Command::new(env!("CARGO_BIN_EXE_identedit"))
             .current_dir(root)
-            .args(["preview", "--request", "request"])
+            .args(["preview", "--json", "--request", "request"])
             .output()
             .unwrap()
     };
@@ -559,6 +595,7 @@ fn external_patch_replays_apply_preview_and_committed_diff() {
     };
     let saved: Value = serde_json::from_str(&execute(&[
         "plan",
+        "--json",
         "--request",
         "request.json",
         "-o",
@@ -579,8 +616,14 @@ fn external_patch_replays_apply_preview_and_committed_diff() {
     for (name, source) in originals {
         assert_eq!(fs::read_to_string(root.path().join(name)).unwrap(), source);
     }
-    let committed: Value =
-        serde_json::from_str(&execute(&["apply", "change.plan", "--expect", digest])).unwrap();
+    let committed: Value = serde_json::from_str(&execute(&[
+        "apply",
+        "--json",
+        "change.plan",
+        "--expect",
+        digest,
+    ]))
+    .unwrap();
     assert_eq!(committed["plan_digest"], digest);
     assert_eq!(committed["diff"]["text"], preview);
     let expected: Vec<_> = originals

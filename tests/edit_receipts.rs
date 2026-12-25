@@ -1,6 +1,9 @@
 mod common;
 
-use common::{effects_without_base, failure, run_identedit, run_identedit_with_stdin, success};
+use common::{
+    effects_without_base, failure, run_identedit, run_identedit_with_stdin, success, text_failure,
+    text_success,
+};
 use serde_json::json;
 use std::fs;
 
@@ -39,14 +42,37 @@ fn a_batch_reports_the_version_of_each_file_at_the_observed_phase() {
     ]})
     .to_string();
     let preview = success(run_identedit_with_stdin(
+        &["preview", "--json", "--request", "-"],
+        &request,
+    ));
+    let text = text_success(run_identedit_with_stdin(
         &["preview", "--request", "-"],
         &request,
     ));
+    let summary = text
+        .strip_suffix(preview["diff"]["text"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        summary,
+        format!(
+            "preview: 1 of 3 files would change\n  would change {} (syntax: 0 findings)\n  unchanged {} (syntax: 0 findings)\n  check only {}\n",
+            json!(changed),
+            json!(same),
+            json!(check)
+        )
+    );
     let committed = success(run_identedit_with_stdin(
-        &["write", "--request", "-", "--no-diff"],
+        &["write", "--json", "--request", "-", "--no-diff"],
         &request,
     ));
     let after = bases();
+    let unchanged = text_success(run_identedit_with_stdin(
+        &["write", "--request", "-"],
+        &request,
+    ));
+    assert!(unchanged.starts_with("committed: no changes (3 files checked)\n"));
+    assert_eq!(unchanged.matches("unchanged ").count(), 2);
+    assert!(unchanged.ends_with(&format!("check only {}\n", json!(check))));
     assert_eq!(fs::read(&changed).unwrap(), b"edition = \"2024\"\r\n");
     assert_ne!(after[0]["base"], after[1]["base"]);
     assert_ne!(before[0]["base"], after[0]["base"]);
@@ -90,10 +116,15 @@ fn structured_output_is_one_line_even_for_multiline_diffs_and_errors() {
         assert_json_line(&output.stdout);
         success(output)
     };
-    let plan = run(&[&["plan", "-o", saved.to_str().unwrap()][..], &edit].concat());
-    let checked = run(&[&["preview"][..], &edit].concat());
+    let plan = run(&[
+        &["plan", "--json", "-o", saved.to_str().unwrap()][..],
+        &edit,
+    ]
+    .concat());
+    let checked = run(&[&["preview", "--json"][..], &edit].concat());
     let applied = run(&[
         "apply",
+        "--json",
         saved.to_str().unwrap(),
         "--expect",
         plan["plan_digest"].as_str().unwrap(),
@@ -105,18 +136,127 @@ fn structured_output_is_one_line_even_for_multiline_diffs_and_errors() {
             .unwrap()
             .contains("+  b\n+c  \n")
     );
-    let stale = run_identedit(&["preview", "--plan", saved.to_str().unwrap()]);
+    let stale = run_identedit(&["preview", "--json", "--plan", saved.to_str().unwrap()]);
     assert_json_line(&stale.stdout);
     assert_eq!(failure(stale)["status"], "rejected");
 
-    for output in [
-        run_identedit(&["preview", "--plan", saved.to_str().unwrap(), "--diff"]),
-        run_identedit(&["read", dir.path().join("missing").to_str().unwrap()]),
-    ] {
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert_json_line(&output.stderr);
-    }
+    let stale = text_failure(run_identedit(&[
+        "preview",
+        "--plan",
+        saved.to_str().unwrap(),
+        "--diff",
+    ]));
+    assert!(stale.starts_with("rejected: precondition_failed"));
+    assert!(stale.contains("matches_proposed=true"));
+    let missing = text_failure(run_identedit(&[
+        "read",
+        dir.path().join("missing").to_str().unwrap(),
+    ]));
+    assert!(missing.starts_with("failed: io_error"));
+}
+
+#[test]
+fn text_distinguishes_the_saved_reviewed_applied_and_inverse_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, plan, undo] = ["demo", "forward", "inverse"].map(|s| dir.path().join(s));
+    let [f, p, u] = [&file, &plan, &undo].map(|path| path.to_str().unwrap());
+    fs::write(f, "old").unwrap();
+    let run = |args: &[&str]| text_success(run_identedit(args));
+    let saved = run(&[
+        "plan",
+        f,
+        "--current",
+        "--boundary",
+        "end",
+        "--insert",
+        "--text=--json",
+        "-o",
+        p,
+    ]);
+    let bytes = fs::read_to_string(p).unwrap();
+    let digest = blake3::hash(bytes.as_bytes()).to_string();
+    assert_eq!(
+        saved,
+        format!("planned: {} plan_digest={digest}\n", json!(p))
+    );
+    let reviewed = run(&["preview", "--plan", p, "--expect", &digest]);
+    let diff = reviewed
+        .strip_prefix(&format!(
+            "preview: would change {}\nreviewed plan_digest={digest}\n",
+            json!(f)
+        ))
+        .unwrap();
+    assert!(diff.contains("+old--json"));
+    assert_eq!(fs::read(f).unwrap(), b"old");
+
+    let applied = text_success(run_identedit_with_stdin(
+        &["apply", "-", "--expect", &digest, "--save-inverse", u],
+        &bytes,
+    ));
+    let inverse = blake3::hash(&fs::read(u).unwrap()).to_string();
+    assert_ne!(digest, inverse);
+    assert_eq!(
+        applied,
+        format!(
+            "committed: changed {}\napplied plan_digest={digest}\ninverse: {} plan_digest={inverse}\n{diff}",
+            json!(f),
+            json!(u)
+        )
+    );
+    assert_eq!(fs::read(f).unwrap(), b"old--json");
+    let restored = run(&["apply", u, "--expect", &inverse, "--no-diff"]);
+    assert_eq!(
+        restored,
+        format!(
+            "committed: changed {}\napplied plan_digest={inverse}\n",
+            json!(f)
+        )
+    );
+    assert_eq!(fs::read(f).unwrap(), b"old");
+}
+
+#[test]
+fn a_no_op_reports_the_syntax_check_and_publishes_only_to_a_new_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.json");
+    let undo = dir.path().join("undo");
+    let f = file.to_str().unwrap();
+    let u = undo.to_str().unwrap();
+    fs::write(f, r#"{"port":80}"#).unwrap();
+    let edit = [
+        f,
+        "--current",
+        "--config-path",
+        "port",
+        "--replace",
+        "--text",
+        "80",
+    ];
+    let run = |cmd: &str, flags: &[&str]| run_identedit(&[&[cmd][..], &edit, flags].concat());
+    let patch = run("preview", &["--diff"]);
+    assert!(patch.status.success() && patch.stdout.is_empty() && patch.stderr.is_empty());
+    let flags = ["--no-diff", "--save-inverse", u];
+    let result = text_success(run("write", &flags));
+    let saved = fs::read(u).unwrap();
+    let digest = blake3::hash(&saved);
+    assert_eq!(
+        result,
+        format!(
+            "committed: unchanged {} (syntax: 0 findings)\ninverse: {} plan_digest={digest}\n",
+            json!(f),
+            json!(u)
+        )
+    );
+    let duplicate = text_failure(run("write", &flags));
+    assert!(
+        duplicate.starts_with(&format!(
+            "rejected\nplan installation not attempted: {}\n",
+            json!(u)
+        )),
+        "{duplicate}"
+    );
+    assert_eq!(fs::read(u).unwrap(), saved);
+    assert_eq!(fs::read_to_string(f).unwrap(), r#"{"port":80}"#);
 }
 
 #[test]
@@ -145,8 +285,12 @@ fn large_batches_keep_the_entire_diff_and_write_every_edit() {
         fs::write(&file, &source).unwrap();
         let request =
             json!({"version":1,"files":[{"file":file,"base":"current","edits":edits}]}).to_string();
-        let submit =
-            |cmd: &str| success(run_identedit_with_stdin(&[cmd, "--request", "-"], &request));
+        let submit = |cmd: &str| {
+            success(run_identedit_with_stdin(
+                &[cmd, "--json", "--request", "-"],
+                &request,
+            ))
+        };
         let preview = submit("preview");
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
         let receipt = submit("write");

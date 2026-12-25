@@ -498,7 +498,35 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
 
 fn edit_failure(error: IdenteditError) -> Value {
     let error = error.into_edit_failure();
-    let failure = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
+    let response = crate::error_response::error_response(&error);
+    let text = response.text().unwrap();
+    let failure = serde_json::to_value(response).unwrap();
+    assert!(
+        text.starts_with(failure["status"].as_str().unwrap()),
+        "{text}"
+    );
+    for key in ["unresolved", "restored"] {
+        if let Some(paths) = failure[key].as_array() {
+            for path in paths {
+                assert!(text.contains(&format!("\n{key}: {path}\n")), "{text}");
+            }
+        }
+    }
+    if let Some(publication) = failure["error"].get("publication") {
+        let state = match publication["published"].as_bool() {
+            None => "installation uncertain",
+            Some(true) => "installed",
+            Some(false) => "installation not attempted",
+        };
+        let label = format!("\nplan {state}: {}\n", publication["output"]);
+        assert!(
+            text.find(&label).unwrap()
+                < text
+                    .find(failure["error"]["type"].as_str().unwrap())
+                    .unwrap(),
+            "{text}"
+        );
+    }
     for field in [
         "inverse",
         "changed",

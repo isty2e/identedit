@@ -16,6 +16,7 @@ mod observations;
 mod staged;
 #[cfg(test)]
 mod tests;
+mod text;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode<'a> {
@@ -225,50 +226,25 @@ pub(crate) fn execute<'a>(
 
 impl Receipt<'_> {
     pub(crate) fn render_diff(&self, color: ColorMode) -> String {
-        self.text
-            .iter()
-            .filter_map(|text| {
-                let path = text.header?;
-                Some(render_file_diff(path, &text.before, &text.after, color))
-            })
-            .collect()
+        self.file_diffs(color).collect()
     }
 
-    pub(crate) fn notices(&self, digest: Option<blake3::Hash>) -> serde_json::Result<String> {
-        use observations::{Diagnostics, Finding, Observations, Reason};
-        use std::fmt::Write;
-        let mut text = String::new();
-        if let Some(digest) = digest {
-            writeln!(text, "plan_digest={digest}").unwrap();
+    fn file_diffs(&self, color: ColorMode) -> impl Iterator<Item = String> {
+        self.text.iter().filter_map(move |text| {
+            Some(render_file_diff(
+                text.header?,
+                &text.before,
+                &text.after,
+                color,
+            ))
+        })
+    }
+
+    pub(crate) fn status(&self) -> &'static str {
+        match self.outcome {
+            Outcome::Preview { .. } => "preview",
+            Outcome::Committed { .. } => "committed",
         }
-        for row in &self.file_effects {
-            let Observations::Structural { diagnostics, .. } = &row.observations else {
-                continue;
-            };
-            let detail = match diagnostics {
-                Diagnostics::Checked(findings) => {
-                    let Some(first) = findings.entries.first() else {
-                        continue;
-                    };
-                    let kind = match first {
-                        Finding::SyntaxError { .. } => "syntax_error",
-                        Finding::EmptyBlock { .. } => "empty_block",
-                    };
-                    format!("total={} first={kind}", findings.total)
-                }
-                Diagnostics::Unavailable { reason } => match reason {
-                    Reason::UnsupportedProvider => "unavailable=unsupported_provider".into(),
-                    Reason::CheckerUnavailable => "unavailable=checker_unavailable".into(),
-                },
-            };
-            writeln!(
-                text,
-                "diagnostic: {} {detail}",
-                serde_json::to_string(row.file)?
-            )
-            .unwrap();
-        }
-        Ok(text)
     }
 }
 

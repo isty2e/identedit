@@ -36,8 +36,12 @@ fn observations_use_the_entire_composed_file_even_when_the_structural_edit_is_a_
             {"target":{"selector":{"kind":"function_declaration","name":"target"}},"op":{"type":"replace","text":replacement}},raw
         ]}]})
         .to_string();
-        let submit =
-            |cmd: &str| success(run_identedit_with_stdin(&[cmd, "--request", "-"], &request));
+        let submit = |cmd: &str| {
+            success(run_identedit_with_stdin(
+                &[cmd, "--json", "--request", "-"],
+                &request,
+            ))
+        };
         let preview = submit("preview");
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
         let result = submit("write");

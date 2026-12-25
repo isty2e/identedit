@@ -10,7 +10,7 @@ model {
       description """
         Choose one command before opening inputs. Read selects a view. Preview accepts a request or a saved plan with an optional expected digest. Write and plan require requests. Apply requires both a plan and an expected digest. Only write and apply can commit.
 
-        Consume all arguments in the chosen form. Color belongs only to a text diff. Reject unused options and invalid combinations before reading, including numeric move destinations under current binding.
+        `Command::run` in `crates/guarded/src/cli.rs` selects text by default or `--json` for output only. Both reports allow `--no-diff` on preview or commit. Only `preview --diff` selects patch-only output and accepts color. It conflicts with both report flags. Reject unused options and invalid combinations before reading, including numeric move destinations under current binding.
 
         Only write and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
 

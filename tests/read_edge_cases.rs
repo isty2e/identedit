@@ -114,6 +114,7 @@ fn text_renders_original_indentation_once_and_context_anchors_are_usable() {
     let write = || {
         run_identedit(&[
             "write",
+            "--json",
             path,
             "--current",
             "--anchors",

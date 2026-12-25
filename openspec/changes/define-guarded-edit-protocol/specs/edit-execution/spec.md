@@ -5,6 +5,8 @@
 Give scripts one way to decide what happened after an immediate edit or a saved plan, regardless of the target type.
 
 > This delta records the original proposal. See the [current specification](../../../../specs/edit-execution/spec.md) for input streams and parser policies.
+>
+> The CLI now defaults to text. See the current [output options](../../../../specs/edit-execution/spec.md#requirement-select-the-output-on-each-command) and [where errors go](../../../../specs/edit-execution/spec.md#requirement-route-command-results-by-the-chosen-view).
 
 ## ADDED Requirements
 

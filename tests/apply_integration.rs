@@ -7,7 +7,14 @@ use std::path::Path;
 
 fn save(plan: &Path, request: Value) -> String {
     let receipt = success(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+        &[
+            "plan",
+            "--json",
+            "--request",
+            "-",
+            "-o",
+            plan.to_str().unwrap(),
+        ],
         &request.to_string(),
     ));
     receipt["plan_digest"].as_str().unwrap().to_owned()
@@ -40,10 +47,11 @@ fn apply_returns_resource_busy_when_lock_is_already_held() {
         ]}),
     );
     let plan = plan.to_str().unwrap();
-    let preview = || run_identedit(&["preview", "--plan", plan]);
+    let preview = || run_identedit(&["preview", "--json", "--plan", plan]);
     let apply = || {
         run_identedit(&[
             "apply",
+            "--json",
             plan,
             "--expect",
             &digest,
@@ -84,6 +92,7 @@ fn apply_returns_resource_busy_when_lock_is_already_held() {
     assert_eq!(fs::read(&b).unwrap(), b"two!");
     success(run_identedit(&[
         "apply",
+        "--json",
         undo.to_str().unwrap(),
         "--expect",
         committed["inverse"]["plan_digest"].as_str().unwrap(),
@@ -108,7 +117,7 @@ fn apply_is_atomic_when_any_operation_fails_precondition() {
         ]}),
     );
     let plan = plan.to_str().unwrap();
-    let preview = || run_identedit(&["preview", "--plan", plan]);
+    let preview = || run_identedit(&["preview", "--json", "--plan", plan]);
     success(preview());
     for changed in [
         format!("{original}consumer = true\n").into_bytes(),
@@ -119,7 +128,7 @@ fn apply_is_atomic_when_any_operation_fails_precondition() {
         fs::write(&config, &changed).unwrap();
         for output in [
             preview(),
-            run_identedit(&["apply", plan, "--expect", &digest]),
+            run_identedit(&["apply", "--json", plan, "--expect", &digest]),
         ] {
             let error = rejected(output, "precondition_failed");
             assert_eq!(error["origins"][0]["file"], json!(config));
@@ -145,7 +154,7 @@ fn check_only_preserves_hard_links_and_nonadjacent_alias_conflicts_keep_input_or
         {"file":c,"base":"current","edits":[]}
     ]});
     let write = |request: &Value| {
-        run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string())
+        run_identedit_with_stdin(&["write", "--json", "--request", "-"], &request.to_string())
     };
     let error = rejected(write(&request), "invalid_request");
     assert_eq!(
@@ -183,6 +192,7 @@ fn an_ancestor_link_cannot_redirect_a_saved_edit_to_an_identical_copy() {
         rejected(
             run_identedit(&[
                 "write",
+                "--json",
                 unsupported.to_str().unwrap(),
                 "--current",
                 "--boundary",
@@ -203,7 +213,13 @@ fn an_ancestor_link_cannot_redirect_a_saved_edit_to_an_identical_copy() {
     fs::remove_file(&alias).unwrap();
     symlink(&b, &alias).unwrap();
     rejected(
-        run_identedit(&["apply", plan.to_str().unwrap(), "--expect", &digest]),
+        run_identedit(&[
+            "apply",
+            "--json",
+            plan.to_str().unwrap(),
+            "--expect",
+            &digest,
+        ]),
         "path_changed",
     );
     for folder in [&a, &b] {

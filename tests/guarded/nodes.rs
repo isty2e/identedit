@@ -384,6 +384,13 @@ fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
         "ambiguous_target",
     );
     reject_path(path, &["a.y", "--lines", "2-"], "ambiguous_target");
+    let ambiguous =
+        crate::common::text_failure(run_identedit(&["read", path, "--config-path", "a.y"]));
+    assert!(ambiguous.contains("ambiguous_target"));
+    assert!(
+        !ambiguous.contains("base=") && !ambiguous.contains(".."),
+        "{ambiguous}"
+    );
     reject_path(path, &["ports[0][0]"], "target_missing");
     let blank_path = run_identedit(&["read", path, "--json", "--config-path", "  "]);
     assert_eq!(blank_path.status.code(), Some(2));
@@ -540,6 +547,17 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     assert_eq!(candidates.len(), 2);
     let first = &candidates[0];
     assert_eq!(first["path"], json!(["x", "a"]));
+    let listing = inspect_text(path, &["--list", "--kind", "member", "--name", "a"]);
+    let message = crate::common::text_failure(run_identedit(&[
+        "read", path, "--kind", "member", "--name", "a",
+    ]));
+    assert!(
+        message.contains("+1 more") && message.contains("x.a"),
+        "{message}"
+    );
+    for row in listing.lines().skip(1) {
+        assert!(message.lines().any(|line| line == row), "{row}: {message}");
+    }
     for (candidate, count) in candidates.iter().zip([2, 1]) {
         assert_eq!(candidate["span_count"], count);
         assert_eq!(candidate["subject"]["type"], "config");

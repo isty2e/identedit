@@ -37,6 +37,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
         run_identedit_with_stdin(
             &[
                 "plan",
+                "--json",
                 "--request",
                 request.to_str().unwrap(),
                 "--request",
@@ -77,7 +78,7 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
         );
     }
     fs::remove_file(request).unwrap();
-    let preview = || run_identedit(&["preview", "--plan", output.to_str().unwrap()]);
+    let preview = || run_identedit(&["preview", "--json", "--plan", output.to_str().unwrap()]);
     let checked = receipt(preview());
     assert_eq!(checked["status"], "preview");
     assert_eq!(checked["plan_digest"], planned["plan_digest"]);
@@ -88,7 +89,8 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert_eq!(fs::read(&check).unwrap(), [0xff]);
 
     let digest = checked["plan_digest"].as_str().unwrap();
-    let apply = |plan: &str| run_identedit_with_stdin(&["apply", "-", "--expect", digest], plan);
+    let apply =
+        |plan: &str| run_identedit_with_stdin(&["apply", "--json", "-", "--expect", digest], plan);
     let artifact = std::str::from_utf8(&bytes).unwrap();
     fs::write(&check, [0xfe]).unwrap();
     for output in [preview(), apply(artifact)] {
@@ -137,11 +139,18 @@ fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_reque
         {"file":b,"base":"current","edits":[]}
     ]});
     let output = saved.to_str().unwrap();
-    let plan = ["plan", "--request", "-", "-o", output];
+    let plan = ["plan", "--json", "--request", "-", "-o", output];
     for args in [
         &plan[..],
-        &["preview", "--request", "-"],
-        &["write", "--request", "-", "--save-inverse", output],
+        &["preview", "--json", "--request", "-"],
+        &[
+            "write",
+            "--json",
+            "--request",
+            "-",
+            "--save-inverse",
+            output,
+        ],
     ] {
         let error = rejected(run_identedit_with_stdin(args, &request.to_string()));
         assert_eq!(error["type"], "hard_linked");
@@ -156,6 +165,14 @@ fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_reque
         .as_array_mut()
         .unwrap()
         .push(json!({"file":alias,"base":"current","edits":[]}));
+    let message = crate::common::text_failure(run_identedit_with_stdin(
+        &["plan", "--request", "-", "-o", output],
+        &request.to_string(),
+    ));
+    assert!(message.ends_with(&format!(
+        "input=0 pointer=\"/files/1\" file={} scope=source\ninput=0 pointer=\"/files/2\" file={} scope=source\n",
+        json!(b), json!(alias)
+    )), "{message}");
     let conflict = rejected(run_identedit_with_stdin(&plan, &request.to_string()));
     assert_eq!(conflict["type"], "invalid_request");
     assert_eq!(
@@ -195,11 +212,12 @@ fn hard_linked_no_ops_and_binary_checks_survive_a_mixed_commit() {
     ]});
     let name = saved.to_str().unwrap();
     let plan = receipt(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", name],
+        &["plan", "--json", "--request", "-", "-o", name],
         &request.to_string(),
     ));
     let result = receipt(run_identedit(&[
         "apply",
+        "--json",
         name,
         "--expect",
         plan["plan_digest"].as_str().unwrap(),
@@ -238,6 +256,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     let written = receipt(run_identedit_with_stdin(
         &[
             "write",
+            "--json",
             "--request",
             request.to_str().unwrap(),
             "--request",
@@ -275,6 +294,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     let revert = || {
         run_identedit(&[
             "apply",
+            "--json",
             undo.to_str().unwrap(),
             "--expect",
             digest,
@@ -293,6 +313,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     let preview = |path: &Path| {
         receipt(run_identedit(&[
             "preview",
+            "--json",
             "--plan",
             path.to_str().unwrap(),
         ]))
@@ -308,7 +329,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         let other = dir.path().join("other");
         fs::hard_link(&file, &other).unwrap();
         for output in [
-            run_identedit(&["preview", "--plan", undo.to_str().unwrap()]),
+            run_identedit(&["preview", "--json", "--plan", undo.to_str().unwrap()]),
             revert(),
         ] {
             let error = rejected(output);
@@ -342,6 +363,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     );
     let reapplied = receipt(run_identedit(&[
         "apply",
+        "--json",
         redo.to_str().unwrap(),
         "--expect",
         restored["inverse"]["plan_digest"].as_str().unwrap(),
@@ -363,6 +385,7 @@ fn a_fresh_preview_does_not_identify_a_lost_inverse() {
         let page = super::read(&["--base-only", file.to_str().unwrap()]);
         receipt(run_identedit(&[
             command,
+            "--json",
             file.to_str().unwrap(),
             "--base",
             page["files"][0]["base"].as_str().unwrap(),
@@ -379,12 +402,13 @@ fn a_fresh_preview_does_not_identify_a_lost_inverse() {
     let original = fs::read(&undo).unwrap();
     fs::remove_file(&undo).unwrap();
     let other = replace("plan", "c", "-o");
-    let alternate = receipt(run_identedit(&["preview", "--plan", path]));
+    let alternate = receipt(run_identedit(&["preview", "--json", "--plan", path]));
     assert_eq!(alternate["plan_digest"], other["plan_digest"]);
     assert!(alternate["diff"]["text"].as_str().unwrap().contains("+c"));
     let refuse = |digest: &Value| {
         let error = rejected(run_identedit(&[
             "apply",
+            "--json",
             path,
             "--expect",
             digest.as_str().unwrap(),
@@ -416,6 +440,7 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
         run_identedit_with_stdin(
             &[
                 "write",
+                "--json",
                 "--request",
                 "-",
                 "--no-diff",
@@ -438,6 +463,7 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
     assert_eq!(fs::read(&undo).unwrap(), before);
     let restored = receipt(run_identedit(&[
         "apply",
+        "--json",
         undo.to_str().unwrap(),
         "--expect",
         committed["inverse"]["plan_digest"].as_str().unwrap(),
@@ -497,6 +523,7 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
         receipt(run(
             &[
                 "plan",
+                "--json",
                 "file",
                 "--current",
                 "--boundary",
@@ -514,6 +541,7 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     for args in [
         &[
             "apply",
+            "--json",
             "--expect",
             &"0".repeat(64),
             "--save-inverse",
@@ -521,8 +549,8 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
             "--",
             "-/",
         ][..],
-        &["preview", "--plan=-/."],
-        &["write", "--request=-/", "--request", "-"],
+        &["preview", "--json", "--plan=-/."],
+        &["write", "--json", "--request=-/", "--request", "-"],
     ] {
         let mut stdin = fs::File::open(dir.path().join("other")).unwrap();
         let error = rejected(run(args, &stdin));
@@ -540,15 +568,16 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     };
     let name = literal["output"].as_str().unwrap();
     assert_eq!(
-        with_other(&["preview", "--plan", name])["plan_digest"],
+        with_other(&["preview", "--json", "--plan", name])["plan_digest"],
         literal["plan_digest"]
     );
     assert_eq!(
-        with_other(&["preview", "--plan", "-"])["plan_digest"],
+        with_other(&["preview", "--json", "--plan", "-"])["plan_digest"],
         other["plan_digest"]
     );
     with_other(&[
         "apply",
+        "--json",
         name,
         "--expect",
         literal["plan_digest"].as_str().unwrap(),
@@ -558,6 +587,7 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
     fs::write(&file, "a").unwrap();
     with_other(&[
         "apply",
+        "--json",
         "-",
         "--expect",
         other["plan_digest"].as_str().unwrap(),
@@ -572,7 +602,15 @@ fn pinned_digest_is_compared_before_locking_targets() {
     fs::write(&file, "old").unwrap();
     let planned = receipt(plan_to(&file, &saved));
     let digest = planned["plan_digest"].as_str().unwrap();
-    let apply = || run_identedit(&["apply", saved.to_str().unwrap(), "--expect", digest]);
+    let apply = || {
+        run_identedit(&[
+            "apply",
+            "--json",
+            saved.to_str().unwrap(),
+            "--expect",
+            digest,
+        ])
+    };
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -598,11 +636,13 @@ fn pinned_digest_is_compared_before_locking_targets() {
     // Review the changed bytes and explicitly authorize their new digest.
     let reviewed = receipt(run_identedit(&[
         "preview",
+        "--json",
         "--plan",
         saved.to_str().unwrap(),
     ]));
     receipt(run_identedit(&[
         "apply",
+        "--json",
         saved.to_str().unwrap(),
         "--expect",
         reviewed["plan_digest"].as_str().unwrap(),
@@ -622,8 +662,8 @@ fn saved_commands_reject_legacy_changesets_and_unbound_requests() {
     for input in [legacy, request] {
         let digest = blake3::hash(input.to_string().as_bytes()).to_string();
         for args in [
-            &["preview", "--plan", "-"][..],
-            &["apply", "-", "--expect", &digest],
+            &["preview", "--json", "--plan", "-"][..],
+            &["apply", "--json", "-", "--expect", &digest],
         ] {
             let error = rejected(run_identedit_with_stdin(args, &input.to_string()));
             assert_eq!(error["type"], "invalid_request");
@@ -642,7 +682,7 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
     let preview =
         |flags: &[&str]| run_identedit(&[&["preview", "--plan", name][..], flags].concat());
 
-    let mut json = receipt(preview(&[]));
+    let mut json = receipt(preview(&["--json"]));
     assert_eq!(json["plan_digest"], published["plan_digest"]);
     let diff = json.as_object_mut().unwrap().remove("diff").unwrap();
     assert!(diff.get("file_moves").is_none());
@@ -651,13 +691,13 @@ fn preview_views_describe_the_same_plan_bytes_without_writing() {
     let plain = preview(&["--diff", "--color", "never"]);
     assert!(plain.status.success(), "{plain:?}");
     assert_eq!(plain.stdout, text.as_bytes());
-    assert_eq!(receipt(preview(&["--no-diff"])), json);
+    assert_eq!(receipt(preview(&["--json", "--no-diff"])), json);
 
     let input = format!("{}\n", fs::read_to_string(&saved).unwrap());
     json["plan_digest"] = json!(blake3::hash(input.as_bytes()).to_string());
     assert_eq!(
         receipt(run_identedit_with_stdin(
-            &["preview", "--plan", "-", "--no-diff"],
+            &["preview", "--json", "--plan", "-", "--no-diff"],
             &input
         )),
         json
@@ -718,7 +758,7 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
     fs::write(&check, [0xff]).unwrap();
     let base = &super::read(&["--base-only", a.to_str().unwrap()])["files"][0]["base"];
     let request = request.to_str().unwrap();
-    let written = ["write", "--request", request];
+    let written = ["write", "--json", "--request", request];
     for cross in [false, true] {
         let saved = dir.path().join(if cross { "cross" } else { "same" });
         let name = saved.to_str().unwrap();
@@ -734,8 +774,15 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             .to_string(),
         )
         .unwrap();
-        receipt(run_identedit(&["plan", "--request", request, "-o", name]));
-        let preview = ["preview", "--plan", name];
+        receipt(run_identedit(&[
+            "plan",
+            "--json",
+            "--request",
+            request,
+            "-o",
+            name,
+        ]));
+        let preview = ["preview", "--json", "--plan", name];
         let checked = receipt(run_identedit(&preview));
         let plain = run_identedit(&["preview", "--plan", name, "--diff", "--color", "never"]);
         assert!(plain.status.success());
@@ -763,6 +810,7 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
         assert_eq!(checked["change_count"], if cross { 2 } else { 0 });
         let apply = [
             "apply",
+            "--json",
             name,
             "--expect",
             checked["plan_digest"].as_str().unwrap(),
@@ -817,6 +865,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let run = |command, flags: &[&str]| {
         let args = [
             command,
+            "--json",
             "--request",
             checks.to_str().unwrap(),
             "--request",
@@ -826,7 +875,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     };
     let name = plan.to_str().unwrap();
     receipt(run("plan", &["-o", name]));
-    let preview = receipt(run_identedit(&["preview", "--plan", name]));
+    let preview = receipt(run_identedit(&["preview", "--json", "--plan", name]));
     assert_eq!(
         preview["file_effects"],
         json!([{"file":alias,"effect":"different_bytes","scope":"out_of_scope","input_base":base}])
@@ -837,6 +886,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let entry = rejected(run("write", &[]));
     let source = rejected(run_identedit(&[
         "apply",
+        "--json",
         name,
         "--expect",
         preview["plan_digest"].as_str().unwrap(),
@@ -863,7 +913,7 @@ fn stale_text_is_rejected_even_if_the_proposal_is_already_present() {
     fs::write(&file, []).unwrap();
     let planned = plan_to(&file, &saved);
     assert!(planned.status.success(), "{planned:?}");
-    let preview = || run_identedit(&["preview", "--plan", saved.to_str().unwrap()]);
+    let preview = || run_identedit(&["preview", "--json", "--plan", saved.to_str().unwrap()]);
 
     for current in [b"!", b"\xff"] {
         fs::write(&file, current).unwrap();
@@ -903,6 +953,7 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
             &a,
             &[
                 "plan",
+                "--json",
                 operand,
                 "--base",
                 base,
@@ -915,7 +966,7 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
                 path,
             ],
         ));
-        let args = ["preview", "--plan", path];
+        let args = ["preview", "--json", "--plan", path];
         let preview = receipt(run(&a, &args));
         assert_eq!(preview["would_change"], false);
         assert_eq!(preview["diff"]["text"], "");
@@ -923,6 +974,7 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
             &a,
             &[
                 "apply",
+                "--json",
                 path,
                 "--expect",
                 preview["plan_digest"].as_str().unwrap(),
@@ -940,6 +992,7 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
                     &b,
                     &[
                         "apply",
+                        "--json",
                         path,
                         "--expect",
                         preview["plan_digest"].as_str().unwrap()
@@ -971,6 +1024,7 @@ fn write_with_inverse(file: &Path, output: &Path) -> Output {
 fn save_append(file: &Path, output: &Path, command: &str, option: &str) -> Output {
     run_identedit(&[
         command,
+        "--json",
         file.to_str().unwrap(),
         "--current",
         "--boundary",
@@ -1144,6 +1198,7 @@ mod native_names {
             fs::write(root.join("request"), request).unwrap();
             let error = rejected(
                 cli(root, "plan")
+                    .arg("--json")
                     .args(["--request", "request", "-o", "plan"])
                     .output()
                     .unwrap(),
@@ -1163,6 +1218,7 @@ mod native_names {
         fs::write(root.join("f"), "original").unwrap();
         let planned = receipt(
             cli(&root, "plan")
+                .arg("--json")
                 .args([
                     "f",
                     "--current",
@@ -1188,6 +1244,7 @@ mod native_names {
         fs::write(&path, &bytes).unwrap();
         let checked = receipt(
             cli(&root, "preview")
+                .arg("--json")
                 .arg("--plan")
                 .arg(&name)
                 .output()
@@ -1210,6 +1267,7 @@ mod native_names {
         fs::write(root.join("f"), "original").unwrap();
         let save = |file: &str| {
             cli(root, "plan")
+                .arg("--json")
                 .args([
                     file,
                     "--current",
@@ -1231,6 +1289,7 @@ mod native_names {
         receipt(save("sub/../f"));
         let preview = receipt(
             cli(root, "preview")
+                .arg("--json")
                 .args(["--plan", "plan"])
                 .output()
                 .unwrap(),
@@ -1248,6 +1307,7 @@ mod native_names {
         fs::write(root.join("report"), "plain").unwrap();
         let write = |path: &Path| {
             let mut cmd = cli(root, "write");
+            cmd.arg("--json");
             cmd.arg(path).args([
                 "--current",
                 "--boundary",
@@ -1302,6 +1362,7 @@ mod native_names {
         fs::write(root.join("request"), request.to_string()).unwrap();
         receipt(
             cli(root, "plan")
+                .arg("--json")
                 .args(["--request", "request", "-o", "plan"])
                 .output()
                 .unwrap(),
@@ -1349,6 +1410,7 @@ mod native_names {
             fs::write(root.join("plan"), &bytes).unwrap();
             let error = rejected(
                 cli(root, "apply")
+                    .arg("--json")
                     .args([
                         "plan",
                         "--expect",
@@ -1395,6 +1457,7 @@ mod native_names {
 
         let written = receipt(
             cli(root, "write")
+                .arg("--json")
                 .arg(&file)
                 .args([
                     "--current",
@@ -1445,13 +1508,22 @@ mod native_names {
 
         let planned = receipt(
             cli(root, "plan")
+                .arg("--json")
                 .args(["--request", "request", "-o", "forward"])
                 .output()
                 .unwrap(),
         );
         fs::remove_file(root.join("request")).unwrap();
+        let text = crate::common::text_success(
+            cli(root, "preview")
+                .args(["--plan", "forward", "--no-diff"])
+                .output()
+                .unwrap(),
+        );
+        assert!(text.contains(&format!("would change {wire}")), "{text}");
         let preview = receipt(
             cli(root, "preview")
+                .arg("--json")
                 .args(["--plan", "forward", "--no-diff"])
                 .output()
                 .unwrap(),
@@ -1467,6 +1539,7 @@ mod native_names {
 
         let apply = || {
             let mut cmd = cli(root, "apply");
+            cmd.arg("--json");
             cmd.args([
                 "forward",
                 "--expect",
@@ -1491,6 +1564,7 @@ mod native_names {
         assert_eq!(fs::read(&target).unwrap(), b"new\n");
         let restored = receipt(
             cli(root, "apply")
+                .arg("--json")
                 .args([
                     "undo",
                     "--expect",
@@ -1524,6 +1598,15 @@ mod native_names {
         assert_eq!(error["file"], wire);
         assert_eq!(error["candidates"].as_array().unwrap().len(), 2);
         assert!(error["base"].is_string());
+        let message = crate::common::text_failure(
+            cli(root, "read")
+                .arg(&file)
+                .args(["--kind", "function_definition", "--name", "f"])
+                .output()
+                .unwrap(),
+        );
+        assert!(message.contains(&wire.to_string()));
+        assert!(message.contains(error["base"].as_str().unwrap()));
 
         fs::write(
             root.join("diff"),
@@ -1606,9 +1689,9 @@ fn an_unsupported_node_rejects_every_target_and_artifact() {
         ]})
         .to_string();
         for args in [
-            &["plan", "--request", "-", "-o", saved][..],
-            &["write", "--request", "-", "--save-inverse", saved],
-            &["preview", "--request", "-"],
+            &["plan", "--json", "--request", "-", "-o", saved][..],
+            &["write", "--json", "--request", "-", "--save-inverse", saved],
+            &["preview", "--json", "--request", "-"],
         ] {
             let error = rejected(run_identedit_with_stdin(args, &request));
             assert_eq!(error["type"], "no_provider", "{error}");
@@ -1625,7 +1708,7 @@ fn an_unsupported_node_rejects_every_target_and_artifact() {
         {"file":dst,"base":base,"edits":[line]},
     ]});
     let committed = receipt(run_identedit_with_stdin(
-        &["write", "--request", "-", "--save-inverse", saved],
+        &["write", "--json", "--request", "-", "--save-inverse", saved],
         &request.to_string(),
     ));
     assert_eq!(committed["status"], "committed");
@@ -1640,6 +1723,7 @@ fn an_unsupported_node_rejects_every_target_and_artifact() {
 
     let restored = receipt(run_identedit(&[
         "apply",
+        "--json",
         saved,
         "--expect",
         committed["inverse"]["plan_digest"].as_str().unwrap(),

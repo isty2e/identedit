@@ -51,7 +51,14 @@ fn choose_a_gap_under_the_base_of_the_entire_file() {
     let changed = original.replace("\nunseen", "\r\nunseen");
     fs::write(&path, &changed).unwrap();
     let result = run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+        &[
+            "plan",
+            "--json",
+            "--request",
+            "-",
+            "-o",
+            plan.to_str().unwrap(),
+        ],
         &second.to_string(),
     );
     assert!(!result.status.success());
@@ -92,12 +99,13 @@ fn empty_payloads_and_deletion_survive_selection_and_joint_planning() {
 
     let output = plan.to_str().unwrap();
     let saved = receipt(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", output],
+        &["plan", "--json", "--request", "-", "-o", output],
         &select(&file, &[(0, 0), (2, 0)]).to_string(),
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     receipt(run_identedit(&[
         "apply",
+        "--json",
         output,
         "--expect",
         saved["plan_digest"].as_str().unwrap(),

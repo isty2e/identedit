@@ -84,7 +84,7 @@ impl Args {
         let read = self.prepare()?;
         Ok(match read.execute(json) {
             Ok(output) => output,
-            Err(error) => Output::failure(error, !json, false),
+            Err(error) => Output::failure(error, json, false),
         })
     }
 
@@ -271,7 +271,7 @@ impl Response<'_> {
         if json {
             return Output::json("read", false, &self);
         }
-        Output::text("read", self.text(), Ok(String::new()))
+        Output::text("read", false, self.text(), Ok(String::new()))
     }
 
     fn text(self) -> serde_json::Result<String> {
