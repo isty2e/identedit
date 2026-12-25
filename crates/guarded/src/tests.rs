@@ -3,12 +3,12 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, ReportScope, Role};
+use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, Role};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
 use crate::execute::{Mode, Receipt};
-use crate::provider::GrammarPolicy;
+use crate::provider::{GrammarPolicy, ReportScope};
 use identedit_common::Span;
 
 mod artifact;
@@ -714,11 +714,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
         kind: Some("argument_list".into()),
         name: None,
     }
-    .read(
-        &original,
-        &identedit_common::provider::ProviderRegistry::default(),
-        None,
-    )
+    .read(&original, None)
     .unwrap();
     let first = &lists
         .nodes

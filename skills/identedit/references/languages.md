@@ -1,31 +1,54 @@
-# Language Support Reference
+# Language support
 
-## Bundled Languages
+Identedit selects a bundled parser by filename. It doesn’t inspect the contents to guess the language. If `read notes.txt --list` fails with `no_provider`, run `identedit read notes.txt`. Pass its version token to `--base` with a [line range](line-editing.md). A structural read fails as a whole if any file lacks a parser.
 
-Bundled grammars work out of the box:
+## Bundled languages
 
-Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, C, C++, Java, Kotlin, Ruby, C#, Swift, PHP, Perl, Lua, Bash, Zsh, Fish, HTML, CSS, SCSS, Markdown, JSON, YAML, TOML, XML, Protobuf, SQL, HCL (Terraform), Dockerfile
+Use `read FILE --list` to inspect the nodes the parser found. You can filter by kind and, when available, by name. Reuse the [reference and base](structural-pipeline.md#reuse-a-reference) to edit the selected bytes. A grammar may reject valid code or accept code that won’t compile.
 
-## Dynamic Grammar Install
+Matching ignores case. A name in the last column matches the whole filename, without the directory. For example, `.bashrc` selects Bash, but `script` and `.json` have no matching extension.
 
-The installer runs on macOS and Linux and requires Git and a local compiler: `cc` for C grammars or `c++` for grammars with a C++ scanner.
+| Language | Extensions | Other filenames |
+| --- | --- | --- |
+| Bash | `.sh`, `.bash` | `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases` |
+| C | `.c` | |
+| C or C++ | `.h` | |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` | |
+| C# | `.cs` | |
+| CSS | `.css` | |
+| Dockerfile | `.dockerfile`, `.containerfile` | `Dockerfile`, `Containerfile` |
+| Fish | `.fish` | |
+| Go | `.go` | |
+| HCL / Terraform | `.hcl`, `.tf` | |
+| HTML | `.html`, `.htm` | |
+| Java | `.java` | |
+| JavaScript / JSX | `.js`, `.jsx` | |
+| JSON | `.json` | |
+| Kotlin | `.kt`, `.kts` | |
+| Lua | `.lua` | |
+| Markdown | `.md`, `.markdown` | |
+| Perl | `.pl`, `.pm` | |
+| PHP | `.php` | |
+| Protobuf | `.proto` | |
+| Python | `.py` | |
+| Ruby | `.rb` | |
+| Rust | `.rs` | |
+| SCSS | `.scss` | |
+| SQL | `.sql` | |
+| Swift | `.swift` | |
+| TOML | `.toml` | |
+| TypeScript | `.ts` | |
+| TSX | `.tsx` | |
+| XML | `.xml` | |
+| YAML | `.yaml`, `.yml` | |
+| Zsh | `.zsh` | `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout` |
 
-Installation builds and loads native code with your permissions. Later commands may load installed grammars while setting up providers.
+For `.h` files, Identedit tries both C++ and C and uses the C++ tree if both accept the original. Only JSON and TOML support [configuration paths](config-path-patching.md). For YAML, use [syntax nodes](structural-pipeline.md) or lines.
 
-Install one of the three catalog grammars by name:
+## Migrating from external grammars
 
-```bash
-identedit grammar install elixir
-identedit grammar install zig
-identedit grammar install dart
-```
+Remove `identedit grammar install` from setup scripts, including calls with `--repo`. The current CLI neither reads nor removes old manifests and libraries. An older binary can still load them if you switch back.
 
-Identedit checks the fetched revision against the commit pinned in its catalog before building. If it cannot fetch or verify that revision, it fails without falling back to the latest code.
+Elixir, Zig and Dart were available through the installer. They aren’t bundled in this checkout. Use lines for those languages and for private formats.
 
-For a grammar outside the catalog or to override a pin, pass `--repo` with a Git URL or local repository you trust. Identedit builds the cloned checkout without a catalog pin check. The repository must include a generated `src/parser.c`. Use `--ext` for a language without default extensions and `--symbol` for a nonstandard grammar symbol.
-
-```bash
-identedit grammar install mylang --repo ./tree-sitter-mylang --ext ml
-```
-
-On Windows, use bundled grammars or add a manifest entry for a trusted library built for Windows. The manifest is `grammars/manifest.json` under `IDENTEDIT_HOME` or, by default, `.identedit/grammars/manifest.json` under your home directory. Add the entry to the `grammars` array with `lang`, `repo`, `symbol`, `extensions`, and the local `library_path`.
+An existing guarded plan or inverse keeps its recorded edits. An `installed` check reports `checker_unavailable` even if a bundled parser has the same name. Review the [diagnostics](protocol.md#syntax-diagnostics) separately from the edit. [v0.9.0 changesets](protocol.md#migration-and-rollback) need the old CLI.

@@ -4,6 +4,8 @@
 
 Identedit is a command-line editor for agents. You can change a function, a range of lines and a configuration value together, even across files. Give it the file versions you read and it will refuse the batch if any path or file content no longer matches. Or ask it to look up a target by name at edit time.
 
+Structural edits use [bundled parsers](skills/identedit/references/languages.md). For other UTF-8 files, read numbered lines and edit them with the file version you observed.
+
 ## Get the CLI
 
 These examples use the **source checkout**. If you use [v0.9.0](https://github.com/isty2e/identedit/tree/v0.9.0), follow that tag’s instructions or [migrate your scripts and skill together](skills/identedit/references/protocol.md#migration-and-rollback). The command sets and saved edits are incompatible.
@@ -89,7 +91,7 @@ If two names are hard links to one file, replacing just one would separate them.
 - [JSON and TOML paths](skills/identedit/references/config-path-patching.md). For YAML, select a [syntax node](skills/identedit/references/structural-pipeline.md#reuse-a-reference) or a line range.
 - [Find candidate locations after a patch fails](skills/identedit/references/failed-diff-handoff.md)
 - [Plans, undo and recovery](skills/identedit/references/transactions.md)
-- [Bundled languages and installing trusted grammars](skills/identedit/references/languages.md)
+- [Supported filenames and migration from external grammars](skills/identedit/references/languages.md)
 
 Use `identedit --help` for commands and `identedit read --help` for read options. The supported interface is the CLI, not a Rust library API.
 

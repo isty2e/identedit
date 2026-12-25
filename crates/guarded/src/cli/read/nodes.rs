@@ -6,12 +6,10 @@ use crate::error::IdenteditError;
 use crate::nodes::{Header, ReadNodes, Selection, line_range};
 use crate::source::{BaseToken, SourceSnapshot};
 use identedit_common::Span;
-use identedit_common::provider::ProviderRegistry;
 use identedit_common::source_line_spans;
 use serde::Serialize;
 
 pub(super) struct Reader {
-    registry: ProviderRegistry,
     selection: Selection,
     context: Option<usize>,
 }
@@ -25,11 +23,7 @@ pub(super) struct Hit {
 
 impl Reader {
     pub(super) fn new(selection: Selection, context: Option<usize>) -> Self {
-        Self {
-            registry: ProviderRegistry::default(),
-            selection,
-            context,
-        }
+        Self { selection, context }
     }
 
     pub(super) fn read(
@@ -39,7 +33,7 @@ impl Reader {
         anchors: bool,
         base: Option<BaseToken>,
     ) -> Result<View<'static>, IdenteditError> {
-        let ReadNodes { text, nodes } = self.selection.read(source, &self.registry, base)?;
+        let ReadNodes { text, nodes } = self.selection.read(source, base)?;
         let inventory = matches!(self.selection, Selection::Inventory { .. });
         let paged = *page != (0..usize::MAX);
         let show_source = !inventory || self.context.is_some() || anchors;

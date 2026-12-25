@@ -6,8 +6,7 @@ use serde::Serialize;
 use tree_sitter::Node;
 
 use super::Details;
-use crate::plan::ReportScope;
-use crate::provider::GrammarPolicy;
+use crate::provider::{GrammarPolicy, ReportScope};
 
 #[cfg(test)]
 mod tests;
@@ -87,14 +86,13 @@ impl Checker {
                     [HeaderDialect::Cpp, HeaderDialect::C].map(|d| d.grammar().ok()),
                 );
             }
-            GrammarPolicy::Installed => Grammar::installed(provider),
+            GrammarPolicy::Installed => None,
             GrammarPolicy::Bundled => Grammar::bundled(provider),
         };
         match grammar {
             Some(grammar) => Self::Single {
                 grammar,
-                check_empty_blocks: policy == GrammarPolicy::Bundled
-                    && provider == "tree-sitter-python",
+                check_empty_blocks: provider == "tree-sitter-python",
             },
             None => Self::Unavailable(Reason::CheckerUnavailable),
         }

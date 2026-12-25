@@ -32,6 +32,8 @@ Check each operation against expected bytes and paths before testing its inverse
 
 ### Configuration and fallback selection
 
+The later [bundled-only change](../../specs/source-references/spec.md#requirement-require-a-bundled-parser-for-fresh-structural-selection) supersedes the fallback selection work in 2.4b and its test cases below.
+
 Use the [path lookup rules](specs/source-references/spec.md#requirement-look-up-a-configuration-path-on-the-original) for both reads and [edits](specs/edit-composition/spec.md#requirement-use-the-same-configuration-queries-and-operations-in-flags-and-requests).
 
 - [x] 2.4a Use the provider’s original occurrences for [path reads](design.md#configuration-requests). Resolve each step uniquely before paging. Compare references for quoted keys, sequence indices and nested entries. Contrast a blank path, `[]` and an empty key. Try a duplicated ancestor with a unique leaf. Distinguish empty TOML, empty JSON and a parse error. Update the read examples.

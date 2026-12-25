@@ -36,11 +36,7 @@ fn saved_inverse_restores_only_the_selected_identical_member() {
         kind: Some("member".into()),
         name: None,
     }
-    .read(
-        &input,
-        &identedit_common::provider::ProviderRegistry::default(),
-        None,
-    )
+    .read(&input, None)
     .unwrap();
     let second = members
         .nodes

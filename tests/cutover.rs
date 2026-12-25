@@ -766,8 +766,9 @@ fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
     fs::write(&b, "function first() { return 1; }\n").unwrap();
     fs::write(&c, "plain").unwrap();
     let request = json!({"version":1,"files":[
-        {"file":a,"base":"current","edits":[{"target":{"symbol":"C.f"},"op":{"type":"delete"}}]},
-        {"file":b,"base":"current","edits":[{"target":{"symbol":"first"},"op":{"type":"delete"}}]},
+        {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},
+            "op":{"type":"move","destination":1,"gap":{"boundary":"end"}}}]},
+        {"file":b,"base":"current","edits":[]},
         {"file":c,"base":"current","edits":[{"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}]}
     ]}).to_string();
     let path = saved.to_str().unwrap();
@@ -928,4 +929,50 @@ fn file_moves_never_partially_commit_or_publish_a_mixed_request() {
     assert_eq!(fs::read(&a).unwrap(), b"A");
     assert_eq!(fs::read(&b).unwrap(), b"B");
     assert!(!c.exists() && !new.exists());
+}
+
+#[test]
+fn old_grammar_commands_and_installations_are_inert() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let grammars = home.join("grammars");
+    fs::create_dir(&grammars).unwrap();
+    let library = grammars.join("custom");
+    fs::write(&library, b"not a library").unwrap();
+    let manifest = grammars.join("manifest.json");
+    let contents = json!({"grammars":[{
+        "lang":"custom", "repo":"local", "symbol":"tree_sitter_custom",
+        "extensions":["custom"], "library_path":library
+    }]})
+    .to_string();
+    fs::write(&manifest, &contents).unwrap();
+    fs::write(home.join("a.custom"), "function first() {}").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .env("IDENTEDIT_HOME", home)
+            .current_dir(home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    for args in [
+        &["grammar", "--help"][..],
+        &["grammar", "install", "elixir", "--help"],
+        &["grammar", "install", "custom", "--repo", "./local"],
+    ] {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8(result.stderr)
+                .unwrap()
+                .contains("grammar")
+        );
+    }
+    let error = failure(run(&["read", "--json", "--list", "a.custom"]));
+    assert_eq!(error["error"]["type"], "no_provider");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), contents);
+    assert_eq!(fs::read(&library).unwrap(), b"not a library");
+    assert_eq!(fs::read_dir(&grammars).unwrap().count(), 2);
 }

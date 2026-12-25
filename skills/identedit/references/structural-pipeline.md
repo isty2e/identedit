@@ -55,7 +55,7 @@ This changes both `data` occurrences in `A.process`. It also matches comments an
 
 - `--scoped-regex` uses Rust regex syntax. In single-quoted replacement text, `$1` or `$name` expands a group, `${1}_new` separates a group from a suffix and `$$` inserts a literal dollar. A defined but unmatched group expands to empty. Invalid patterns, unknown captures and zero matches reject the whole batch. Use `--empty-text` to remove matches.
 - `--replace` and `--delete` affect exactly the selected bytes. `--insert-before` and `--insert-after` require nonempty text at the node edges. No indentation, separators or final line breaks are inferred. In the sample above a replacement should start at `def` because the first four spaces precede the method. Include eight spaces before `return`. A trailing newline in a replacement file can add a blank line before the retained source newline.
-- If selecting the original requires a parse and the parser rejects it, repair it with a line edit first. For a fallback provider, inspect the estimated span. Check [proposed syntax](protocol.md#syntax-diagnostics) and placement separately. Even a clean parse can put a method outside its class.
+- If the original doesn’t parse, repair it with a line edit first. If the [filename has no parser](languages.md), use lines instead of a node. Check [proposed syntax](protocol.md#syntax-diagnostics) and placement separately. Even a clean parse can put a method outside its class.
 
 ## Moving a code fragment
 
@@ -63,7 +63,9 @@ A code move cuts **only** the selected nonempty span and inserts those literal b
 
 `--move-before LINE` or `--move-after LINE` takes one original line number with `--base`, or an anchor with either binding. A line starts before indentation and ends after its terminator, if any. After an unterminated line, the fragment would join directly to the preceding text.
 
-For another file, a file edge, a code-node gap or literal affixes, use `--request`. This example moves `f` before `g` and adds one LF. Both files already exist when the edit starts.
+For another file, a file edge, a code-node gap or literal affixes, use `--request`. You can move code to a line or file edge even in `notes.txt`. Locating a destination **node** requires a parser and a valid original in that file. The destination’s [syntax check](protocol.md#syntax-diagnostics) covers the result and can be unavailable.
+
+This example moves `f` before `g` and adds one LF. Both files already exist when the edit starts.
 
 ```bash
 work=$(mktemp -d) && cd "$work" &&

@@ -10,6 +10,8 @@ model {
       description """
         Filesystem I/O ends at [[source.snapshot]]. Never reopen for the hash or feed normalized parser text into the base token. `--base-only` works on binary input. A single line or structural read can require a matching `--base`. A reference requires it. Finish every requested file before returning success.
 
+        Structural reads and edits use `Provider::for_path` in `crates/common/src/provider/tree_sitter.rs`. Match the resolved filename against bundled grammars and parse the original before selecting a node. No match returns `no_provider` for the file. Lines and file edges need no parser.
+
         For `read --from-diff`, `guarded::discovery::parse` requires at least one hunk per section. `append_blocks` checks that each hunk contributes a change. Report missing hunk headers and row prefixes at their input positions.
 
         Strip a BOM only at the start of the diff. A range prefix requires two checked counts. A bare blank record needs room in both counts. Count LF or CRLF data records before splitting logical rows. Labels and localized end markers contribute no rows.

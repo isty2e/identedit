@@ -29,7 +29,7 @@ Copy [the JSON `file` value](references/protocol.md#file-names) with its `base` 
 
 `read FILE...` prints numbered lines. `--lines 8-` reads through EOF. In JSON, line `i` in a page is `.first + i` for a zero-based index. An empty page has `first: null`; check `total` before assuming the file is empty. Use `read --base-only` for a binary check without decoding text.
 
-`read FILE --list` discovers occurrences. Add kind/name filters or `--context 0` for source. Without `--list`, a symbol, kind/name pair or config path must resolve uniquely across the file before paging. Use `--context 3` for surrounding code. For an ambiguous symbol or kind/name pair, inspect `error.candidates` and `error.candidate_summary`; list under `error.base` for omitted matches. Choose by context, not position alone. Save the **whole** `.reference`, including `spans`, with the observed base.
+`read FILE --list` discovers occurrences in [supported files](references/languages.md). Add kind/name filters or `--context 0` for source. Without `--list`, a symbol, kind/name pair or config path must resolve uniquely across the file before paging. Use `--context 3` for surrounding code. For an ambiguous symbol or kind/name pair, inspect `error.candidates` and `error.candidate_summary`; list under `error.base` for omitted matches. Choose by context, not position alone. Save the **whole** `.reference`, including `spans`, with the observed base.
 
 After a failed diff, inspect every block’s actual context, even for a single candidate. Pair the chosen candidate’s `target` with its **block’s** `op` under the same `file` and `base`. Never default to the first hit. Discovery doesn’t write.
 
@@ -69,8 +69,7 @@ jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result
 
 Check the exit code before parsing. For [typed errors](references/protocol.md#errors-and-exit-codes), inspect `error.type` and `error.origins`, not message text. Usage errors go to stderr. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
 
+- `no_provider`: read numbered lines without structural options. Use the observed `--base` and `--lines` for the intended range.
 - Stale base or missing target: re-read and reconsider the edit. Don’t refresh the token under old coordinates. On a path change, verify the intended file first.
 - `rejected`, `rolled_back` or `rollback_failed`: inspect the cause, `restored`, `unresolved` and any `error.publication` [before retrying](references/transactions.md#when-a-save-or-commit-fails).
 - Exit 3, lost receipt or interrupted command: [inspect targets and artifacts](references/transactions.md#lost-receipt). Never auto-retry or auto-undo.
-
-See [language support](references/languages.md) for bundled grammars and trusted extensions.

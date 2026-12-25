@@ -447,3 +447,41 @@ fn structural_failures_never_commit_valid_siblings_or_fall_back_to_raw_ranges() 
     assert_eq!(rejected(request(scoped("1")))["type"], "parse_failure");
     assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
 }
+
+#[test]
+fn an_explicit_move_gap_does_not_need_a_valid_original_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let [from, to, alias] = ["z.py", "a.py", "./a.py"].map(|name| dir.path().join(name));
+    let source = "def f(): pass";
+    let broken = "def bad(:\n";
+    fs::write(&from, source).unwrap();
+    fs::write(&to, broken).unwrap();
+    let mut request = json!({"version":1,"files":[
+        {"file":alias,"base":"current","edits":[]},
+        {"file":from,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},
+            "op":{"type":"move","destination":2,"gap":{"boundary":"end"}}}]},
+        {"file":to,"base":"current","edits":[]}
+    ]});
+    request["files"][0]["edits"] = json!([{"target":{"symbol":"bad"},"op":{"type":"delete"}}]);
+    let error = rejected(request.clone());
+    assert_eq!(error["type"], "parse_failure");
+    assert_eq!(error["stage"], "source");
+    assert_eq!(fs::read_to_string(&from).unwrap(), source);
+    assert_eq!(fs::read_to_string(&to).unwrap(), broken);
+
+    request["files"][0]["edits"] = json!([]);
+    let receipt = write_json(&request);
+    let destination = &receipt["file_effects"][0];
+    assert_eq!(destination["file"], json!(alias));
+    assert_eq!(destination["grammar"], "bundled");
+    assert_eq!(destination["diagnostics"]["status"], "checked");
+    assert_eq!(
+        destination["diagnostics"]["entries"][0]["kind"],
+        "syntax_error"
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"");
+    assert_eq!(
+        fs::read_to_string(&to).unwrap(),
+        format!("{broken}{source}")
+    );
+}

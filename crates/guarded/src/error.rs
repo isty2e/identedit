@@ -53,6 +53,11 @@ pub(crate) enum IdenteditError {
     #[error("Invalid request: {message}")]
     InvalidRequest { message: String },
 
+    #[error(
+        "No bundled parser for {file}. Use identedit read to inspect the numbered lines, then edit with --base and --lines."
+    )]
+    NoProvider { file: PathValue },
+
     #[error("No target matched selector '{selector}' in file {file}")]
     TargetMissingSelector { selector: String, file: PathValue },
 

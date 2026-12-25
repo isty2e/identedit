@@ -12,7 +12,7 @@ use crate::structure::{Occurrence, Occurrences, Shape, Subject};
 use crate::symbols::{Entry, QualifiedNames, symbol_matches};
 use identedit_common::Span;
 use identedit_common::path::PathValue;
-use identedit_common::provider::{ParsedSource, ProviderRegistry};
+use identedit_common::provider::Provider;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -155,7 +155,6 @@ impl Selection {
     pub(crate) fn read<'a>(
         &self,
         source: &'a SourceSnapshot,
-        registry: &ProviderRegistry,
         base: Option<BaseToken>,
     ) -> Result<ReadNodes<'a>, IdenteditError> {
         if let Some(base) = base {
@@ -164,9 +163,8 @@ impl Selection {
             return Err(invalid("A node reference requires its observed base"));
         }
         let text = source.text()?;
-        let provider = crate::provider::occurrence_provider(registry, &source.binding.resolved)?;
-        let parsed = provider.parse_source(&source.binding.resolved, &source.bytes)?;
-        let mut catalog = Catalog::new(source, provider.name(), &parsed)?;
+        let parsed = ParsedSource::parse(source)?;
+        let mut catalog = parsed.catalog()?;
         let nodes = match self {
             Self::One(address) => {
                 let index = catalog.resolver().index(address)?;
@@ -207,19 +205,37 @@ pub(super) struct Catalog<'a> {
     pub(super) occurrences: Occurrences<'a>,
 }
 
-impl<'a> Catalog<'a> {
-    pub(super) fn new(
-        source: &'a SourceSnapshot,
-        provider: &str,
-        parsed: &'a ParsedSource<'_>,
-    ) -> Result<Self, IdenteditError> {
+pub(super) struct ParsedSource<'a> {
+    source: &'a SourceSnapshot,
+    pub(super) provider: Provider,
+    tree: tree_sitter::Tree,
+}
+
+impl<'a> ParsedSource<'a> {
+    pub(super) fn parse(source: &'a SourceSnapshot) -> Result<Self, IdenteditError> {
+        let provider = Provider::for_path(&source.binding.resolved).ok_or_else(|| {
+            IdenteditError::NoProvider {
+                file: source.binding.file.clone(),
+            }
+        })?;
+        let tree = provider.parse_source(&source.bytes)?;
         Ok(Self {
             source,
-            scope: OccurrenceScope::new(source.base, provider),
-            occurrences: crate::structure::occurrences(parsed)?,
+            provider,
+            tree,
         })
     }
 
+    pub(super) fn catalog(&self) -> Result<Catalog<'_>, IdenteditError> {
+        Ok(Catalog {
+            source: self.source,
+            scope: OccurrenceScope::new(self.source.base, self.provider.name()),
+            occurrences: crate::structure::from_tree(&self.tree, &self.source.bytes)?,
+        })
+    }
+}
+
+impl Catalog<'_> {
     pub(super) fn resolver(&self) -> Resolver<'_> {
         Resolver {
             catalog: self,

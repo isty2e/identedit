@@ -1,6 +1,6 @@
 # CLI and protocol reference
 
-Use `read` to inspect files, `preview` to check an edit, `write` to commit a fresh request, `plan` to save fixed edits, and `apply` to commit a saved plan or inverse. `grammar` manages [language installation](languages.md#dynamic-grammar-install). For a complete example, see [review a batch](transactions.md#review-a-batch).
+Use `read` to inspect files, `preview` to check an edit, `write` to commit a fresh request, `plan` to save fixed edits, and `apply` to commit a saved plan or inverse. For a complete example, see [review a batch](transactions.md#review-a-batch).
 
 ## Command forms
 
@@ -146,7 +146,7 @@ jq -e '.status == "committed" and .changed == false and
 Inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines or file boundary edits only. `structural` means a code or configuration operation, including either end of a code move. Even on a no-op, the row gives `provider`, `grammar` and `diagnostics` for the **complete proposed file**, including any raw edits.
 
 - `status: "checked"`: `total`, `omitted` and the first 16 `entries` per file. `syntax_error` reports one finding when all candidate grammars reject the proposal. Either grammar can accept a C/C++ header. Bundled Python also reports `empty_block` for each empty required suite in an accepted tree, even pre-existing ones. A `span`, when available, uses zero-based bytes in the **proposal**, including a BOM, from `start` up to but excluding `end`.
-- `status: "unavailable"`: `reason` is `unsupported_provider` for a provider without a parser, or `checker_unavailable` when no grammar accepted and at least one checker couldn’t load or return a tree. This isn’t a clean result.
+- `status: "unavailable"`: `unsupported_provider` means the plan recorded `provider: "fallback"` and `grammar: "no_parser"`, for example when moving code to the end of `notes.txt`. `checker_unavailable` means no grammar accepted and at least one checker couldn’t load or return a tree. This includes every saved `installed` check. Neither reason means the file passed.
 
 **A finding doesn’t reject or undo a commit.** This deliberately leaves an empty class in a scratch file using bundled Python:
 
@@ -185,6 +185,8 @@ Branch on `error.type`, not `error.message`. `error.origins` can give zero-based
 
 For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
 
+For `no_provider`, check the [supported filenames](languages.md). Read numbered lines and use `--base` with `--lines` rather than retrying a structural lookup.
+
 For either hard-link error, first check [what was saved or restored](transactions.md#when-a-save-or-commit-fails).
 
 - `hard_linked`: replacing this file would separate it from its other names. On macOS or with GNU `find`, `find . -samefile ./a.txt` lists matching names under the current directory. Other names may be outside the search or in inaccessible directories. On Windows (NTFS), use `fsutil hardlink list a.txt`.
@@ -204,6 +206,7 @@ Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/
 | `edit --json`, `merge`, `apply --dry-run` | Keep requests. Repeat `--request` on `plan -o`, review via `preview --plan`, commit via `apply` with the saved `--expect` digest. |
 | `patch --from-diff`, `edit --from-diff` | [Run discovery again](failed-diff-handoff.md) with `read --from-diff`. |
 | JSON and TOML: `--set-value`, creation, `--append-value` | `--replace`, `--replace-or-create`, `--append` plus `--text` or `--text-file`. In requests, use an array of path segments. TOML creation uses [fixed insertion points](config-path-patching.md#rules) instead of sorting keys or grouping them with comments. |
+| `grammar install` or inferred matches in unknown formats | Remove the installation step. Use [bundled parsers or lines](languages.md#migrating-from-external-grammars). |
 | YAML paths | Read the file again and use a [syntax reference](structural-pipeline.md#reuse-a-reference) or [line range](line-editing.md) with its base. `--document-index` and `document_index` are no longer accepted. |
 | `--scoped-replacement` | `--text`, `--text-file` or `--empty-text`. Unknown captures fail. |
 | Whole-file move | Rename separately, then read the new path. Undo won’t rename it back. File-start insertion now precedes any BOM. |

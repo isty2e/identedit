@@ -167,21 +167,42 @@ fn symbol_lookup_precedes_paging_and_context_uses_original_line_numbers() {
 }
 
 #[test]
-fn fallback_reads_and_edits_code_without_reinterpreting_configuration() {
+fn unsupported_structure_rejects_the_whole_read_but_lines_still_work() {
     let dir = tempfile::tempdir().unwrap();
-    let code = dir.path().join("example.unknown");
+    let [code, other] = ["example.unknown", "a.py"].map(|name| dir.path().join(name));
+    fs::write(&other, "def first(): pass").unwrap();
     let source = "// 앞\r\nfunction first() { return 1; }\r\nfunction second() { return 2; }\r\n";
     fs::write(&code, source).unwrap();
     let path = code.to_str().unwrap();
-    reject_path(path, &["first"], "invalid_request");
+    let error = crate::common::failure(run_identedit(&[
+        "read",
+        "--json",
+        other.to_str().unwrap(),
+        path,
+        "--list",
+        "--name",
+        "first",
+    ]));
+    assert!(error.get("files").is_none());
+    assert_eq!(error["error"]["type"], "no_provider");
+    let message = error["error"]["message"].as_str().unwrap();
+    for hint in ["example.unknown", "read", "--base", "--lines"] {
+        assert!(message.contains(hint), "{message}");
+    }
+    reject_path(path, &["first"], "no_provider");
+    rejected(
+        run_identedit(&["read", "--json", path, "--symbol", "first"]),
+        "no_provider",
+    );
 
-    let file = inspect(path, &["--symbol", "first"]);
-    let reference = &file["nodes"][0]["reference"];
-    write_json(
+    let file = inspect(path, &[]);
+    assert_eq!(file["lines"][1], "function first() { return 1; }");
+    let receipt = write_json(
         &json!({"version":1,"files":[{"file":path,"base":file["base"],"edits":[
-            {"target":{"reference":reference},"op":{"type":"delete"}}
+            {"target":{"lines":[2,2]},"op":{"type":"delete"}}
         ]}]}),
     );
+    assert_eq!(receipt["file_effects"][0]["scope"], "out_of_scope");
     assert_eq!(
         fs::read_to_string(path).unwrap(),
         "// 앞\r\nfunction second() { return 2; }\r\n"

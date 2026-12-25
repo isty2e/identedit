@@ -1034,7 +1034,7 @@ fn strings_comments_and_embedded_languages_do_not_invent_nodes() {
             "<root><!-- <ghost/> --><![CDATA[<ghost/>]]><real/></root>",
         ),
         (
-            "txt",
+            "py",
             "function_definition",
             "def real",
             "s = \"\"\"\ndef fake(): pass\n\"\"\"\ndef real():\n    return 1\n",

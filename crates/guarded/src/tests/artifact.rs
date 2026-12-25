@@ -240,30 +240,7 @@ fn preflight_rejects_invalid_byte_boundaries_and_result_before_any_write() {
 }
 
 #[test]
-fn selection_still_requires_a_provider_before_the_plan_is_fixed() {
-    use crate::compose::{BoundEdits, Fragments};
-    use identedit_common::provider::ProviderRegistry;
-    use std::cell::OnceCell;
-
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("a.py");
-    fs::write(&file, "def f(): pass").unwrap();
-    let original = SourceSnapshot::read(&file).unwrap();
-    let request = json!({"version":1,"files":[entry(&file,vec![scoped("pass","return")])]});
-    let mut input = Input::decode(0, request.to_string().as_bytes()).unwrap();
-    let (_, file) = input.files.pop().unwrap();
-    let missing = OnceCell::from(ProviderRegistry::from_providers(vec![]));
-    let result = BoundEdits::resolve(&original, file.edits, &missing, &mut Fragments::new());
-    assert!(matches!(
-        result,
-        Err(IdenteditError::Common(
-            identedit_common::Error::NoProvider { .. }
-        ))
-    ));
-}
-
-#[test]
-fn installed_reporting_policy_needs_no_manifest_at_load_time() {
+fn reporting_policy_validates_provider_names_without_a_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source.custom");
     fs::write(&file, "original").unwrap();
@@ -282,9 +259,26 @@ fn installed_reporting_policy_needs_no_manifest_at_load_time() {
         assert_eq!(execute(&plan, Mode::Preview).unwrap().text[0].after, "");
     }
 
-    for name in ["tree-sitter-", "tree-sitter- ", "tree-sitter-two words"] {
+    for name in [
+        "other",
+        "tree-sitter-",
+        "tree-sitter- ",
+        "tree-sitter-two words",
+        "tree-sitter-\u{2003}custom",
+        "tree-sitter-c\tustom",
+    ] {
         saved["sources"][0]["action"]["text"]["reporting"]["structural"]["provider"] = json!(name);
         assert!(decode(&saved).is_err(), "{name}");
+    }
+    for (provider, grammar) in [
+        ("tree-sitter-python", "no_parser"),
+        ("tree-sitter-c-cpp-header", "bundled"),
+        ("json", "c_or_cpp"),
+        ("tree-sitter-custom", "bundled"),
+    ] {
+        saved["sources"][0]["action"]["text"]["reporting"]["structural"] =
+            json!({"provider":provider,"grammar":grammar});
+        assert!(decode(&saved).is_err(), "{provider}: {grammar}");
     }
 }
 

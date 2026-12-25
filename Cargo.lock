@@ -323,9 +323,7 @@ dependencies = [
  "blake3",
  "clap",
  "fs2",
- "identedit-common",
  "identedit-guarded",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -336,9 +334,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "fs2",
- "libloading",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "similar",
@@ -359,7 +355,6 @@ dependencies = [
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-kotlin-ng",
- "tree-sitter-language",
  "tree-sitter-lua",
  "tree-sitter-md",
  "tree-sitter-perl",
@@ -436,16 +431,6 @@ name = "libc"
 version = "0.2.181"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "459427e2af2b9c839b132acb702a1c654d95e10f8c326bfc2ad11310e458b1c5"
-
-[[package]]
-name = "libloading"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
-dependencies = [
- "cfg-if",
- "windows-link",
-]
 
 [[package]]
 name = "linux-raw-sys"

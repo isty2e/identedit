@@ -173,35 +173,20 @@ fn late_qualified_match_is_not_limited_by_the_candidate_display_budget() {
 }
 
 #[test]
-fn fallback_recognizes_extensionless_and_hidden_files_and_preserves_backslashes_in_names() {
+fn javascript_name_filters_preserve_backslashes() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, source, glob, expected) in [
-        (
-            "script",
-            "def process_data(value):\n    return value + 1\n",
-            "process_*",
-            "process_data",
-        ),
-        (
-            ".json",
-            "def process_data(value):\n    return value + 1\n",
-            "process_*",
-            "process_data",
-        ),
-        (
-            "sample.txt",
-            "function \\u0066oo(value) {\n  return value + 1;\n}\n",
+    let path = dir.path().join("sample.js");
+    fs::write(&path, r"function \u0066oo(value) { return value + 1; }").unwrap();
+    let page = read_file(
+        path.to_str().unwrap(),
+        &[
+            "--list",
+            "--kind",
+            "function_declaration",
+            "--name",
             r"\u0066*",
-            r"\u0066oo",
-        ),
-    ] {
-        let path = dir.path().join(name);
-        fs::write(&path, source).unwrap();
-        let page = read_file(
-            path.to_str().unwrap(),
-            &["--list", "--kind", "function_definition", "--name", glob],
-        );
-        assert_eq!(page["match_count"], 1);
-        assert_eq!(page["nodes"][0]["name"], expected);
-    }
+        ],
+    );
+    assert_eq!(page["match_count"], 1);
+    assert_eq!(page["nodes"][0]["name"], r"\u0066oo");
 }
