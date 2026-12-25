@@ -128,6 +128,13 @@ Check the exit code first. On exit 0 with JSON:
 
 For preview and commit, `file_effects` has one row per resolved path in lock order. `file` uses the first supplied spelling. `checked_files` counts rows. `change_count` counts rows with `effect: "different_bytes"`; only a positive count sets `would_change` or `changed` to true. `same_bytes` means a text edit reproduced the original bytes. `check_only` means no edits or incoming moves, possibly a binary file.
 
+Each row carries one token you can use with `--base`:
+
+- `preview`, including `--plan`: `input_base` for the original, not the proposal.
+- Successful `write` or `apply`, including undo: `result_base` for the bytes installed or, for `same_bytes` and `check_only`, the bytes verified.
+
+The token covers the resolved path and complete file, including line endings. It’s neither a plan digest nor a guarantee that the file is still current. [Check the target before reusing a version](transactions.md#continue-from-a-file-version).
+
 **A no-op is a successful commit.** This example checks the receipt with `jq`:
 
 ```bash
@@ -140,7 +147,7 @@ jq -e '.status == "committed" and .changed == false and
 
 ### Resolved edit locations
 
-`locations.entries` lists up to 16 contributions across the batch, in file order then plan order. Each has a file, half-open byte span **in the input**, origin and role. One edit can contribute several spans. A move has `source` and `destination` roles with one origin. `locations.total` and `locations.omitted` count all and hidden contributions. Use `file_effects`, not locations, to find every affected file.
+Successful edits don’t list individual input ranges or regex match counts. A move can touch two ranges and leave the file unchanged. A scoped regex can match a comment as well as code. Review `diff.text` before committing, or check the original and intended edits separately. A later read may no longer show the original.
 
 ### Syntax diagnostics
 
@@ -171,7 +178,7 @@ If any header would be invalid, `preview`, `write` and `apply` reject the batch 
 
 ## Errors and exit codes
 
-These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are `read` without `--json` and `preview --diff`.
+These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are `read` without `--json` and `preview --diff`. Each structured success or error is one compact JSON object followed by a newline. This doesn’t change the saved plan format.
 
 | Exit | Result |
 | --- | --- |
@@ -182,7 +189,7 @@ These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are
 
 For example, a missing or malformed `apply --expect` is usage error 2. A well-formed but wrong digest is exit 1, as are an empty text file, malformed request or unknown capture. Don’t infer success or failure from the amount of output. See [recovery and lost receipts](transactions.md#when-a-save-or-commit-fails).
 
-Branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Several edits can appear in input order, for example when two edits claim the same occurrence. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
+Branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Keep the pair together: two inputs can both point to `/files/0/edits/0`. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
 
 For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
 
@@ -198,6 +205,8 @@ If you intend to separate one name, copy the contents to a **new** file. Writing
 ## Migration and rollback
 
 If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Text rows no longer contain JSON references.
+
+For scripts that used earlier edit receipts, replace `error.request_pointers` with `error.origins` and review the diff instead of relying on `locations`. When [comparing preview and commit](transactions.md#apply-a-saved-plan), exclude only `input_base` from preview rows and `result_base` from commit rows. Comparing whole rows now fails even after a successful commit.
 
 Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) together until you switch. Finish old changesets with that CLI or rebuild supported edits from fresh reads. Don’t translate old handles, anchor metadata, hashes, handoffs or changesets into plans.
 

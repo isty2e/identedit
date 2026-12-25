@@ -5,7 +5,6 @@ use identedit_common::provider::{Grammar, HeaderDialect, preorder};
 use serde::Serialize;
 use tree_sitter::Node;
 
-use super::Details;
 use crate::provider::{GrammarPolicy, ReportScope};
 
 #[cfg(test)]
@@ -25,7 +24,7 @@ pub(super) enum Observations {
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(super) enum Diagnostics {
-    Checked(Details<Finding>),
+    Checked(Findings),
     Unavailable { reason: Reason },
 }
 
@@ -46,6 +45,25 @@ pub(super) enum Finding {
     EmptyBlock {
         span: Span,
     },
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct Findings {
+    pub(super) total: usize,
+    omitted: usize,
+    pub(super) entries: Vec<Finding>,
+}
+
+impl Findings {
+    fn push(&mut self, finding: Finding) {
+        const LIMIT: usize = 16;
+        self.total += 1;
+        if self.entries.len() < LIMIT {
+            self.entries.push(finding);
+        } else {
+            self.omitted += 1;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -99,7 +117,7 @@ impl Checker {
     }
 
     fn diagnose(&self, proposed: &[u8]) -> Diagnostics {
-        let mut findings = Details::default();
+        let mut findings = Findings::default();
         match self {
             Self::Unavailable(reason) => return Diagnostics::Unavailable { reason: *reason },
             Self::Header(grammars) => {

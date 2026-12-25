@@ -21,7 +21,7 @@ pub struct Args {
     request: Vec<InputSource>,
     /// One file for an edit specified with flags instead of --request.
     file: Option<PathBuf>,
-    /// Require the whole-file token returned by read.
+    /// Require a whole-file version: base from read, input_base from preview, or result_base from a commit.
     #[arg(long, value_name = "TOKEN")]
     base: Option<BaseToken>,
     /// Bind a query, anchors or file boundary to the current contents.

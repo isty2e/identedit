@@ -8,19 +8,14 @@ use identedit_common::file::{ApplyFileLock, ApplyTarget, LockMode, sync_parent_d
 use staged::{FingerprintIdentity, HeldFile, StagedText, require_identity};
 
 use crate::error::{GuardedFailure, IdenteditError};
-use crate::plan::{
-    FixedPlan, InverseSources, Origin, PlanStep, PlannedSource, PublishedPlan, Role, SeenSources,
-};
-use crate::source::{Binding, LiveIdentity, SourceSnapshot};
-use identedit_common::Span;
+use crate::plan::{FixedPlan, InverseSources, PlanStep, PlannedSource, PublishedPlan, SeenSources};
+use crate::source::{BaseToken, Binding, LiveIdentity, SourceSnapshot};
 use identedit_common::path::PathValue;
 
 mod observations;
 mod staged;
 #[cfg(test)]
 mod tests;
-
-const ENTRY_LIMIT: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode<'a> {
@@ -51,47 +46,20 @@ enum Effect {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReportedBase {
+    InputBase(String),
+    ResultBase(String),
+}
+
+#[derive(Debug, Serialize)]
 struct FileEffect<'a> {
     file: &'a PathValue,
     effect: Effect,
     #[serde(flatten)]
+    base: ReportedBase,
+    #[serde(flatten)]
     observations: observations::Observations,
-}
-
-#[derive(Debug, Serialize)]
-struct Location<'a> {
-    file: &'a PathValue,
-    origin: Origin,
-    role: Role,
-    span: Span,
-}
-
-#[derive(Debug, Serialize)]
-struct Details<T> {
-    total: usize,
-    omitted: usize,
-    entries: Vec<T>,
-}
-
-impl<T> Default for Details<T> {
-    fn default() -> Self {
-        Self {
-            total: 0,
-            omitted: 0,
-            entries: Vec::new(),
-        }
-    }
-}
-
-impl<T> Details<T> {
-    fn push(&mut self, entry: T) {
-        self.total += 1;
-        if self.entries.len() < ENTRY_LIMIT {
-            self.entries.push(entry);
-        } else {
-            self.omitted += 1;
-        }
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -101,7 +69,6 @@ pub(crate) struct Receipt<'a> {
     checked_files: usize,
     file_effects: Vec<FileEffect<'a>>,
     change_count: usize,
-    locations: Details<Location<'a>>,
     #[serde(skip)]
     pub(crate) text: Vec<TextPreview<'a>>,
 }
@@ -179,7 +146,25 @@ impl<'a> CheckedSource<'a> {
         })
     }
 
-    fn file_effect(&self, checkers: &mut observations::Checkers) -> FileEffect<'a> {
+    fn reported_base(&self, action: &CheckedAction<'_>) -> ReportedBase {
+        let CheckedAction::Commit { inverse } = action else {
+            return ReportedBase::InputBase(self.plan.base().to_string());
+        };
+        let path = &self.plan.binding().resolved;
+        let base = match (self.replacement(), inverse) {
+            (None, _) => self.plan.base(),
+            // The inverse covers exactly the checked paths and binds each to its output bytes.
+            (Some(_), Some((_, plan))) => plan.source(path).base(),
+            (Some(text), None) => BaseToken::for_bytes(path, text.preview.after.as_bytes()),
+        };
+        ReportedBase::ResultBase(base.to_string())
+    }
+
+    fn file_effect(
+        &self,
+        action: &CheckedAction<'_>,
+        checkers: &mut observations::Checkers,
+    ) -> FileEffect<'a> {
         let (effect, observations) = match &self.text {
             None => (Effect::CheckOnly, observations::Observations::OutOfScope),
             Some(text) => {
@@ -197,6 +182,7 @@ impl<'a> CheckedSource<'a> {
         FileEffect {
             file: &self.plan.binding().file,
             effect,
+            base: self.reported_base(action),
             observations,
         }
     }
@@ -375,33 +361,15 @@ fn execute_with_hook<'a>(
     let mut checkers = observations::Checkers::default();
     let file_effects: Vec<_> = checked
         .iter()
-        .map(|source| source.file_effect(&mut checkers))
+        .map(|source| source.file_effect(&action, &mut checkers))
         .collect();
     let (change_count, outcome) = apply_checked(&checked, action, &mut hook)?;
     let text = text_previews(checked);
-    let total = plan.sources().map(|s| s.splices().len()).sum::<usize>();
-    let entries = plan
-        .sources()
-        .flat_map(|source| {
-            source.splices().iter().map(move |splice| Location {
-                file: &source.binding().file,
-                origin: splice.origin(),
-                role: splice.role,
-                span: splice.span,
-            })
-        })
-        .take(ENTRY_LIMIT)
-        .collect::<Vec<_>>();
     Ok(Receipt {
         outcome,
         checked_files: file_effects.len(),
         file_effects,
         change_count,
-        locations: Details {
-            total,
-            omitted: total - entries.len(),
-            entries,
-        },
         text,
     })
 }

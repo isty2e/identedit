@@ -90,7 +90,7 @@ views {
     }
     execution.writer -> workspace 'Recheck the locked source and install ae'
     execution.writer -> reports.render 'Commit outcome and inverse receipt'
-    caller <- reports.render 'Committed + inverse { output, plan_digest }'
+    caller <- reports.render 'Committed; result_base for ae and inverse { output, plan_digest }'
     caller -> requests.cli 'Apply inverse with its returned digest'
     requests.cli -> plans.codec 'Check digest and decode the same bytes'
     requests.cli -> execution.preflight 'Check the complete result state again'
@@ -100,7 +100,7 @@ views {
     requests.cli -> execution.writer 'Commit the checked inverse'
     execution.writer -> workspace 'Stage and sync abcde; recheck ae and replace it'
     execution.writer -> reports.render 'Restored abcde'
-    caller <- reports.render 'Committed; locations at 1 in order X, Y, X'
+    caller <- reports.render 'Committed; result_base for restored abcde'
   }
 
   dynamic view structural-reports {

@@ -568,8 +568,8 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
         ));
         assert_eq!(rejected["error"]["type"], "invalid_request");
         assert_eq!(
-            rejected["error"]["request_pointers"],
-            json!(["/files/0/edits/0"])
+            rejected["error"]["origins"],
+            json!([{"input":0,"pointer":"/files/0/edits/0"}])
         );
         assert!(!plan.exists());
     }

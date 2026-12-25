@@ -52,9 +52,10 @@ fn code_moves_use_literal_affixes_once_and_allow_interior_destination_edits() {
             assert_eq!(fs::read_to_string(&a).unwrap(), source);
             assert_eq!(fs::read_to_string(&b).unwrap(), receiver);
             let receipt = submit("write", &request);
-            assert_eq!(receipt["locations"], preview["locations"]);
-            assert_eq!(receipt["locations"]["total"], 3);
-            assert_eq!(receipt["file_effects"], preview["file_effects"]);
+            assert_eq!(
+                common::effects_without_base(&receipt),
+                common::effects_without_base(&preview)
+            );
             for row in receipt["file_effects"].as_array().unwrap() {
                 assert_eq!(row["diagnostics"]["total"], 0, "{row}");
             }

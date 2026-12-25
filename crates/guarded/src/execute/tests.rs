@@ -498,14 +498,11 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
 
 fn edit_failure(error: IdenteditError) -> Value {
     let error = error.into_edit_failure();
-    let failure: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
-            .unwrap();
+    let failure = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
     for field in [
         "inverse",
         "changed",
         "would_change",
-        "locations",
         "diff",
         "change_count",
         "checked_files",
@@ -708,9 +705,15 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
             rows[1]["diagnostics"],
             json!({"status":"unavailable","reason":"unsupported_provider"})
         );
+        let key = if matches!(mode, Mode::Preview) {
+            "input_base"
+        } else {
+            "result_base"
+        };
         assert_eq!(
             rows[2],
-            json!({"file":check,"effect":"check_only","scope":"out_of_scope"})
+            json!({"file":check,"effect":"check_only","scope":"out_of_scope",
+                   (key): SourceSnapshot::read(&check).unwrap().base.to_string()})
         );
     }
 }
@@ -812,6 +815,32 @@ fn later_target_is_rechecked_after_the_first_visible_write() {
     assert_eq!(mode(&a), 0o750);
     assert_eq!(fs::read(a).unwrap(), b"old");
     assert_eq!(fs::read(b).unwrap(), b"other");
+}
+
+#[test]
+fn result_base_identifies_installed_bytes_even_if_the_path_changes_before_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a");
+    let undo = dir.path().join("undo");
+    fs::write(&file, "installed").unwrap();
+    let expected = SourceSnapshot::read(&file).unwrap().base;
+    for mode in [Mode::Commit, Mode::CommitWithInverse(&undo)] {
+        fs::write(&file, "old").unwrap();
+        let plan = batch(json!([replace(&file, "installed")]));
+        let receipt = execute_with_hook(&plan, mode, |step, path| {
+            if step == Step::SyncInstall {
+                assert_eq!(fs::read(path)?, b"installed");
+                fs::write(path, "later")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"later");
+        assert_eq!(
+            json!(receipt)["file_effects"][0]["result_base"],
+            expected.to_string()
+        );
+    }
 }
 
 #[test]

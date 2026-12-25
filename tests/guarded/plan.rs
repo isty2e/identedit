@@ -4,6 +4,7 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 
+use super::common::effects_without_base;
 use super::{run_identedit, run_identedit_with_stdin};
 
 fn rejected(output: Output) -> Value {
@@ -15,13 +16,7 @@ fn rejected(output: Output) -> Value {
     assert!(response.get("inverse").is_none());
     assert!(response.get("would_change").is_none());
     assert!(response.get("changed").is_none());
-    for field in [
-        "diff",
-        "locations",
-        "file_effects",
-        "checked_files",
-        "change_count",
-    ] {
+    for field in ["diff", "file_effects", "checked_files", "change_count"] {
         assert!(response.get(field).is_none());
     }
     response["error"].take()
@@ -90,7 +85,6 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert_eq!(checked["change_count"], 1);
     assert_eq!(checked["would_change"], true);
     assert!(checked.get("changed").is_none());
-    assert_eq!(checked["locations"]["entries"][0]["origin"]["input"], 0);
     assert_eq!(fs::read(&check).unwrap(), [0xff]);
 
     let digest = checked["plan_digest"].as_str().unwrap();
@@ -114,7 +108,10 @@ fn only_a_complete_batch_gets_a_plan_and_a_separate_receipt() {
     assert_eq!(committed["status"], "committed");
     assert_eq!(committed["changed"], true);
     assert!(committed.get("inverse").is_none());
-    assert_eq!(committed["locations"], checked["locations"]);
+    assert_eq!(
+        effects_without_base(&committed),
+        effects_without_base(&checked)
+    );
     assert_eq!(fs::read(file).unwrap(), b"original private");
 }
 
@@ -253,6 +250,11 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     fs::remove_file(request).unwrap();
     assert_eq!(written["status"], "committed");
     assert_eq!(fs::read_to_string(&file).unwrap(), "β\r\n");
+    let after = super::read(&["--base-only", file.to_str().unwrap()]);
+    assert_eq!(
+        written["file_effects"][0]["result_base"],
+        after["files"][0]["base"]
+    );
     let saved = fs::read(&undo).unwrap();
     let inverse: Value = serde_json::from_slice(&saved).unwrap();
     assert_eq!(
@@ -297,6 +299,10 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
     };
     let proposed = preview(&undo);
     assert_eq!(proposed["plan_digest"], digest);
+    assert_eq!(
+        proposed["file_effects"][0]["input_base"],
+        after["files"][0]["base"]
+    );
     #[cfg(any(unix, windows))]
     {
         let other = dir.path().join("other");
@@ -320,7 +326,14 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         fs::remove_file(other).unwrap();
     }
     let restored = receipt(revert());
-    assert_eq!(restored["locations"], proposed["locations"]);
+    assert_eq!(
+        effects_without_base(&restored),
+        effects_without_base(&proposed)
+    );
+    assert_eq!(
+        restored["file_effects"][0]["result_base"],
+        page["files"][0]["base"]
+    );
     assert_eq!(fs::read(&file).unwrap(), b"before\r\n");
     let replay = preview(&redo);
     assert_eq!(
@@ -333,7 +346,6 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         "--expect",
         restored["inverse"]["plan_digest"].as_str().unwrap(),
     ]));
-    assert_eq!(reapplied["locations"], written["locations"]);
     assert_eq!(reapplied["file_effects"], written["file_effects"]);
     assert!(reapplied.get("inverse").is_none());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
@@ -431,9 +443,7 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
         committed["inverse"]["plan_digest"].as_str().unwrap(),
     ]));
     assert_eq!(restored["changed"], false);
-    let entries = &restored["locations"]["entries"];
-    assert_eq!(entries[0]["span"], json!({"start":1,"end":1}));
-    assert_eq!(entries[1]["span"], json!({"start":3,"end":5}));
+    assert_eq!(restored["file_effects"], committed["file_effects"]);
     assert_eq!(fs::read(&file).unwrap(), b"f()()");
 }
 
@@ -581,7 +591,6 @@ fn pinned_digest_is_compared_before_locking_targets() {
     let mismatch = rejected(apply());
     assert_eq!(mismatch["type"], "invalid_request");
     assert!(mismatch.get("origins").is_none());
-    assert!(mismatch.get("request_pointers").is_none());
     // A concurrently spawned process can still hold a copy of the handle.
     fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);
@@ -742,7 +751,7 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             ("same_bytes", "check_only")
         };
         assert_eq!(
-            checked["file_effects"],
+            effects_without_base(&checked),
             json!([
                 {"file":a,"effect":left,"scope":"out_of_scope"},
                 {"file":b,"effect":right,"scope":"out_of_scope"},
@@ -752,16 +761,6 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
         assert_eq!(checked["checked_files"], 3);
         assert_eq!(checked["would_change"], cross);
         assert_eq!(checked["change_count"], if cross { 2 } else { 0 });
-        let origin = json!({"input":0,"pointer":"/files/0/edits/0"});
-        let (dest, end) = if cross { (&b, 2) } else { (&a, 6) };
-        assert_eq!(
-            checked["locations"]["entries"],
-            json!([
-                {"file":a,"origin":origin,"span":{"start":0,"end":2},"role":"source"},
-                {"file":dest,"origin":origin,"span":{"start":end,"end":end},"role":"destination"}
-            ])
-        );
-
         let apply = [
             "apply",
             name,
@@ -786,13 +785,11 @@ fn moving_identical_lines_or_crossing_files_reports_the_net_bytes_in_every_view(
             let mut committed = commit(args);
             assert_eq!(committed["status"], "committed");
             assert_eq!(committed["changed"], cross);
-            for field in [
-                "file_effects",
-                "checked_files",
-                "change_count",
-                "locations",
-                "diff",
-            ] {
+            assert_eq!(
+                effects_without_base(&committed),
+                effects_without_base(&checked)
+            );
+            for field in ["checked_files", "change_count", "diff"] {
                 assert_eq!(committed[field], checked[field]);
             }
             committed.as_object_mut().unwrap().remove("diff").unwrap();
@@ -832,7 +829,7 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     let preview = receipt(run_identedit(&["preview", "--plan", name]));
     assert_eq!(
         preview["file_effects"],
-        json!([{"file":alias,"effect":"different_bytes","scope":"out_of_scope"}])
+        json!([{"file":alias,"effect":"different_bytes","scope":"out_of_scope","input_base":base}])
     );
     let diff = preview["diff"]["text"].as_str().unwrap();
     assert!(diff.contains(alias.to_str().unwrap()), "{diff}");
@@ -934,7 +931,8 @@ fn saved_noop_checks_the_original_working_directory_only_for_relative_operands()
         assert_eq!(committed["status"], "committed");
         assert_eq!(committed["changed"], false);
         assert_eq!(committed["change_count"], 0);
-        assert_eq!(committed["locations"], preview["locations"]);
+        assert_eq!(preview["file_effects"][0]["input_base"], base);
+        assert_eq!(committed["file_effects"][0]["result_base"], base);
         let elsewhere = run(&b, &args);
         if operand == "file" {
             assert_eq!(
@@ -1459,7 +1457,6 @@ mod native_names {
                 .unwrap(),
         );
         assert_eq!(preview["plan_digest"], planned["plan_digest"]);
-        assert_eq!(preview["locations"]["entries"][0]["file"], wire);
         assert!(
             preview["file_effects"]
                 .as_array()
@@ -1487,7 +1484,10 @@ mod native_names {
         assert_eq!(fs::read(&sibling).unwrap(), b"untouched");
 
         let written = receipt(apply().arg("--no-diff").output().unwrap());
-        assert_eq!(written["file_effects"], preview["file_effects"]);
+        assert_eq!(
+            effects_without_base(&written),
+            effects_without_base(&preview)
+        );
         assert_eq!(fs::read(&target).unwrap(), b"new\n");
         let restored = receipt(
             cli(root, "apply")
@@ -1500,7 +1500,10 @@ mod native_names {
                 .output()
                 .unwrap(),
         );
-        assert_eq!(restored["locations"]["entries"][0]["file"], wire);
+        assert_eq!(
+            effects_without_base(&restored),
+            effects_without_base(&preview)
+        );
         assert_eq!(fs::read(target).unwrap(), b"old\n");
         assert_eq!(fs::read(sibling).unwrap(), b"untouched");
     }

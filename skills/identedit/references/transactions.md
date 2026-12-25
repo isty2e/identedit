@@ -48,21 +48,36 @@ Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`
 
 ## Apply a saved plan
 
-If you accept that review, commit with the **same digest**. This example requests an inverse and checks the receipt against the preview and the files against the expected bytes:
+If you accept that review, apply the plan with the **same digest**. This example saves an inverse. It compares the effects and diagnostics without the phase-specific versions, then checks the diff and the files:
 
 ```bash
 identedit apply change.plan --expect "$digest" --save-inverse undo.plan > result.json &&
 jq -es '.[1].status == "committed" and .[1].changed and
   .[1].plan_digest == .[0].plan_digest and .[1].change_count == 2 and
-  .[1].file_effects == .[0].file_effects and .[1].diff == .[0].diff' review.json result.json &&
+  (.[1].file_effects | map(del(.result_base))) ==
+  (.[0].file_effects | map(del(.input_base))) and
+  .[1].diff == .[0].diff' review.json result.json &&
 cmp notes.txt <(printf 'timeout: 30\nseconds\n') &&
 cmp client.py <(printf 'def timeout():\n    return 30\n') &&
 cmp dependency.bin <(printf '\377')
 ```
 
-A failed comparison **after** `apply` doesn’t cancel the commit. Check `result.json` before taking further action. In general, test `.status == "committed"`, not `.changed`: [no-ops succeed too](protocol.md#completion-and-file-effects).
+A failed comparison **after** `apply` doesn’t cancel the commit. Inspect `result.json` instead of repeating the command. In general, test `.status == "committed"`, not `.changed`: [no-ops succeed too](protocol.md#completion-and-file-effects).
 
 `--expect` checks the exact plan bytes before decoding or locking targets. Reformatting the plan will change its digest. For stdin, use `preview --plan -` and `apply - --expect DIGEST` with the same original bytes; preview consumes its stream. A digest identifies bytes, not their author.
+
+## Continue from a file version
+
+Batch edits you already know about. For a later edit, take `file` and its version from the same `file_effects` row. Preview gives you the `input_base` it checked. A successful commit gives you the `result_base` to use next. `read --base-only` observes the file **now** and can silently pick up someone else’s edit. Never repeat a write to recover a token.
+
+Use `--base` directly only if you know the target in that version. For example, inserting a line above `host` and `port` can move `port` from line 3 to 4. With the new version, targeting line 3 now edits `host`. An old structural reference fails, but an array index or reused name can still select the wrong item.
+
+If unsure, read just the relevant lines or selector under `--base` first. To check the result of the example above before undoing it:
+
+```bash
+base=$(jq -er '.file_effects[] | select(.file == "client.py") | .result_base' result.json) &&
+identedit read client.py --base "$base" --lines 1-2
+```
 
 ## Undo and redo
 

@@ -58,6 +58,9 @@ fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
     })
 }
 
+const NO_DIFF_HELP: &str = "Omit only the diff. Use for changes reviewed separately or paths that cannot appear in diff headers. \
+    Receipts report file effects and versions, not individual input ranges or regex match counts.";
+
 #[derive(Debug, clap::Args)]
 pub struct CommitOptions {
     /// Save a private undo plan at a new path (./- for a file named -).
@@ -66,9 +69,7 @@ pub struct CommitOptions {
     /// leave the plan in place. Check error.publication before retrying.
     #[arg(long, value_name = "PATH", value_parser = plan_output())]
     save_inverse: Option<PathBuf>,
-    /// Omit the diff for the entire batch. Keep file effects, diagnostics and locations.
-    /// Use this for non-Unicode names and other paths that cannot appear in diff headers.
-    #[arg(long)]
+    #[arg(long, help = NO_DIFF_HELP)]
     no_diff: bool,
 }
 
@@ -103,9 +104,7 @@ or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current
         /// Colorize --diff output (default: auto).
         #[arg(long, value_enum, value_name = "WHEN")]
         color: Option<ColorMode>,
-        /// Omit the diff for the entire batch. Keep file effects, diagnostics and locations.
-        /// Use this for non-Unicode names and other paths that cannot appear in diff headers.
-        #[arg(long)]
+        #[arg(long, help = NO_DIFF_HELP)]
         no_diff: bool,
     },
     /// Commit one flag edit or a batch of --request inputs now. Findings do not prevent writes.
@@ -187,11 +186,7 @@ impl Command {
                     .inputs()
                     .and_then(|inputs| FixedPlan::bind_and_publish(inputs, &output));
                 return Ok(match result {
-                    Ok(receipt) => Output::json(
-                        "planned",
-                        true,
-                        serde_json::to_string_pretty(&PlanResponse { receipt }),
-                    ),
+                    Ok(receipt) => Output::json("planned", true, &PlanResponse { receipt }),
                     Err(error) => Output::failure(error.into_edit_failure(), false, true),
                 });
             }
@@ -283,14 +278,18 @@ impl Source {
         Ok(Output::json(
             status,
             matches!(action, Action::Commit(_)),
-            serde_json::to_string_pretty(&ExecutionResponse {
+            &ExecutionResponse {
                 source,
                 plan_digest: plan_digest.map(|digest| digest.to_string()),
                 receipt,
                 diff,
-            }),
+            },
         ))
     }
+}
+
+fn json_line(value: &impl Serialize) -> serde_json::Result<String> {
+    serde_json::to_string(value).map(|json| json + "\n")
 }
 
 /// Keep the operation outcome available even if encoding or delivery fails.
@@ -315,12 +314,12 @@ impl Output {
         }
     }
 
-    fn json(status: &'static str, effectful: bool, result: serde_json::Result<String>) -> Self {
+    fn json(status: &'static str, effectful: bool, value: &impl Serialize) -> Self {
         Self {
             code: 0,
             status,
             effectful,
-            streams: result.map(|json| (json + "\n", String::new())),
+            streams: json_line(value).map(|line| (line, String::new())),
         }
     }
 
@@ -334,11 +333,11 @@ impl Output {
             },
             _ => "failed",
         };
-        let streams = crate::error_response::render_error_response(&error).map(|json| {
+        let streams = json_line(&crate::error_response::error_response(&error)).map(|line| {
             if text {
-                (String::new(), json + "\n")
+                (String::new(), line)
             } else {
-                (json + "\n", String::new())
+                (line, String::new())
             }
         });
         Self {

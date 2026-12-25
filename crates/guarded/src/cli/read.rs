@@ -269,7 +269,7 @@ fn read_files(
 impl Response<'_> {
     fn render(self, json: bool) -> Output {
         if json {
-            return Output::json("read", false, serde_json::to_string(&self));
+            return Output::json("read", false, &self);
         }
         Output::text("read", self.text(), Ok(String::new()))
     }

@@ -4,7 +4,9 @@ use identedit_common::path::PathValue;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
-struct ErrorResponse<'a> {
+pub(crate) struct ErrorResponse<'a> {
+    #[serde(flatten)]
+    outcome: Option<&'a crate::error::GuardedFailure>,
     error: ErrorBody<'a>,
 }
 
@@ -20,10 +22,8 @@ struct ErrorBody<'a> {
     candidates: Option<&'a crate::nodes::Candidates>,
     r#type: &'static str,
     message: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    request_pointers: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    origins: Vec<crate::request::Origin>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    origins: &'a [crate::request::Origin],
     #[serde(skip_serializing_if = "Option::is_none")]
     publication: Option<Publication<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,22 +32,7 @@ struct ErrorBody<'a> {
     stage: Option<&'static str>,
 }
 
-pub fn render_error_response(error: &IdenteditError) -> serde_json::Result<String> {
-    if let IdenteditError::GuardedFailure { outcome, .. } = error {
-        #[derive(Serialize)]
-        struct Failure<'a> {
-            #[serde(flatten)]
-            outcome: &'a crate::error::GuardedFailure,
-            #[serde(flatten)]
-            cause: ErrorResponse<'a>,
-        }
-        let cause = error_response(error);
-        return serde_json::to_string_pretty(&Failure { outcome, cause });
-    }
-    serde_json::to_string_pretty(&error_response(error))
-}
-
-fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
+pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
     let mut stage = None;
     let mut matches_proposed = None;
     let kind = match error {
@@ -69,11 +54,14 @@ fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
             });
             return response;
         }
-        IdenteditError::GuardedFailure { source, .. } => return error_response(source),
+        IdenteditError::GuardedFailure { outcome, source } => {
+            let mut response = error_response(source);
+            response.outcome = Some(outcome);
+            return response;
+        }
         IdenteditError::GuardedInput { source, origins } => {
             let mut response = error_response(source);
-            response.error.request_pointers = origins.iter().map(|o| o.pointer.clone()).collect();
-            response.error.origins = origins.clone();
+            response.error.origins = origins;
             return response;
         }
 
@@ -102,6 +90,7 @@ fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
         }
     };
     ErrorResponse {
+        outcome: None,
         error: ErrorBody {
             candidates: match error {
                 IdenteditError::AmbiguousTargetSelector { details, .. } => details.as_deref(),
@@ -109,8 +98,7 @@ fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
             },
             r#type: kind,
             message: error.to_string(),
-            request_pointers: vec![],
-            origins: vec![],
+            origins: &[],
             publication: None,
             matches_proposed,
             stage,
@@ -145,11 +133,11 @@ mod tests {
                 "Failed to read",
             ),
         ] {
-            let response = render_error_response(&IdenteditError::GuardedFailure {
+            let error = IdenteditError::GuardedFailure {
                 outcome: crate::error::GuardedFailure::Rejected,
                 source: Box::new(cause.into()),
-            });
-            let response: serde_json::Value = serde_json::from_str(&response.unwrap()).unwrap();
+            };
+            let response = serde_json::to_value(error_response(&error)).unwrap();
             let error = &response["error"];
             let message = error["message"].as_str().unwrap();
 
@@ -176,8 +164,7 @@ mod tests {
                 unresolved: vec![PathValue(path.as_os_str().to_owned())],
             },
         };
-        let result: serde_json::Value =
-            serde_json::from_str(&super::render_error_response(&error).unwrap()).unwrap();
+        let result = serde_json::to_value(error_response(&error)).unwrap();
         assert_eq!(result["status"], "rollback_failed");
         assert_eq!(
             result["restored"][0]["Unix"],

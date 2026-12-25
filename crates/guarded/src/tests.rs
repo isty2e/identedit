@@ -78,10 +78,19 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
 }
 
 fn error_body(error: IdenteditError) -> Value {
-    let mut response: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
-            .unwrap();
+    let mut response = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
     response["error"].take()
+}
+
+fn effects_at(report: &Value, key: &str, versions: &[&SourceSnapshot]) -> Value {
+    let mut effects = report["file_effects"].clone();
+    let rows = effects.as_array_mut().unwrap();
+    assert_eq!(rows.len(), versions.len());
+    for (row, snapshot) in rows.iter_mut().zip(versions) {
+        assert_eq!(row[key], snapshot.base.to_string(), "{row}");
+        row.as_object_mut().unwrap().remove(key);
+    }
+    effects
 }
 
 fn reject_stale_input(plan: &FixedPlan, stale: &Path) {
@@ -156,8 +165,11 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
     let inverse = LoadedPlan::decode(&bytes, None).unwrap().plan;
 
     assert_eq!(receipt["checked_files"], 4);
+    let [after_a, after_b] = [a, b].map(|file| SourceSnapshot::read(file).unwrap());
+    let versions = [&after_a, &after_b, same, check];
+    let effects = effects_at(&receipt, "result_base", &versions);
     assert_eq!(
-        receipt["file_effects"],
+        effects,
         json!([
             {"file":a,"effect":"different_bytes","scope":"out_of_scope"},
             {"file":b,"effect":"different_bytes","scope":"out_of_scope"},
@@ -168,7 +180,6 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
         ])
     );
     assert_eq!(receipt["change_count"], 2);
-    assert_eq!(receipt["locations"]["total"], 3);
     assert_eq!(fs::read(a).unwrap(), b"a\n");
     assert_eq!(fs::read_to_string(b).unwrap(), "a\nβ\n");
 
@@ -177,17 +188,16 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
         &[(shortened, "a\n"), (rewritten, "a\nβ\n"), (same, unchanged)],
     );
     assert_eq!(report["checked_files"], 4);
-    assert_eq!(report["file_effects"], receipt["file_effects"]);
+    assert_eq!(effects_at(&report, "input_base", &versions), effects);
     assert_eq!(report["change_count"], 2);
-    let locations = report["locations"]["entries"].as_array().unwrap();
-    assert_eq!(locations.len(), 3);
-    for (file, input, index) in [(a, 1, 0), (b, 1, 1), (c, 0, 0)] {
-        let location = locations.iter().find(|l| l["file"] == json!(file)).unwrap();
+    for (original, input, index) in [(shortened, 1, 0), (rewritten, 1, 1), (same, 0, 0)] {
+        let splices = inverse.source(&original.binding.resolved).splices();
+        assert_eq!(splices.len(), 1);
         assert_eq!(
-            location["origin"],
-            json!({"input":input, "pointer":format!("/files/{index}/edits/0")})
+            splices[0].origin(),
+            Origin::new(input, format!("/files/{index}/edits/0"))
         );
-        assert_eq!(location["role"], "edit");
+        assert_eq!(splices[0].role, Role::Edit);
     }
     let noop = inverse.source(&same.binding.resolved);
     assert_eq!(noop.reporting(), python_reporting());
@@ -207,7 +217,7 @@ fn inverse_requires_all_originals_and_checks_even_unchanged_sources() {
 }
 
 #[test]
-fn bounding_reported_locations_does_not_truncate_a_batch_or_its_inverse() {
+fn many_edits_and_their_inverse_restore_every_file() {
     let dir = tempfile::tempdir().unwrap();
     let files = ["a", "b"].map(|name| dir.path().join(name));
     let rows = 12;
@@ -224,12 +234,7 @@ fn bounding_reported_locations_does_not_truncate_a_batch_or_its_inverse() {
     )
     .unwrap();
     for (step, expected) in [(&plan, ""), (&inverse, original.as_str())] {
-        let receipt = serde_json::to_value(execute(step, Mode::Commit).unwrap()).unwrap();
-        let locations = &receipt["locations"];
-        let shown = locations["entries"].as_array().unwrap().len();
-        assert!(shown < 2 * rows);
-        assert_eq!(locations["total"], 2 * rows);
-        assert_eq!(locations["omitted"], 2 * rows - shown);
+        execute(step, Mode::Commit).unwrap();
         for file in &files {
             assert_eq!(fs::read_to_string(file).unwrap(), expected);
         }
@@ -266,13 +271,12 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             let receipt = json!(preview);
             assert_eq!(
                 receipt["file_effects"],
-                json!([{"file":first,"effect":"different_bytes","scope":"out_of_scope"}])
+                json!([{"file":first,"effect":"different_bytes","scope":"out_of_scope",
+                    "input_base":SourceSnapshot::read(first).unwrap().base.to_string()}])
             );
-            let location = &receipt["locations"]["entries"][0];
-            assert_eq!(location["file"], json!(first));
             assert_eq!(
-                location["origin"],
-                json!({"input":1,"pointer":"/files/0/edits/0"})
+                step.source(&original.binding.resolved).splices()[0].origin(),
+                Origin::new(1, "/files/0/edits/0")
             );
 
             fs::remove_file(&link).unwrap();
@@ -294,7 +298,6 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
                     error["origins"],
                     json!([{"input":redirected,"pointer":"/files/0","file":alias,"scope":"entry"}])
                 );
-                assert_eq!(error["request_pointers"], json!(["/files/0"]));
             }
             assert_eq!(fs::read(&real).unwrap(), bytes.as_bytes());
             assert_eq!(fs::read(&alias).unwrap(), bytes.as_bytes());
@@ -745,9 +748,9 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
     assert_eq!(contributions(&undo), [(1..1, 0), (3..5, 0)]);
     let receipt = serde_json::to_value(execute(&undo, Mode::Commit).unwrap()).unwrap();
     assert_eq!(receipt["changed"], false);
-    let locations = &receipt["locations"]["entries"];
-    assert_eq!(locations[0]["role"], "destination");
-    assert_eq!(locations[1]["role"], "source");
+    let splices = undo.source(&original.binding.resolved).splices();
+    assert_eq!(splices[0].role, Role::Destination);
+    assert_eq!(splices[1].role, Role::Source);
     let tail = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}});
     for edits in both_orders(edit, tail) {
         assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
@@ -771,19 +774,14 @@ fn check_reversed_edits(
     }
 
     fs::write(&original.binding.file, result).unwrap();
+    let edited = SourceSnapshot::read(&original.binding.file).unwrap();
     let receipt = preview_restoration(&inverse, &[(original, result)]);
     let commit = serde_json::to_value(execute(&inverse, Mode::Commit).unwrap()).unwrap();
-    assert_eq!(commit["locations"], receipt["locations"]);
-    assert_eq!(commit["file_effects"], receipt["file_effects"]);
-    let locations = receipt["locations"]["entries"].as_array().unwrap();
-    assert_eq!(locations.len(), edits.len());
-    for (location, (span, _, input)) in locations.iter().zip(edits) {
-        assert_eq!(location["origin"]["input"], *input);
-        assert_eq!(
-            location["span"],
-            json!({"start":span.start, "end":span.end})
-        );
-    }
+    assert_eq!(
+        effects_at(&receipt, "input_base", &[&edited]),
+        effects_at(&commit, "result_base", &[original])
+    );
+    assert_eq!(fs::read(&original.binding.file).unwrap(), original.bytes);
 }
 
 #[test]
@@ -1156,13 +1154,16 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
         let preview = json!(execute(&damage, Mode::Preview).unwrap());
         let forward = json!(execute(&damage, Mode::Commit).unwrap());
         assert_eq!(forward["status"], "committed");
-        assert_eq!(forward["file_effects"], preview["file_effects"]);
         assert_eq!(
             forward["file_effects"][0]["diagnostics"]["entries"],
             json!([finding])
         );
         let broken = SourceSnapshot::read(&file).unwrap();
         assert_eq!(broken.bytes, invalid.as_bytes());
+        assert_eq!(
+            effects_at(&preview, "input_base", &[&original]),
+            effects_at(&forward, "result_base", &[&broken])
+        );
 
         let undo = reload(inverse_for(&repair, std::slice::from_ref(&broken)).unwrap());
         let path = &original.binding.resolved;
@@ -1170,6 +1171,7 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
         assert_eq!(undo.source(path).splices(), damage.source(path).splices());
         let restored = json!(execute(&repair, Mode::Commit).unwrap());
         let back = &restored["file_effects"][0];
+        assert_eq!(back["result_base"], original.base.to_string());
         assert_eq!(
             back["diagnostics"],
             json!({"status":"checked","total":0,"omitted":0,"entries":[]})
@@ -1419,7 +1421,7 @@ fn equal_value_writes_still_conflict_at_original_positions() {
 }
 
 #[test]
-fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
+fn locked_preview_and_commit_count_net_byte_changes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source");
     let original = "a\nb\nc\n";
@@ -1433,7 +1435,8 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
         open.set_modified(std::time::UNIX_EPOCH).unwrap();
         let before = open.metadata().unwrap().modified().unwrap();
         let plan = plan(&file, vec![replace(1, text), delete(2)]).unwrap();
-        let inverse = inverse_for(&plan, &[SourceSnapshot::read(&file).unwrap()]).unwrap();
+        let initial = SourceSnapshot::read(&file).unwrap();
+        let inverse = inverse_for(&plan, std::slice::from_ref(&initial)).unwrap();
         let preview = execute(&plan, Mode::Preview).unwrap();
         assert_eq!(preview.text[0].after, expected);
         assert_eq!(fs::read(&file).unwrap(), original.as_bytes());
@@ -1446,7 +1449,11 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
         assert_eq!(result["status"], "committed");
         assert_eq!(result["changed"], changed);
         assert!(result.get("would_change").is_none());
-        for report in [&preview, &result] {
+        let final_state = SourceSnapshot::read(&file).unwrap();
+        for (report, key, snapshot) in [
+            (&preview, "input_base", &initial),
+            (&result, "result_base", &final_state),
+        ] {
             assert_eq!(report["checked_files"], 1);
             assert_eq!(report["change_count"], usize::from(changed));
             let effect = if changed {
@@ -1455,14 +1462,11 @@ fn locked_preview_and_commit_distinguish_net_effect_from_locations() {
                 "same_bytes"
             };
             assert_eq!(
-                report["file_effects"],
+                effects_at(report, key, &[snapshot]),
                 json!([{"file":file,"effect":effect,"scope":"out_of_scope"}])
             );
-            assert_eq!(report["locations"]["total"], 2);
-            assert_eq!(report["locations"]["entries"].as_array().unwrap().len(), 2);
         }
-        assert_eq!(result["locations"], preview["locations"]);
-        assert_eq!(fs::read(&file).unwrap(), expected.as_bytes());
+        assert_eq!(final_state.bytes, expected.as_bytes());
         if !changed {
             assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
         }

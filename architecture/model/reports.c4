@@ -8,9 +8,9 @@ model {
     render = operation "Project the result" {
       summary "Serialize the actual phase. Optional detail never determines the outcome."
       description """
-        Project the outcome before encoding it. For JSON commands send the result or typed error to stdout. In text views send only success output to stdout and any typed failure to stderr. Emit summaries only on success.
+        Encode each structured result as one compact JSON object followed by LF. Preserve whitespace inside strings. For JSON commands send the result or typed error to stdout. In text views send only success output to stdout and any typed failure to stderr. Emit summaries only on success.
 
-        Use the same `PathValue` encoder for read results, error details, effects, locations, publication and recovery. Emit a string for Unicode and a native object otherwise. Use compact JSON even in read headers, diagnostic notices and error messages. Diff headers follow [[execution.preflight]] instead.
+        Use the same `PathValue` encoder for read results, error details, effects, publication and recovery. Emit a string for Unicode and a native object otherwise. Use compact JSON even in read headers, diagnostic notices and error messages. Diff headers follow [[execution.preflight]] instead.
 
         Exit 0 for success, 1 for command failure, 2 for usage on stderr before input. A detected encoding, write or flush failure overrides those with exit 3. Preserve any known outcome for a short fallback on a working stderr. Never retry or roll back for a delivery failure.
       """
@@ -26,16 +26,16 @@ model {
     }
 
     facts = local "EffectFacts" {
-      summary "per-source effects · locations · syntax diagnostics"
+      summary "per-file effects · versions · syntax diagnostics"
       description """
         - `files: NonEmptyMap<ResolvedPath, FileFacts>`
-        - `FileFacts = { file: Operand, action: Check | Text(before, after, Reporting) }`
-        - `locations: Bounded<LocatedOrigin>`
-        - `LocatedOrigin = { file, origin, role, span }`
+        - `FileFacts = { file: Operand, version: BaseToken, action: Check | Text(before, after, Reporting) }`
         - `Reporting = OutOfScope | Structural(Policy, Diagnostics)`
         - `Diagnostics = Unavailable(reason) | Checked(Bounded<Finding>)`
 
         Use the first spelling of each [[plans.file]] for display. Classify the locked action before filtering replacements. Equal bytes do not turn text into a check. Report diagnostics for each structurally edited file, even a no-op. Only the transaction establishes success.
+
+        For preview, use the verified input version. For commit, keep that version for checks and unchanged text. For changed text, use the resolved path and the complete replacement bytes, reusing the base already computed for a requested inverse. Never reopen the file to construct the report. Discard these facts on failure.
       """
     }
 
@@ -55,19 +55,19 @@ model {
     }
 
     report = exchange "Effect report" {
-      summary "checked_files · change_count · detail · optional diff"
+      summary "file effects · versions · counts · optional diff"
       description """
         - `file_effects: NonEmpty<FileRow>`
-        - `FileRow = { file: Operand, effect: check_only | same_bytes | different_bytes, scope: out_of_scope | structural }`
+        - `FileRow = { file: Operand, effect: check_only | same_bytes | different_bytes, scope: out_of_scope | structural }` plus exactly one version field.
+        - Preview: `input_base`. Committed write or apply (including undo): `result_base`. Both use the file token accepted by `--base`.
         - Checks always have `out_of_scope`. Only `structural` rows carry `provider`, `grammar` and `diagnostics` (see [[reports.coverage]]).
         - `checked_files: Count`
         - `change_count: Count`
-        - `locations: Bounded<LocatedOrigin>`
         - `diff: { text }?`
 
-        List every source in the same order for preview, immediate and saved commits and inverses. Count the rows and the subset with different bytes before limiting detail. Project [[plans.text]] splices in that file order, then stored order within each file. Take the first 16 locations across the batch, with totals and omissions. An omitted location says nothing about a file's effect.
+        List every source in the same order for preview, immediate and saved commits and inverses. Count all rows and the subset with different bytes. Keep individual ranges, origins and move roles in [[plans.text]]. A file version does not identify a selection or establish freshness at delivery.
 
-        Render the complete diff using only the checked buffers and header paths from [[execution.preflight]]. A requested header must be representable before execution can succeed. Suppressing it leaves all other fields intact. A move can contribute two locations but no hunks. `preview --diff` sends only diff bytes to stdout. On stderr identify any saved input digest and summarize files with findings or unavailable checks.
+        Render the complete diff using only the checked buffers and header paths from [[execution.preflight]]. A requested header must be representable before execution can succeed. Suppressing it leaves all other fields intact. A move can leave the bytes unchanged and produce no hunks. `preview --diff` sends only diff bytes to stdout. On stderr identify any saved input digest and summarize files with findings or unavailable checks.
       """
     }
 
@@ -103,12 +103,12 @@ model {
       summary "cause · relevant paths · original input positions · conditional evidence"
       description """
         - `type: ErrorKind`
-        - `origins: ErrorOrigin[]`
+        - `origins: ErrorOrigin[]?`
         - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
         - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | AmbiguousName(file, base, Bounded<HitHeader + span_count>) | OtherDetail`
         - `publication: { output, published: false | null | true }?`
 
-        Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
+        Identify each request position by its input ordinal and pointer together. For file errors use the spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
 
         Omit `publication` only if saving never started. Otherwise report the requested output and map the evidence from [[plans.codec]]: `NotInstalled` → `false`, `Unconfirmed` → explicit `null`, `Installed` → `true`. A pre-existing output can cause `false`. An error after a successful save keeps `true`.
 

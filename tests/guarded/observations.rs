@@ -2,11 +2,12 @@ use std::fs;
 
 use serde_json::{Value, json};
 
+use super::common::effects_without_base;
 use super::plan::receipt;
 use super::{run_identedit, run_identedit_with_stdin, write_json};
 
 #[test]
-fn diagnostics_are_per_file_even_when_locations_run_out() {
+fn diagnostic_limits_are_per_file() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, alias, plan, undo] =
         ["a.py", "b.py", "./b.py", "plan", "undo"].map(|name| dir.path().join(name));
@@ -32,7 +33,6 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     assert_eq!(fs::read_to_string(&a).unwrap(), original);
     assert_eq!(fs::read_to_string(&b).unwrap(), second);
     let rows = &preview["file_effects"];
-    assert_eq!(preview["locations"]["omitted"], 3);
     assert_eq!(rows[0]["file"], json!(a));
     let findings = &rows[0]["diagnostics"];
     assert_eq!(findings["total"], 18);
@@ -54,7 +54,10 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
         undo,
     ]));
     assert!(commit.get("diff").is_none());
-    assert_eq!(commit["file_effects"], *rows);
+    assert_eq!(
+        effects_without_base(&commit),
+        effects_without_base(&preview)
+    );
     assert_eq!(
         fs::read_to_string(&a).unwrap(),
         original.replace("pass", "")
@@ -69,7 +72,7 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     assert_eq!(fs::read_to_string(&a).unwrap(), original);
     assert_eq!(fs::read_to_string(&b).unwrap(), second);
     let immediate = write_json(&request);
-    assert_eq!(immediate["file_effects"], *rows);
+    assert_eq!(immediate["file_effects"], commit["file_effects"]);
     for result in [&preview, &commit, &restored, &immediate] {
         assert!(result.get("structure_changes").is_none());
         for row in result["file_effects"].as_array().unwrap() {
@@ -126,8 +129,9 @@ fn fixed_plans_keep_their_diagnostic_policy_even_for_matching_filenames_and_name
     }
 
     let rows = &preview["file_effects"];
-    assert_eq!(result["file_effects"], *rows);
-    assert_eq!(restored["file_effects"], *rows);
+    let expected = effects_without_base(&preview);
+    assert_eq!(effects_without_base(&result), expected);
+    assert_eq!(effects_without_base(&restored), expected);
     assert_eq!(rows[0]["provider"], "tree-sitter-python");
     assert_eq!(rows[0]["grammar"], "installed");
     assert_eq!(

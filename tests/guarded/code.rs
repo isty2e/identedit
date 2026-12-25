@@ -92,15 +92,6 @@ fn scoped_captures_edit_original_bytes_including_comments_and_strings() {
         fs::read_to_string(path).unwrap(),
         "# α12\r\ndef foo():\r\n    # 34:α\r\n    return '56:α'\r\n"
     );
-    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["locations"]["total"], 2);
-    for (i, part) in ["α34", "α56"].iter().enumerate() {
-        let start = source.find(part).unwrap();
-        assert_eq!(
-            receipt["locations"]["entries"][i]["span"],
-            json!({"start":start,"end":start+part.len()})
-        );
-    }
 }
 
 #[test]
@@ -316,7 +307,6 @@ fn a_move_distinguishes_the_failed_source_from_the_edit_that_requested_it() {
     ] {
         assert_eq!(error["type"], "parse_failure");
         assert_eq!(error["stage"], "source");
-        assert_eq!(error["request_pointers"], json!([pointer]));
         assert_eq!(
             error["origins"],
             json!([{"input":0,"pointer":pointer,"file":file,"scope":"source"}])

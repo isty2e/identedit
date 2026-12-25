@@ -41,7 +41,10 @@ fn observations_use_the_entire_composed_file_even_when_the_structural_edit_is_a_
         let preview = submit("preview");
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
         let result = submit("write");
-        assert_eq!(result["file_effects"], preview["file_effects"]);
+        assert_eq!(
+            common::effects_without_base(&result),
+            common::effects_without_base(&preview)
+        );
         let row = &result["file_effects"][0];
         assert_eq!(row["scope"], "structural");
         assert_eq!(row["provider"], "tree-sitter-javascript");

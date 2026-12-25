@@ -46,6 +46,7 @@ pub(crate) struct Splice {
     pub role: Role,
 }
 
+#[cfg(test)]
 impl Splice {
     pub(crate) fn origin(&self) -> Origin {
         self.position.origin()
@@ -273,7 +274,6 @@ impl FixedPlan {
         self.sources.values()
     }
 
-    #[cfg(test)]
     pub(crate) fn source(&self, resolved: &std::path::Path) -> &PlannedSource {
         &self.sources[resolved]
     }
@@ -296,6 +296,10 @@ impl FixedPlan {
 impl PlannedSource {
     pub(crate) fn binding(&self) -> &Binding {
         &self.first.binding
+    }
+
+    pub(crate) fn base(&self) -> BaseToken {
+        self.base
     }
 
     pub(crate) fn recheck(&self) -> Result<(), IdenteditError> {
