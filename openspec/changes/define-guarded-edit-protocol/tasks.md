@@ -1,5 +1,7 @@
 # Tasks
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 Follow the order below rather than sorting by task number. Tasks 1.3 and 4.4 keep their original IDs for existing references. As you go, [keep tests for distinct failures](design.md#keep-tests-for-distinct-failures) and remove the code used only by discarded cases. Switch the public commands, help and repository skill together in [one cutover](design.md#migration-plan). As each caller switches, [remove its old path](design.md#replace-each-path-at-its-last-caller) in the same change.
 
 ## 1. Take two original lines through preview and commit

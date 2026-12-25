@@ -4,7 +4,7 @@ Identedit selects a bundled parser by filename. It doesn’t inspect the content
 
 ## Bundled languages
 
-Use `read FILE --list` to inspect the nodes the parser found. You can filter by kind and, when available, by name. Reuse the [reference and base](structural-pipeline.md#reuse-a-reference) to edit the selected bytes. A grammar may reject valid code or accept code that won’t compile.
+To see what the parser found near a line, use `read FILE --list --lines N`. For a file-wide search use `--list --kind KIND` or `--list --name GLOB`. A grammar may omit a name, reject valid code or accept code that won’t compile. Use `--json` to get the [reference and base](structural-pipeline.md#reuse-a-reference) for an exact selection.
 
 Matching ignores case. A name in the last column matches the whole filename, without the directory. For example, `.bashrc` selects Bash, but `script` and `.json` have no matching extension.
 

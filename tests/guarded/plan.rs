@@ -1377,7 +1377,9 @@ mod native_names {
             .arg(&file)
             .args([
                 "--current",
-                "--symbol",
+                "--kind",
+                "function_definition",
+                "--name",
                 "ok",
                 "--replace",
                 "--text",
@@ -1511,7 +1513,7 @@ mod native_names {
         fs::write(root.join(&file), "def f(): pass\ndef f(): pass\n").unwrap();
         let lookup = cli(root, "read")
             .arg(&file)
-            .args(["--json", "--symbol", "f"])
+            .args(["--json", "--kind", "function_definition", "--name", "f"])
             .output()
             .unwrap();
         let error = &crate::common::failure(lookup)["error"];

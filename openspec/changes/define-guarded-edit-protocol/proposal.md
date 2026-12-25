@@ -1,5 +1,7 @@
 # Proposal
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 ## Why
 
 An agent can preview an edit in one checkout and apply it to another with identical files. Agents also have to copy per-line metadata to reuse a read, and saving a plan can erase distinctions needed to combine edits safely.

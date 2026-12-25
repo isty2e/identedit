@@ -1,81 +1,65 @@
 use std::cell::OnceCell;
+use std::collections::HashMap;
 
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
-use super::request::{decode_object, object_field};
 use super::source::{BaseToken, SourceSnapshot};
 use crate::config::path::{PathToken, parse_config_path, path_tokens_display};
 use crate::error::IdenteditError;
 use crate::structure::{Occurrence, Occurrences, Shape, Subject};
-use crate::symbols::{Entry, QualifiedNames, symbol_matches};
 use identedit_common::Span;
 use identedit_common::path::PathValue;
 use identedit_common::provider::Provider;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NodeRef {
-    #[serde(deserialize_with = "span_objects")]
-    pub(crate) spans: Vec<Span>,
-    #[serde(deserialize_with = "object_field")]
-    subject: Subject,
-    identity: String,
-}
-
-fn span_objects<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Span>, D::Error> {
-    #[derive(Deserialize)]
-    struct ObjectSpan(#[serde(deserialize_with = "object_field")] Span);
-    Ok(Vec::<ObjectSpan>::deserialize(d)?
-        .into_iter()
-        .map(|s| s.0)
-        .collect())
-}
-
-impl NodeRef {
-    pub(crate) fn has_code_bytes(&self) -> bool {
-        matches!(self.subject, Subject::Syntax { .. })
-            && matches!(self.spans.as_slice(), [span] if span.start < span.end)
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdenteditError> {
-        decode_object(bytes).map_err(|e| invalid(format!("Invalid node reference: {e}")))
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct Node {
-    pub(crate) reference: NodeRef,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) name: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub(crate) struct Header {
+    pub(crate) reference: String,
+    selection: &'static str,
     #[serde(flatten)]
-    node: Node,
+    pub(crate) node: Occurrence,
+    #[serde(flatten)]
+    pub(crate) setting: Option<SettingInfo>,
+    pub(crate) first_range: [Position; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     covering_lines: Option<[usize; 2]>,
 }
 
-pub(crate) fn line_range(lines: &[Span], span: &Span) -> std::ops::Range<usize> {
-    let first = lines.partition_point(|line| line.end <= span.start);
-    let end = lines.partition_point(|line| line.start < span.end);
-    first..end
+#[derive(Debug, Serialize)]
+pub(crate) struct SettingInfo {
+    pub(crate) path: Vec<PathToken>,
+    pub(crate) path_ambiguous: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) child_count: Option<usize>,
 }
 
-impl Header {
-    pub(crate) fn new(node: Node, lines: &[Span]) -> Self {
-        let covering_lines = node.reference.has_code_bytes().then(|| {
-            let rows = line_range(lines, &node.reference.spans[0]);
-            [rows.start + 1, rows.end]
-        });
-        Self {
-            node,
-            covering_lines,
-        }
+#[derive(Debug, Serialize)]
+pub(crate) struct Position {
+    pub(crate) line: usize,
+    pub(crate) byte: usize,
+}
+
+pub(crate) fn touched_lines(lines: &[Span], span: &Span) -> std::ops::Range<usize> {
+    let first = lines.partition_point(|line| line.end <= span.start);
+    if span.start != span.end {
+        return first..lines.partition_point(|line| line.start < span.end);
     }
+    // A gap belongs to the next byte's line, or the final line at EOF.
+    let owner = first.min(lines.len().saturating_sub(1));
+    owner..owner + 1
+}
+
+fn first_range(lines: &[Span], span: &Span) -> [Position; 2] {
+    let rows = touched_lines(lines, span);
+    let position = |row: usize, offset: usize| Position {
+        line: row + 1,
+        byte: offset - lines.get(row).map_or(0, |line| line.start),
+    };
+    [
+        position(rows.start, span.start),
+        position(rows.end - 1, span.end),
+    ]
 }
 
 #[derive(Debug, Serialize)]
@@ -93,19 +77,25 @@ struct CandidateSummary {
 }
 
 pub(crate) enum Selection {
-    Inventory {
+    List { scope: Scope, exclude: Vec<String> },
+    One(Address),
+}
+
+pub(crate) enum Scope {
+    Default {
+        paged: bool,
+    },
+    Children(ConfigPath),
+    Search {
         kind: Option<String>,
         name: Option<Pattern>,
-        exclude: Vec<String>,
     },
-    One(Address),
 }
 
 #[derive(Debug)]
 pub(crate) enum Address {
-    Symbol(String),
     ConfigPath(ConfigPath),
-    Reference(NodeRef),
+    Reference(String),
     Selector { kind: String, name: Pattern },
 }
 
@@ -132,76 +122,84 @@ impl ConfigPath {
     }
 }
 
-pub(crate) fn symbol_name(query: &str) -> Result<String, IdenteditError> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Err(invalid("Expected a nonempty symbol"));
-    }
-    Ok(query.to_owned())
-}
-
-impl Address {
-    pub(crate) fn symbol(query: &str) -> Result<Self, IdenteditError> {
-        symbol_name(query).map(Self::Symbol)
-    }
-}
-
-pub(crate) struct ReadNodes<'a> {
-    pub(crate) text: &'a str,
-    pub(crate) nodes: Vec<Node>,
+pub(crate) struct Matches {
+    pub(crate) view: &'static str,
+    pub(crate) indices: Vec<usize>,
 }
 
 impl Selection {
-    pub(crate) fn read<'a>(
-        &self,
-        source: &'a SourceSnapshot,
-        base: Option<BaseToken>,
-    ) -> Result<ReadNodes<'a>, IdenteditError> {
-        if let Some(base) = base {
-            source.check(base)?;
-        } else if matches!(self, Self::One(Address::Reference(_))) {
-            return Err(invalid("A node reference requires its observed base"));
-        }
-        let text = source.text()?;
-        let parsed = ParsedSource::parse(source)?;
-        let mut catalog = parsed.catalog()?;
-        let nodes = match self {
+    pub(crate) fn select(&self, catalog: &Catalog<'_>) -> Result<Matches, IdenteditError> {
+        let tree = &catalog.occurrences;
+        let (scope, exclude) = match self {
             Self::One(address) => {
-                let index = catalog.resolver().index(address)?;
-                vec![
-                    catalog
-                        .scope
-                        .expose(index, catalog.occurrences.nodes.swap_remove(index)),
-                ]
+                return Ok(Matches {
+                    view: "single",
+                    indices: vec![catalog.index(address)?],
+                });
             }
-            Self::Inventory {
-                kind,
-                name,
-                exclude,
-            } => catalog
-                .occurrences
-                .nodes
-                .into_iter()
-                .enumerate()
-                .filter(|(_, node)| {
-                    !exclude.iter().any(|k| k == node.subject.kind())
-                        && matches_filter(node, kind.as_deref(), name.as_ref())
-                })
-                .map(|(index, node)| catalog.scope.expose(index, node))
-                .collect(),
+            Self::List { scope, exclude } => (scope, exclude),
         };
-        Ok(ReadNodes { text, nodes })
+        let (view, mut indices) = match scope {
+            Scope::Search { kind, name } => {
+                let view = if tree.config.is_some() {
+                    "config_search"
+                } else {
+                    "syntax"
+                };
+                let matches = matching_indices(&tree.nodes, kind.as_deref(), name.as_ref());
+                (view, matches.collect())
+            }
+            Scope::Children(path) => {
+                let id = catalog.config_index(path)?;
+                ("config_children", tree.children(id).to_vec())
+            }
+            Scope::Default { .. } if tree.config.is_some() => {
+                let ids = match tree.root()? {
+                    Some(root)
+                        if matches!(
+                            tree.nodes[root].subject,
+                            Subject::Config {
+                                shape: Shape::Mapping,
+                                ..
+                            }
+                        ) && !tree.children(root).is_empty() =>
+                    {
+                        tree.children(root).to_vec()
+                    }
+                    Some(root) => vec![root],
+                    None => Vec::new(),
+                };
+                ("config_top", ids)
+            }
+            Scope::Default { paged: true } => ("syntax", (0..tree.nodes.len()).collect()),
+            Scope::Default { paged: false } => {
+                return Err(invalid(format!(
+                    "Listing syntax in {} requires --kind, --name or --lines (use --lines 1- for all nodes)",
+                    catalog.source.binding.file
+                )));
+            }
+        };
+        indices.retain(|&id| !exclude.iter().any(|k| k == tree.nodes[id].subject.kind()));
+        Ok(Matches { view, indices })
     }
 }
 
-fn matches_filter(node: &Occurrence, kind: Option<&str>, name: Option<&Pattern>) -> bool {
-    kind.is_none_or(|k| k == node.subject.kind())
-        && name.is_none_or(|pattern| node.name.as_deref().is_some_and(|s| pattern.matches(s)))
+fn matching_indices<'a>(
+    nodes: &'a [Occurrence],
+    kind: Option<&'a str>,
+    name: Option<&'a Pattern>,
+) -> impl Iterator<Item = usize> + 'a {
+    nodes.iter().enumerate().filter_map(move |(id, node)| {
+        let matches = kind.is_none_or(|k| k == node.subject.kind())
+            && name.is_none_or(|pattern| node.name.as_deref().is_some_and(|s| pattern.matches(s)));
+        matches.then_some(id)
+    })
 }
 
 pub(super) struct Catalog<'a> {
     source: &'a SourceSnapshot,
     scope: OccurrenceScope,
+    steps: OnceCell<Vec<PathStep>>,
     pub(super) occurrences: Occurrences<'a>,
 }
 
@@ -230,78 +228,79 @@ impl<'a> ParsedSource<'a> {
         Ok(Catalog {
             source: self.source,
             scope: OccurrenceScope::new(self.source.base, self.provider.name()),
+            steps: OnceCell::new(),
             occurrences: crate::structure::from_tree(&self.tree, &self.source.bytes)?,
         })
     }
 }
 
-impl Catalog<'_> {
-    pub(super) fn resolver(&self) -> Resolver<'_> {
-        Resolver {
-            catalog: self,
-            names: OnceCell::new(),
-        }
+// The ordinal is part of the verified token, not a selector on its own.
+// It identifies the only possible match without hashing the tree for every edit.
+struct OccurrenceScope(blake3::Hasher);
+
+fn selection(node: &Occurrence) -> &'static str {
+    match node.subject {
+        Subject::Syntax { .. } => "syntax",
+        Subject::Config { .. } => "config",
     }
 }
-
-pub(super) struct Resolver<'a> {
-    catalog: &'a Catalog<'a>,
-    names: OnceCell<QualifiedNames<'a>>,
-}
-
-// Ordinals belong to the full provider traversal, before any query or
-// window. Even equally named parents with identical spans are distinct.
-struct OccurrenceScope(blake3::Hasher);
 
 impl OccurrenceScope {
     fn new(base: BaseToken, provider: &str) -> Self {
-        let mut scope = blake3::Hasher::new_derive_key("identedit node occurrence v1");
-        scope.update(base.to_string().as_bytes());
-        scope.update(provider.as_bytes());
-        Self(scope)
+        let mut hash = blake3::Hasher::new_derive_key("identedit structural selection v2");
+        serde_json::to_writer(&mut hash, &(base.to_string(), provider)).unwrap();
+        Self(hash)
     }
 
-    fn identity(&self, index: usize) -> String {
+    fn reference(&self, index: usize, node: &Occurrence) -> String {
         let mut hash = self.0.clone();
-        hash.update(&(index as u64).to_le_bytes());
-        hash.finalize().to_hex().to_string()
+        serde_json::to_writer(
+            &mut hash,
+            &(index, selection(node), &node.subject, &node.spans),
+        )
+        .unwrap();
+        format!("{index}.{}", hash.finalize().to_hex())
     }
 
-    fn bind(&self, nodes: &[Occurrence], reference: &NodeRef) -> Result<usize, IdenteditError> {
-        let mut matches = nodes.iter().enumerate().filter(|(index, node)| {
-            node.subject == reference.subject
-                && node.spans == reference.spans
-                && self.identity(*index) == reference.identity
-        });
-        match (matches.next(), matches.next()) {
-            (Some((index, _)), None) => Ok(index),
-            _ => Err(invalid(
-                "Node reference does not match one complete occurrence on this base",
-            )),
-        }
-    }
-
-    fn expose(&self, index: usize, node: Occurrence) -> Node {
-        Node {
-            reference: NodeRef {
-                spans: node.spans,
-                subject: node.subject,
-                identity: self.identity(index),
-            },
-            name: node.name,
-        }
+    fn bind(&self, nodes: &[Occurrence], reference: &str) -> Result<usize, IdenteditError> {
+        reference
+            .split_once('.')
+            .and_then(|(prefix, _)| prefix.parse::<usize>().ok())
+            .filter(|&id| {
+                nodes
+                    .get(id)
+                    .is_some_and(|node| self.reference(id, node) == reference)
+            })
+            .ok_or_else(|| {
+                invalid("Node reference does not match one complete occurrence on this base")
+            })
     }
 }
 
-fn named(node: &Occurrence) -> Option<Entry<'_>> {
-    let Subject::Syntax { kind } = &node.subject else {
-        return None;
-    };
-    Some(Entry {
-        span: node.spans[0],
-        kind,
-        name: node.name.as_deref()?,
-    })
+#[derive(Default, Clone)]
+struct PathStep {
+    index: usize,
+    ambiguous: bool,
+}
+
+// Mark duplicate siblings before filtering. Build only the paths that we show.
+fn path_steps(tree: &Occurrences<'_>) -> Vec<PathStep> {
+    let mut steps = vec![PathStep::default(); tree.settings.len()];
+    let mut seen = HashMap::new();
+    for (id, setting) in tree.settings.iter().enumerate() {
+        for (index, &child) in tree.children(id).iter().enumerate() {
+            steps[child].index = index;
+        }
+        if setting.parent.is_some() && tree.nodes[id].name.is_none() {
+            continue;
+        }
+        let key = (setting.parent, tree.nodes[id].name.as_deref());
+        if let Some(previous) = seen.insert(key, id) {
+            steps[previous].ambiguous = true;
+            steps[id].ambiguous = true;
+        }
+    }
+    steps
 }
 
 pub(super) enum Lookup {
@@ -309,36 +308,64 @@ pub(super) enum Lookup {
     Missing { parent: Option<usize>, first: usize },
 }
 
-impl Resolver<'_> {
-    pub(super) fn index(&self, address: &Address) -> Result<usize, IdenteditError> {
-        let nodes = &self.catalog.occurrences.nodes;
-        let source = self.catalog.source;
-        match address {
-            Address::Reference(reference) => self.catalog.scope.bind(nodes, reference),
-            Address::ConfigPath(query) => match self.config_lookup(query)? {
-                Lookup::Hit(id) => Ok(id),
-                Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
-                    selector: format!("config-path={query}"),
-                    file: source.binding.file.clone(),
-                }),
-            },
-            Address::Symbol(query) => {
-                let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
-                    let entry = named(node)?;
-                    symbol_matches(Some(entry.name), query, || {
-                        let names = self.names.get_or_init(|| {
-                            QualifiedNames::new(nodes.iter().filter_map(named).collect())
+impl Catalog<'_> {
+    pub(crate) fn describe(&self, id: usize, lines: &[Span]) -> Header {
+        let tree = &self.occurrences;
+        let node = &tree.nodes[id];
+        let range = first_range(lines, &node.spans[0]);
+        let covering_lines = (matches!(node.subject, Subject::Syntax { .. })
+            && node.spans[0].start != node.spans[0].end)
+            .then(|| [range[0].line, range[1].line]);
+        let setting = match node.subject {
+            Subject::Syntax { .. } => None,
+            Subject::Config { shape, .. } => {
+                let steps = self.steps.get_or_init(|| path_steps(tree));
+                let mut path = Vec::new();
+                let mut path_ambiguous = false;
+                for part in std::iter::once(id).chain(tree.ancestors(id)) {
+                    path_ambiguous |= steps[part].ambiguous;
+                    if tree.settings[part].parent.is_some() {
+                        path.push(match &tree.nodes[part].name {
+                            Some(name) => PathToken::Key(name.clone()),
+                            None => PathToken::Index(steps[part].index),
                         });
-                        Some(names.qualify(entry))
-                    })
-                    .then_some(index)
-                });
-                self.unique_match(matches, || format!("symbol='{query}'"))
+                    }
+                }
+                path.reverse();
+                Some(SettingInfo {
+                    path,
+                    path_ambiguous,
+                    child_count: (shape != Shape::Scalar).then(|| tree.children(id).len()),
+                })
             }
+        };
+        Header {
+            reference: self.scope.reference(id, node),
+            selection: selection(node),
+            node: node.clone(),
+            setting,
+            first_range: range,
+            covering_lines,
+        }
+    }
+
+    fn config_index(&self, path: &ConfigPath) -> Result<usize, IdenteditError> {
+        match self.config_lookup(path)? {
+            Lookup::Hit(id) => Ok(id),
+            Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
+                selector: format!("config-path={path}"),
+                file: self.source.binding.file.clone(),
+            }),
+        }
+    }
+
+    pub(super) fn index(&self, address: &Address) -> Result<usize, IdenteditError> {
+        let nodes = &self.occurrences.nodes;
+        match address {
+            Address::Reference(reference) => self.scope.bind(nodes, reference),
+            Address::ConfigPath(query) => self.config_index(query),
             Address::Selector { kind, name } => {
-                let matches = nodes.iter().enumerate().filter_map(|(index, node)| {
-                    matches_filter(node, Some(kind), Some(name)).then_some(index)
-                });
+                let matches = matching_indices(nodes, Some(kind), Some(name));
                 self.unique_match(matches, || format!("kind='{kind}', name='{name}'"))
             }
         }
@@ -349,8 +376,7 @@ impl Resolver<'_> {
         mut matches: impl Iterator<Item = usize>,
         selector: impl Fn() -> String,
     ) -> Result<usize, IdenteditError> {
-        let catalog = self.catalog;
-        let source = catalog.source;
+        let source = self.source;
         let Some(first) = matches.next() else {
             return Err(IdenteditError::TargetMissingSelector {
                 selector: selector(),
@@ -371,12 +397,7 @@ impl Resolver<'_> {
         let lines = identedit_common::source_line_spans(source.text()?).collect::<Vec<_>>();
         let candidates = indices
             .into_iter()
-            .map(|index| {
-                let node = catalog
-                    .scope
-                    .expose(index, catalog.occurrences.nodes[index].clone());
-                Header::new(node, &lines)
-            })
+            .map(|index| self.describe(index, &lines))
             .collect();
         Err(IdenteditError::AmbiguousTargetSelector {
             selector: selector(),
@@ -395,8 +416,8 @@ impl Resolver<'_> {
         use Shape::{Mapping, Sequence};
         use Subject::Config;
 
-        let tree = &self.catalog.occurrences;
-        let source = self.catalog.source;
+        let tree = &self.occurrences;
+        let source = self.source;
         let path = &query.path;
         let missing = || IdenteditError::TargetMissingSelector {
             selector: format!("config-path={query}"),
@@ -461,4 +482,45 @@ fn one_or_none(
         });
     }
     Ok(first)
+}
+
+#[cfg(test)]
+#[test]
+fn reference_verification_requires_the_entire_original_selection() {
+    use crate::structure::Role;
+
+    let base = BaseToken::for_bytes(std::path::Path::new("s.toml"), b"a.x=1\na.y=2");
+    let scope = OccurrenceScope::new(base, "toml");
+    let node = Occurrence {
+        subject: Subject::Config {
+            role: Role::Member,
+            shape: Shape::Mapping,
+        },
+        name: Some("a".into()),
+        spans: vec![Span { start: 0, end: 5 }, Span { start: 6, end: 11 }],
+    };
+    let token = scope.reference(0, &node);
+    let original = std::slice::from_ref(&node);
+    assert_eq!(scope.bind(original, &token).unwrap(), 0);
+    assert!(
+        OccurrenceScope::new(base, "other")
+            .bind(original, &token)
+            .is_err()
+    );
+
+    // Simulate a changed provider traversal on the same file version.
+    let mut shorter = node.clone();
+    shorter.spans.pop();
+    let mut reordered = node.clone();
+    reordered.spans.reverse();
+    let mut merged = node.clone();
+    merged.spans = vec![Span { start: 0, end: 11 }];
+    let mut root = node.clone();
+    root.subject = Subject::Config {
+        role: Role::Root,
+        shape: Shape::Mapping,
+    };
+    for changed in [shorter, reordered, merged, root] {
+        assert!(scope.bind(&[changed, node.clone()], &token).is_err());
+    }
 }

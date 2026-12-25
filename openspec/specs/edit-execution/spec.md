@@ -15,7 +15,7 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 - **AND** a saved preview with the same valid digest, or a numeric replacement with the matching base, can consume its input
 
 #### Scenario: Two arguments claim the same stream
-- **WHEN** the caller supplies `--request -` twice or combines `--reference -` with `--text-file -`
+- **WHEN** the caller supplies `--request -` twice
 - **THEN** the command fails as usage without reading either input
 
 ### Requirement: Resolve file entries without changing the selected name
@@ -410,7 +410,7 @@ The five read and edit commands SHALL exit 0 on success, 1 on input or execution
 - **AND** both exit 1 with the same cause and no success warnings
 
 #### Scenario: Required selection versus optional diagnostics
-- **WHEN** a provider required to select a symbol cannot load
+- **WHEN** a provider required to select a syntax node cannot load
 - **THEN** preview fails with exit 1, unlike a missing result checker after successful selection
 
 ### Requirement: Keep delivery separate from the command outcome

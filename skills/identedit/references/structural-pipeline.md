@@ -1,65 +1,93 @@
-# Symbols, references and code edits
+# Syntax nodes, references and code edits
 
-Use an exact local or qualified `--symbol` for a unique function or method. Use `--kind` and `--name` together for a kind-specific glob. Use `--list` when you want to see every match instead of requiring one.
+Start with numbered lines. If you don’t know the grammar’s names for the nodes near line 8, try `identedit read FILE --list --lines 8`. On [supported code files](languages.md), `--list` needs a line range, a kind or a name filter. `--list --lines 1-` requests the whole tree. Even a single line can contain many nodes.
+
+`--kind` matches exactly. Repeat `--exclude-kind KIND` to remove kinds from a list. `--name` and JSON `selector.name` match a glob against the grammar’s own name field. The field may be missing or describe a use rather than a definition. Identedit doesn’t search the source or build qualified names.
+
+**A displayed name can be a pattern for another node.** Shell quotes stop the shell from expanding a glob, but Identedit still interprets it. Given JavaScript methods `[Symbol.iterator]()` and `t()`, `--kind method_definition --name '[Symbol.iterator]'` selects `t` because brackets match one character from the set. To edit the method you saw, [reuse its reference](#reuse-a-reference). For a literal search, write `--name '[[]Symbol.iterator[]]'`. Use `[?]` and `[*]` for literal `?` and `*`.
+
+Use `--kind` and `--name` together without `--list` to require a unique match in the entire file. In this Bash example both classes have a method called `process`. Inspect the results before choosing one:
 
 ```bash
 work=$(mktemp -d) && cd "$work" &&
-printf 'class A:\n    def process(self, data):\n        return data.strip()\n' > sample.py &&
-identedit read sample.py --list --kind function_definition --name 'proc*' &&
-identedit read sample.py --symbol A.process --context 1 --json > hit.json &&
-jq . hit.json
+printf 'class A:\n    def process(self, data): return data\nclass B:\n    def process(self, data):\n        return data.strip()\n' > sample.py &&
+identedit read sample.py --list --kind function_definition --name 'proc*' --context 1 --json > hit.json &&
+jq '.files[0] | {match_count, displayed_count, nodes, windows}' hit.json
 ```
-
-`--list` accepts either filter alone, both or neither, plus repeatable `--exclude-kind`. Kinds match exactly. A glob applies to a named occurrence, not its qualified path. Quote the glob so the shell doesn’t expand it.
 
 ### Paging and context
 
-A list reports `match_count` across the file before paging. A page with no hits and a positive count has matches elsewhere. A list hit appears on each page touched by its spans. A gap belongs to the next byte’s line, the last line at EOF, or the first page of an empty file.
+`match_count` counts all matches in the requested view before paging. `displayed_count` counts the rows shown. `--lines 4-5` would show one of the two methods, not make its name unique. A list shows a hit on each page its spans touch. A gap belongs to the next byte’s line, the last line at EOF, or the first page of an empty file.
 
-In JSON, each `files` entry has `total` lines and a `nodes` array. Each hit has a `reference` and `windows`. Lists omit source (`windows: []`) unless you request `--context N` (including zero) or `--show-anchors`. A single lookup includes source by default and resolves across the file before paging. Even when the page hides all source, you still get its reference.
+Read `4:4..5:27` as line 4, byte 4 through line 5, just before byte 27. Lines start at one, byte offsets at zero. JSON uses `first_range` for these positions and `spans` for all absolute byte ranges, also with exclusive ends. Text shows the first range and the number of additional spans. A nonempty code hit also gives `covering_lines` in JSON, the inclusive range of **whole lines** touched by the node. Two nodes can share those lines.
 
-Context adds up to N lines on each side, clipped to `--lines` if supplied. Each window uses [original coordinates](line-editing.md#read-a-page). Boundaries can include source outside the selected span. A nonempty code hit also gives `covering_lines`, the inclusive range touched by the **full** node. Gaps and configuration entries omit it. Two functions on one line can share that range but have different references.
+Each file has one `base`, `total` line count, `nodes` and shared `windows`. Lists omit source unless you request `--context N` (including zero) or `--show-anchors`. A single lookup includes source by default. Context adds up to N lines on each side, clipped to the page. Overlapping windows show each [original line](line-editing.md#read-a-page) once. `partial` and `off_page` describe visibility, not a shorter selection or a failed lookup.
 
 ## Reuse a reference
 
-For the single lookup above, copy the whole `.reference` and its file’s `base`. The base covers the resolved path and every byte. The reference includes `subject`, `identity` and ordered half-open byte `spans`. Never turn a displayed window, line number or name into a reference.
+For an exact selection use `--json`. Text rows omit references. Copy the file’s `base` and the chosen hit’s `reference` string. The `selection`, `subject` and ordered `spans` describe what you chose. Even a partial page gives the full spans. Don’t send the description back.
+
+Here the method in `B` covers lines 4–5. Reopen it on the observed version, then preview a substitution:
 
 ```bash
 base=$(jq -er '.files[0].base' hit.json) &&
-jq -e '.files[0].nodes[0].reference' hit.json > method.json &&
-identedit read sample.py --base "$base" --reference method.json &&
-identedit preview sample.py --base "$base" --reference method.json \
+ref=$(jq -er '.files[0].nodes[] | select(.covering_lines == [4,5]) | .reference' hit.json) &&
+identedit read sample.py --base "$base" --ref "$ref" &&
+identedit preview sample.py --base "$base" --ref "$ref" \
   --scoped-regex '\bdata\b' --text item
 ```
 
-`--reference -` reads the object from stdin. In a request, put that object in `target.reference` with the observed token in the file entry’s `base`. Neither accepts `current` for a reference.
+`--ref` leaves stdin free for `--text-file -`. In a request, copy the string to `target.reference` and the observed version to the file entry’s `base`. A move’s gap reference needs the destination entry’s base. Never use `current` or pair an old reference with a new base. If either check fails, read again and choose on that version.
 
-For `ambiguous_target` on a symbol or kind/name pair, use `error.file` and `error.base`. `error.candidates` gives up to 16 headers with references but no windows. `error.candidate_summary` counts `total` and `omitted`. Inspect candidates under that base. If the right one is missing, run `read FILE --base TOKEN --list` without paging. Look at the context before choosing. Ambiguity during config path traversal may have no complete candidate at all.
+For `ambiguous_target` on a kind/name pair, inspect `error.file`, `error.base` and `error.candidates`. The error gives at most 16 candidates. If `error.candidate_summary.omitted` is positive, repeat the filters with `read FILE --base TOKEN --list --kind KIND --name GLOB --json` without paging. Check the context before choosing. A duplicate key during path traversal may leave no complete candidate.
 
 ### Looking up a configuration path
 
-Use `--config-path` on JSON and TOML. `--list --kind member --name 'port*'` instead finds matching keys across the file. Other roles are `element` and `root`. Only members can have names. A reference identifies the entry, not a raw key token. A TOML table can have one span per contributing declaration with unrelated entries between them. Keep **all** spans even on a partial page. See [paths and duplicate keys](config-path-patching.md#path-syntax).
+For JSON and TOML, `--list` shows the top level. `--list --config-path P` lists direct children. To expand a root array use `--list --config-path '[]'`. `--list --kind member --name 'port*'` finds matching keys at any depth. Other roles are `element` and `root`. A TOML table can have separate spans for declarations on either side of unrelated entries. See [paths and duplicate keys](config-path-patching.md#path-syntax).
 
-For YAML, use `identedit read app.yaml --list --context 0 --json` to find a syntax node, then [reuse its reference](#reuse-a-reference) with the observed base. You can also [edit lines](line-editing.md). These edits change the selected text without resolving YAML paths or aliases.
+For YAML, use `identedit read app.yaml --list --lines 8 --context 0 --json` near the relevant line. Choose a syntax reference or [edit lines](line-editing.md). Neither resolves YAML paths or aliases.
 
 ## Editing a code node
 
 To write the example change after inspecting the preview, use the same base and reference:
 
 ```bash
-identedit write sample.py --base "$base" --reference method.json \
+identedit write sample.py --base "$base" --ref "$ref" \
   --scoped-regex '\bdata\b' --text item
 ```
 
-This changes both `data` occurrences in `A.process`. It also matches comments and strings within the selected bytes. It isn’t a semantic rename. To look up a target afresh, use `--current --symbol A.process` or `--current --kind function_definition --name 'proc*'` instead of a reference.
+This changes both `data` occurrences in `B.process`. The regex also matches comments and strings inside the span. It isn’t a semantic rename. For a fresh lookup on a file with a **unique** match, use `--current --kind function_definition --name process`.
 
 - `--scoped-regex` uses Rust regex syntax. In single-quoted replacement text, `$1` or `$name` expands a group, `${1}_new` separates a group from a suffix and `$$` inserts a literal dollar. A defined but unmatched group expands to empty. Invalid patterns, unknown captures and zero matches reject the whole batch. Use `--empty-text` to remove matches.
 - `--replace` and `--delete` affect exactly the selected bytes. `--insert-before` and `--insert-after` require nonempty text at the node edges. No indentation, separators or final line breaks are inferred. In the sample above a replacement should start at `def` because the first four spaces precede the method. Include eight spaces before `return`. A trailing newline in a replacement file can add a blank line before the retained source newline.
 - If the original doesn’t parse, repair it with a line edit first. If the [filename has no parser](languages.md), use lines instead of a node. Check [proposed syntax](protocol.md#syntax-diagnostics) and placement separately. Even a clean parse can put a method outside its class.
 
+### C and C++ functions without names
+
+The parser can report a `function_definition` without a name even when the source says `process_data`. A `--name` miss doesn’t mean the function is absent. In this example, inspect line 2, then list functions with their source. The same steps work for `a.cpp`.
+
+```bash
+work=$(mktemp -d) && cd "$work" &&
+printf 'void first(void) {}\nvoid process_data(void) {}\n' > a.c &&
+identedit read a.c &&
+identedit read a.c --list --lines 2 &&
+identedit read a.c --list --kind function_definition --context 0 --json > functions.json &&
+jq '.files[0] | {nodes, windows}' functions.json
+```
+
+After checking that the second function alone occupies line 2, replace just its span:
+
+```bash
+b=$(jq -er '.files[0].base' functions.json) &&
+r=$(jq -er '.files[0].nodes[] | select(.covering_lines == [2,2]) | .reference' functions.json) &&
+identedit write a.c --base "$b" --ref "$r" --replace --text 'void next(void) {}'
+```
+
+The first function stays unchanged. If you intend to change complete lines instead, use the same `--base` with `--lines`.
+
 ## Moving a code fragment
 
-A code move cuts **only** the selected nonempty span and inserts those literal bytes. Indentation, decorators, comments and newlines outside the span stay behind. Use a [line move](line-editing.md#moving-whole-lines) if you want whole rows and destination line endings instead.
+A code move cuts **only** the selected nonempty span. Indentation, decorators, attributes, comments and newlines outside it stay behind. For example, the inner function in `export function View()` starts after `export `. A decorated Python method can start at `@cache`, four bytes after the line starts. Moving that node can put `@cache` at column zero even with no parser findings. Inspect adjacent lines and use a [line move](line-editing.md#moving-whole-lines) to take whole rows with their indentation and destination line endings.
 
 `--move-before LINE` or `--move-after LINE` takes one original line number with `--base`, or an anchor with either binding. A line starts before indentation and ends after its terminator, if any. After an unterminated line, the fragment would join directly to the preceding text.
 
@@ -74,8 +102,8 @@ printf 'def g(): pass\n' > b.py &&
 identedit write --request - <<'JSON'
 {"version":1,"files":[
   {"file":"a.py","base":"current","edits":[
-    {"target":{"symbol":"f"},"op":{"type":"move","destination":1,
-      "gap":{"before":{"symbol":"g"}},"suffix":"\n"}}
+    {"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"move","destination":1,
+      "gap":{"before":{"selector":{"kind":"function_definition","name":"g"}}},"suffix":"\n"}}
   ]},
   {"file":"b.py","base":"current","edits":[]}
 ]}

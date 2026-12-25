@@ -12,7 +12,7 @@ Find where each change in a failed patch could go in the current file. Let the c
 #### Scenario: One match from stdin
 - **WHEN** a caller pipes a bare hunk to `read --from-diff - f` and its removed line occurs once
 - **THEN** the caller sees the match and the file version, with no plan or write even for this single candidate
-- **AND** adding `--list`, `--lines 1-20` or `--reference -` rejects the invocation before reading either input
+- **AND** adding `--list`, `--lines 1-20` or `--base TOKEN --ref R` rejects the invocation before reading either input
 
 ### Requirement: Separate unified input paths from timestamps
 In `---` and `+++` headers the reader SHALL interpret a tab as the separator before an optional timestamp field, which may be empty. A second tab SHALL invalidate the diff. This delimiter rule SHALL NOT apply to `*** Update File:` or an explicit `FILE`.

@@ -27,7 +27,7 @@ jq -es '.[0].files as $text | .[1].files[0] as $guard |
       {target:{lines:[1,1]}, op:{type:"replace", text:"timeout: 30"}}
     ]}),
     ($text[1] | {file, base, edits:[
-      {target:{symbol:"timeout"}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
+      {target:{selector:{kind:"function_definition",name:"timeout"}}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
     ]}),
     ($guard | {file, base, edits:[]})
   ]}' page.json guard.json > request.json &&

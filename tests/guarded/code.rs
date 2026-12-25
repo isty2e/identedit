@@ -28,7 +28,7 @@ fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
         ]})
     };
     for target in [
-        json!({"symbol":"f"}),
+        json!({"selector":{"kind":"function_definition","name":"f"}}),
         json!({"selector":{"kind":"function_definition","name":"f*"}}),
     ] {
         assert_eq!(rejected(request(target, base))["type"], "ambiguous_target");
@@ -39,7 +39,7 @@ fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
         "invalid_request"
     );
     let mut wrong = target.clone();
-    wrong["reference"]["spans"][0]["start"] = json!(0);
+    wrong["reference"] = json!(format!("{}0", reference.as_str().unwrap()));
     assert_eq!(rejected(request(wrong, base))["type"], "invalid_request");
     assert_eq!(fs::read_to_string(path).unwrap(), source);
 
@@ -49,13 +49,13 @@ fn a_paged_reference_binds_exactly_but_queries_search_the_entire_original() {
             path,
             "--base",
             base.as_str().unwrap(),
-            "--reference",
-            "-",
+            "--ref",
+            reference.as_str().unwrap(),
             "--replace",
-            "--text",
-            "def g(self):\n        pass",
+            "--text-file",
+            "-",
         ],
-        &reference.to_string(),
+        "def g(self):\n        pass",
     );
     assert!(output.status.success(), "{output:?}");
     let updated = source.replacen("def f(self): pass", "def g(self):\n        pass", 1);
@@ -111,7 +111,10 @@ fn identical_bytes_do_not_determine_observation_scope() {
     fs::write(&from, source).unwrap();
     let base = &read(&["--base-only", from.to_str().unwrap()])["files"][0]["base"];
     for (target, scope) in [
-        (json!({"symbol":"f"}), "structural"),
+        (
+            json!({"selector":{"kind":"function_definition","name":"f"}}),
+            "structural",
+        ),
         (json!({"lines":[1,1]}), "out_of_scope"),
     ] {
         fs::write(&from, source).unwrap();
@@ -149,8 +152,8 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
     let [first, last, next, eof] = [0, 1, 2, 3].map(|i| anchors[i].as_str().unwrap());
     for (flags, target, expected) in [
         (
-            &["--symbol", "f"][..],
-            json!({"symbol":"f"}),
+            &["--kind", "function_definition", "--name", "f"][..],
+            json!({"selector":{"kind":"function_definition","name":"f"}}),
             "\r\n  # next\r\nxdef f():\r\n    pass",
         ),
         (
@@ -180,7 +183,14 @@ fn the_source_selects_rows_or_literal_bytes_at_the_same_original_gap() {
     }
     for (flags, expected) in [
         (
-            &["--symbol", "f", "--move-before", next][..],
+            &[
+                "--kind",
+                "function_definition",
+                "--name",
+                "f",
+                "--move-before",
+                next,
+            ][..],
             "\r\ndef f():\r\n    pass  # next\r\nx",
         ),
         (
@@ -216,7 +226,10 @@ fn line_moves_reject_code_only_options_and_their_own_edges_before_writing() {
     for (key, value) in [
         ("prefix", json!("")),
         ("suffix", json!("")),
-        ("gap", json!({"before":{"symbol":"f"}})),
+        (
+            "gap",
+            json!({"before":{"selector":{"kind":"function_definition","name":"f"}}}),
+        ),
     ] {
         let mut bad = op.clone();
         bad[key] = value;
@@ -254,7 +267,7 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
     assert_eq!(rejected(bad)["type"], "invalid_request");
     assert_eq!(fs::read_to_string(&script).unwrap(), source);
     let request = json!({"version":1,"files":[
-        {"file":code,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
+        {"file":code,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{
             "type":"move","destination":1,"gap":{"after":empty},"suffix":"\n"}}]},
         {"file":script,"base":file["base"],"edits":[]}
     ]});
@@ -281,8 +294,8 @@ fn a_move_distinguishes_the_failed_source_from_the_edit_that_requested_it() {
     let [from, to, alias] = ["a.py", "b.py", "./b.py"].map(|p| dir.path().join(p));
     let request = json!({"version":1,"files":[
         {"file":alias,"base":"current","edits":[]},
-        {"file":from,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
-            "type":"move","destination":2,"gap":{"before":{"symbol":"g"}}
+        {"file":from,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{
+            "type":"move","destination":2,"gap":{"before":{"selector":{"kind":"function_definition","name":"g"}}}
         }}]},
         {"file":to,"base":"current","edits":[]}
     ]});
@@ -327,8 +340,8 @@ fn moving_to_an_alias_of_the_cut_boundary_reports_one_origin() {
     fs::write(&file, source).unwrap();
     let error = rejected(json!({"version":1,"files":[
         {"file":file,"base":"current","edits":[]},
-        {"file":alias,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
-            "type":"move","destination":0,"gap":{"after":{"symbol":"f"}}}}]}
+        {"file":alias,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{
+            "type":"move","destination":0,"gap":{"after":{"selector":{"kind":"function_definition","name":"f"}}}}}]}
     ]}));
     assert_eq!(
         error["origins"],
@@ -342,9 +355,8 @@ fn moving_to_an_alias_of_the_cut_boundary_reports_one_origin() {
 fn rename_and_member_edits_resolve_on_one_original_in_either_order() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
-    let rename = json!({"target":{"symbol":"A"},"op":{"type":"scoped_regex","pattern":"^class A","replacement":"class B"}});
-    let member =
-        json!({"target":{"symbol":"A.f"},"op":{"type":"replace","text":"def g(self): pass"}});
+    let rename = json!({"target":{"selector":{"kind":"class_definition","name":"A"}},"op":{"type":"scoped_regex","pattern":"^class A","replacement":"class B"}});
+    let member = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"replace","text":"def g(self): pass"}});
     for edits in [[&rename, &member], [&member, &rename]] {
         fs::write(&file, "class A:\n    def f(self): pass\n").unwrap();
         let request = json!({"version":1,"files":[{"file":file,"base":"current","edits":edits}]});
@@ -363,10 +375,16 @@ fn a_match_conflicts_with_the_same_node_through_an_alias_in_input_order() {
     let alias = dir.path().join("./example.py");
     let source = "def f(): return 1\n";
     fs::write(&file, source).unwrap();
-    let page = read(&["--symbol", "f", file.to_str().unwrap()]);
+    let page = read(&[
+        "--kind",
+        "function_definition",
+        "--name",
+        "f",
+        file.to_str().unwrap(),
+    ]);
     let selected = &page["files"][0];
     let mut files = vec![json!({"file":file,"base":"current","edits":[]}); 11];
-    files[2]["edits"] = json!([{"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":"1","replacement":"2"}}]);
+    files[2]["edits"] = json!([{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"scoped_regex","pattern":"1","replacement":"2"}}]);
     files[10] = json!({"file":alias,"base":selected["base"],"edits":[
         {"target":{"reference":selected["nodes"][0]["reference"]},"op":{"type":"delete"}}
     ]});
@@ -389,10 +407,25 @@ fn incomplete_pairs_cannot_be_ignored_in_favor_of_a_different_edit() {
     let source = "def f(): pass\n";
     fs::write(path, source).unwrap();
     for flags in [
-        &["--symbol", "f", "--name", "other", "--delete"][..],
+        &["--config-path", "f", "--name", "other", "--delete"][..],
         &["--kind", "function_definition", "--delete"],
-        &["--symbol", "f", "--text", "text", "--delete"],
-        &["--symbol", "f", "--scoped-regex", "pass"],
+        &[
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--text",
+            "text",
+            "--delete",
+        ],
+        &[
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--scoped-regex",
+            "pass",
+        ],
     ] {
         let output = run_identedit(&[&["write", path, "--current"][..], flags].concat());
         assert!(!output.status.success(), "{flags:?}");
@@ -419,11 +452,11 @@ fn structural_failures_never_commit_valid_siblings_or_fall_back_to_raw_ranges() 
     };
     let scoped = |pattern: &str| {
         json!({"file":file,"base":"current","edits":[
-            {"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":pattern,"replacement":"2"}}
+            {"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"scoped_regex","pattern":pattern,"replacement":"2"}}
         ]})
     };
     let blank_insert = json!({"file":file,"base":"current","edits":[
-        {"target":{"symbol":"f"},"op":{"type":"insert_after","text":""}}
+        {"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"insert_after","text":""}}
     ]});
     assert_eq!(rejected(request(blank_insert))["type"], "invalid_request");
     for pattern in ["(", "absent"] {
@@ -462,7 +495,7 @@ fn an_explicit_move_gap_does_not_need_a_valid_original_tree() {
             "op":{"type":"move","destination":2,"gap":{"boundary":"end"}}}]},
         {"file":to,"base":"current","edits":[]}
     ]});
-    request["files"][0]["edits"] = json!([{"target":{"symbol":"bad"},"op":{"type":"delete"}}]);
+    request["files"][0]["edits"] = json!([{"target":{"selector":{"kind":"function_definition","name":"bad"}},"op":{"type":"delete"}}]);
     let error = rejected(request.clone());
     assert_eq!(error["type"], "parse_failure");
     assert_eq!(error["stage"], "source");

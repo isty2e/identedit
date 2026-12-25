@@ -31,13 +31,13 @@ fn code_moves_use_literal_affixes_once_and_allow_interior_destination_edits() {
             fs::write(&a, &source).unwrap();
             fs::write(&b, &receiver).unwrap();
             let gap = if before {
-                json!({"before":{"symbol":"second"}})
+                json!({"before":{"selector":{"kind":"function_declaration","name":"second"}}})
             } else {
-                json!({"after":{"symbol":"second"}})
+                json!({"after":{"selector":{"kind":"function_declaration","name":"second"}}})
             };
             let destination = usize::from(cross_file);
             let mut request = json!({"version":1,"files":[{"file":a,"base":"current","edits":[
-                {"target":{"symbol":"first"},"op":{"type":"move","destination":destination,"gap":gap,"prefix":prefix,"suffix":suffix}}
+                {"target":{"selector":{"kind":"function_declaration","name":"first"}},"op":{"type":"move","destination":destination,"gap":gap,"prefix":prefix,"suffix":suffix}}
             ]}]});
             if cross_file {
                 request["files"]
@@ -46,7 +46,7 @@ fn code_moves_use_literal_affixes_once_and_allow_interior_destination_edits() {
                     .push(json!({"file":b,"base":"current","edits":[]}));
             }
             request["files"][destination]["edits"].as_array_mut().unwrap().push(json!({
-                "target":{"symbol":"second"},"op":{"type":"scoped_regex","pattern":"2","replacement":"20"}
+                "target":{"selector":{"kind":"function_declaration","name":"second"}},"op":{"type":"scoped_regex","pattern":"2","replacement":"20"}
             }));
             let preview = submit("preview", &request);
             assert_eq!(fs::read_to_string(&a).unwrap(), source);
@@ -84,12 +84,12 @@ fn python_moves_neither_infer_indentation_nor_block_on_invalid_composed_syntax()
     for prefix in [None, Some(""), Some("\r\n    ")] {
         let source = format!("class Box:\r\n    {first}\r\n    {second}\r\n");
         fs::write(&path, &source).unwrap();
-        let mut op = json!({"type":"move","destination":0,"gap":{"after":{"symbol":"Box.second"}}});
+        let mut op = json!({"type":"move","destination":0,"gap":{"after":{"selector":{"kind":"function_definition","name":"second"}}}});
         if let Some(prefix) = prefix {
             op["prefix"] = json!(prefix);
         }
         let request = json!({"version":1,"files":[{"file":path,"base":"current","edits":[
-            {"target":{"symbol":"Box.first"},"op":op}
+            {"target":{"selector":{"kind":"function_definition","name":"first"}},"op":op}
         ]}]});
         let receipt = submit("write", &request);
         let prefix = prefix.unwrap_or_default();
@@ -118,8 +118,8 @@ fn both_halves_of_a_saved_move_are_guarded_even_outside_the_selected_nodes() {
         fs::write(file, original).unwrap();
     }
     let request = json!({"version":1,"files":[
-        {"file":a,"base":"current","edits":[{"target":{"symbol":"f"},"op":{
-            "type":"move","destination":1,"gap":{"before":{"symbol":"f"}},"suffix":"\n"
+        {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"function_declaration","name":"f"}},"op":{
+            "type":"move","destination":1,"gap":{"before":{"selector":{"kind":"function_declaration","name":"f"}}},"suffix":"\n"
         }}]},
         {"file":b,"base":"current","edits":[]}
     ]});

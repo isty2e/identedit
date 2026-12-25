@@ -76,14 +76,17 @@ pub struct CommitOptions {
 pub enum Command {
     /// Read numbered lines, structural matches, file versions or possible locations for a diff.
     #[command(
-        after_help = "Use --list to see all matches. Without --list a structural lookup must be unique.
+        after_help = "Use --list --lines N near a code line or --list --lines 1- for all syntax nodes.
+For JSON and TOML, --list shows the top level; add --config-path to list children.
+Without --list a structural lookup must be unique across the file.
+Ranges use line:byte with one-based lines, zero-based bytes and an exclusive end.
 Use --from-diff PATH to inspect a failed patch. Choose the target yourself before editing."
     )]
     Read(Box<read::Args>),
     /// Check a fresh edit or a saved plan without writing. JSON by default.
     #[command(
         after_help = "Use FILE (--base TOKEN | --current) TARGET OPERATION [BODY], repeat --request PATH,
-or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current --symbol f --delete"
+or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current --kind function_definition --name f --delete"
     )]
     Preview {
         #[command(flatten)]

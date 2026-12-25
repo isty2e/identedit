@@ -13,7 +13,6 @@ mod provider;
 mod request;
 mod source;
 mod structure;
-mod symbols;
 mod text;
 
 #[cfg(test)]

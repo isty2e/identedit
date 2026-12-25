@@ -18,15 +18,16 @@ identedit apply PATH --expect DIGEST [--save-inverse PATH] [--no-diff]
 
 `--json` selects read output only. Edit commands default to JSON. Don’t mix flags for a single target with `--request`, or either form with `--plan`. `-o` means `--output`.
 
-Only the exact token `-` selects stdin for a request, plan input, reference, diff or text file. Use stdin at most once. `./-` names a literal file. A target always names a file. Plan outputs must be new files, never `-`.
+Only the exact token `-` selects stdin for a request, plan input, diff or text file. Use stdin at most once. `./-` names a literal file. A target always names a file. Plan outputs must be new files, never `-`.
 
 ### Read views
 
 - Default: [numbered lines](line-editing.md). Add `--lines 8`, `--lines 8-15` or `--lines 8-` to page each file independently. `--show-anchors` adds line anchors.
-- `--list`: [structural inventory](structural-pipeline.md), optionally filtered by `--kind`, `--name` and repeatable `--exclude-kind`. Without `--list`, use `--symbol`, `--kind` together with `--name`, `--reference PATH`, or (for JSON and TOML) `--config-path` for one occurrence per file. Only structural views take `--context N`.
+- `--list`: [syntax nodes and configuration entries](structural-pipeline.md). For syntax, give `--kind`, `--name` or `--lines`. For JSON and TOML, list the top level, give `--config-path` for direct children or use kind/name filters at all depths. Repeat `--exclude-kind` to remove kinds from the list.
+- For one occurrence per file, omit `--list` and use `--kind` with `--name`, `--ref R`, or `--config-path` for JSON and TOML. Only structural views take `--context N`.
 - `--base-only`: paths and tokens without text decoding. `--from-diff`: [locations for one failed patch](failed-diff-handoff.md). Neither accepts paging, a base or other selectors.
 
-A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--reference` requires it. Reads don’t take `--current`.
+A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--ref` requires it. Reads don’t take `--current`.
 
 ## File names
 
@@ -68,7 +69,7 @@ printf '{"server":{"port":8000}}\n' > settings.json &&
 identedit preview --request - <<'JSON'
 {"version":1,"files":[
   {"file":"client.py","base":"current","edits":[
-    {"target":{"symbol":"timeout"},"op":{"type":"scoped_regex","pattern":"return 10","replacement":"return 30"}}
+    {"target":{"selector":{"kind":"function_definition","name":"timeout"}},"op":{"type":"scoped_regex","pattern":"return 10","replacement":"return 30"}}
   ]},
   {"file":"settings.json","base":"current","edits":[
     {"target":{"config_path":{"path":["server","port"]}},"op":{"type":"replace","text":"8080"}}
@@ -87,10 +88,10 @@ Use `--request first.json --request second.json` to combine requests. Keep reque
 | --- | --- |
 | `{"lines":[8,15]}` or `{"anchors":["8:0123abcd","15:4567efab"]}` | `replace`, `delete`, `move`; `insert_before` or `insert_after` at one line |
 | `{"boundary":"end"}` or `{"boundary":"start"}` | `insert` literal text |
-| `{"symbol":"Client.fetch"}` or `{"selector":{"kind":"function_definition","name":"fetch*"}}` | `replace`, `delete`, `insert_before`, `insert_after`, `scoped_regex`, `move` on code |
+| `{"selector":{"kind":"function_definition","name":"fetch*"}}` or `{"reference":"<string from read>"}` | `replace`, `delete`, `insert_before`, `insert_after`, `scoped_regex`, `move` on code |
 | `{"config_path":{"path":["servers",0,"port"]}}` | JSON and TOML only: `replace`, `delete`, `append`, `replace_or_create` subject to [configuration rules](config-path-patching.md#rules) |
 
-Copy real anchors from `read --show-anchors`. Repeat a single endpoint in JSON. `target.reference` takes a whole [observed reference](structural-pipeline.md#reuse-a-reference). It selects code or a configuration entry, as can `selector`. The subject determines the operations; only a path permits creation.
+Copy real anchors from `read --show-anchors`. Repeat a single endpoint in JSON. For `target.reference`, use the [observed string](structural-pipeline.md#reuse-a-reference) under the file’s `base`. Both `selector` and `reference` can select code or configuration entries. The subject determines the operations; only a path permits creation.
 
 All edits address the **same originals**. Overlapping rewrites conflict, even on a no-op. Two insertions at the same gap conflict, as does an insertion inside or at either edge of a rewrite. One conflict rejects the batch. Disjoint substitutions inside one node can compose. See [line boundaries](line-editing.md#insertions) and [configuration batches](config-path-patching.md#combining-edits) for what each edit reserves.
 
@@ -110,7 +111,7 @@ A failed generator can leave a nonempty prefix. Run it first and only pass the f
 work=$(mktemp -d) &&
 printf 'def answer(): return 0\n' > "$work/demo.py" &&
 printf '%s' 'def answer(): return 42' > "$work/body" &&
-identedit write "$work/demo.py" --current --symbol answer --replace --text-file "$work/body"
+identedit write "$work/demo.py" --current --kind function_definition --name answer --replace --text-file "$work/body"
 ```
 
 With an external generator, keep the `&&` after the generation step. Testing a pipeline’s status after `write` is too late. Check variables **before** constructing JSON if empty should mean “skip”. A target base doesn’t cover the payload file. To freeze it, [save a plan](transactions.md#review-a-batch).
@@ -153,7 +154,7 @@ Inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines o
 ```bash
 work=$(mktemp -d) &&
 printf 'class A:\n    def f(self): pass\n' > "$work/example.py" &&
-identedit write "$work/example.py" --current --symbol A.f --delete > "$work/result.json" &&
+identedit write "$work/example.py" --current --kind function_definition --name f --delete > "$work/result.json" &&
 jq -e '.status == "committed" and .changed and
   .file_effects[0].diagnostics.entries[0].kind == "empty_block"' "$work/result.json"
 ```
@@ -196,11 +197,14 @@ If you intend to separate one name, copy the contents to a **new** file. Writing
 
 ## Migration and rollback
 
+If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string beside `.subject` and `.spans`. Source windows moved from each hit to its file. Text rows no longer contain JSON references.
+
 Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) together until you switch. Finish old changesets with that CLI or rebuild supported edits from fresh reads. Don’t translate old handles, anchor metadata, hashes, handoffs or changesets into plans.
 
 | v0.9.0 caller | Current CLI |
 | --- | --- |
-| `read --mode line --offset 8 --limit 8` | `read --lines 8-15`; use `--show-anchors` if needed. Use `--list` for structural discovery. |
+| `read --mode line --offset 8 --limit 8` | `read --lines 8-15`; use `--show-anchors` if needed. For syntax near a line, use `--list --lines 8`. |
+| `--symbol` or JSON `symbol` | No qualified-name lookup. `--name` and `selector.name` take [glob patterns](structural-pipeline.md), so copying a name can select a different node. List by kind or line with `--json` and reuse the chosen `reference` with its `base`. |
 | `patch --dry-run` or JSON dry run | `preview` with new flags or `--request`. **Never just remove the dry-run option.** |
 | Immediate `patch` | `write` with an explicit base or current lookup and separate text source. |
 | `edit --json`, `merge`, `apply --dry-run` | Keep requests. Repeat `--request` on `plan -o`, review via `preview --plan`, commit via `apply` with the saved `--expect` digest. |

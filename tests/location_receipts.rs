@@ -23,7 +23,7 @@ fn location_limits_do_not_truncate_edits_or_diffs_and_origins_follow_input_order
         source.push_str(ending);
         expected.push_str(&new);
         expected.push_str(ending);
-        edits.push(json!({"target":{"symbol":name},"op":{"type":"replace","text":new}}));
+        edits.push(json!({"target":{"selector":{"kind":"function_definition","name":name}},"op":{"type":"replace","text":new}}));
     }
     for reverse in [false, true] {
         if reverse {

@@ -2,11 +2,12 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use super::{LineWindow, View};
+use crate::config::path::path_tokens_display;
 use crate::error::IdenteditError;
-use crate::nodes::{Header, ReadNodes, Selection, line_range};
-use crate::source::{BaseToken, SourceSnapshot};
-use identedit_common::Span;
-use identedit_common::source_line_spans;
+use crate::nodes::{Header, ParsedSource, Selection, touched_lines};
+use crate::source::SourceSnapshot;
+use crate::structure::{Shape, Subject};
+use identedit_common::{Span, source_line_spans};
 use serde::Serialize;
 
 pub(super) struct Reader {
@@ -18,7 +19,15 @@ pub(super) struct Reader {
 pub(super) struct Hit {
     #[serde(flatten)]
     header: Header,
-    windows: Vec<LineWindow>,
+    visibility: Visibility,
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    Full,
+    Partial,
+    OffPage,
 }
 
 impl Reader {
@@ -31,69 +40,74 @@ impl Reader {
         source: &SourceSnapshot,
         page: &Range<usize>,
         anchors: bool,
-        base: Option<BaseToken>,
     ) -> Result<View<'static>, IdenteditError> {
-        let ReadNodes { text, nodes } = self.selection.read(source, base)?;
-        let inventory = matches!(self.selection, Selection::Inventory { .. });
-        let paged = *page != (0..usize::MAX);
-        let show_source = !inventory || self.context.is_some() || anchors;
+        let text = source.text()?;
+        let parsed = ParsedSource::parse(source)?;
+        let catalog = parsed.catalog()?;
+        let matches = self.selection.select(&catalog)?;
+        let list = matches!(self.selection, Selection::List { .. });
+        let show_source = !list || self.context.is_some() || anchors;
         let lines: Vec<_> = source_line_spans(text).collect();
-        let match_count = inventory.then_some(nodes.len());
-        let line_start = |index| {
-            lines
-                .get(index)
-                .map_or(text.len(), |line: &Span| line.start)
-        };
-        let bytes = line_start(page.start)..line_start(page.end);
-        let on_page = |span: &Span| {
-            if span.start == span.end {
-                // Assign a gap to the line containing the next byte. At EOF
-                // use the final line, or the first page of an empty file.
-                return bytes.contains(&span.start)
-                    || (span.start == text.len() && page.contains(&lines.len().saturating_sub(1)));
-            }
-            span.start < bytes.end && bytes.start < span.end
-        };
+        let match_count = matches.indices.len();
         let mut hits = Vec::new();
-        for node in nodes {
-            // Context can overlap the page even when the occurrence does not.
-            if inventory && paged && !node.reference.spans.iter().any(on_page) {
+        let mut rows = Vec::new();
+        for id in matches.indices {
+            let spans = &catalog.occurrences.nodes[id].spans;
+            let visibility = visibility(spans, &lines, page);
+            if list && visibility == Visibility::OffPage {
                 continue;
             }
-            let windows = if show_source {
-                let rows = node
-                    .reference
-                    .spans
-                    .iter()
-                    .map(|span| line_range(&lines, span));
-                context_ranges(rows, page, self.context.unwrap_or(0), lines.len())
-                    .into_iter()
-                    .map(|range| {
-                        let mut window = LineWindow::new(anchors);
-                        for index in range {
-                            window.push(text, lines[index], index);
-                        }
-                        window
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            if show_source {
+                rows.extend(spans.iter().map(|span| touched_lines(&lines, span)));
+            }
             hits.push(Hit {
-                header: Header::new(node, &lines),
-                windows,
+                header: catalog.describe(id, &lines),
+                visibility,
             });
         }
+
+        // Nested nodes and discontinuous settings need not yield ordered windows.
+        rows.sort_unstable_by_key(|range| range.start);
+        let windows = context_ranges(rows, page, self.context.unwrap_or(0), lines.len())
+            .into_iter()
+            .map(|range| {
+                let mut window = LineWindow::new(anchors);
+                for index in range {
+                    window.push(text, lines[index], index);
+                }
+                window
+            })
+            .collect();
         Ok(View::Nodes {
             total: lines.len(),
+            view: matches.view,
             match_count,
+            displayed_count: hits.len(),
             nodes: hits,
+            windows,
         })
     }
 }
 
+fn visibility(spans: &[Span], lines: &[Span], page: &Range<usize>) -> Visibility {
+    let mut inside = false;
+    let mut outside = false;
+    for span in spans {
+        let rows = touched_lines(lines, span);
+        inside |= rows.start < page.end && page.start < rows.end;
+        outside |= rows.start < page.start || page.end < rows.end;
+    }
+    if !inside {
+        Visibility::OffPage
+    } else if outside {
+        Visibility::Partial
+    } else {
+        Visibility::Full
+    }
+}
+
 fn context_ranges(
-    rows: impl Iterator<Item = Range<usize>>,
+    rows: Vec<Range<usize>>,
     page: &Range<usize>,
     context: usize,
     total: usize,
@@ -118,11 +132,47 @@ fn context_ranges(
 
 impl Hit {
     pub(super) fn write_text(self, output: &mut String) -> serde_json::Result<()> {
-        let node = serde_json::to_string(&self.header)?;
-        writeln!(output, "# node {node}").unwrap();
-        for window in self.windows {
-            window.write_text(output);
+        let [start, end] = self.header.first_range;
+        let node = self.header.node;
+        write!(
+            output,
+            "{}:{}..{}:{}",
+            start.line, start.byte, end.line, end.byte
+        )
+        .unwrap();
+        if node.spans.len() > 1 {
+            write!(output, " +{} more", node.spans.len() - 1).unwrap();
         }
+        match self.visibility {
+            Visibility::Full => {}
+            Visibility::Partial => output.push_str(" partial"),
+            Visibility::OffPage => output.push_str(" off_page"),
+        }
+        write!(output, " {}", node.subject.kind()).unwrap();
+        match node.subject {
+            Subject::Syntax { .. } => {
+                if let Some(name) = node.name {
+                    write!(output, " {}", serde_json::to_string(&name)?).unwrap();
+                }
+            }
+            Subject::Config { shape, .. } => {
+                let setting = self.header.setting.unwrap();
+                let shape = match shape {
+                    Shape::Mapping => "mapping",
+                    Shape::Sequence => "sequence",
+                    Shape::Scalar => "scalar",
+                };
+                write!(output, " {shape}").unwrap();
+                if let Some(n) = setting.child_count {
+                    write!(output, "[{n}]").unwrap();
+                }
+                write!(output, " {}", path_tokens_display(&setting.path)).unwrap();
+                if setting.path_ambiguous {
+                    output.push_str(" (ambiguous path)");
+                }
+            }
+        }
+        writeln!(output).unwrap();
         Ok(())
     }
 }

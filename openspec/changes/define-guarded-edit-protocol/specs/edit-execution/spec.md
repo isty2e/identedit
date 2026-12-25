@@ -4,6 +4,8 @@
 
 Give scripts one way to decide what happened after an immediate edit or a saved plan, regardless of the target type.
 
+> This delta records the original proposal. See the [current specification](../../../../specs/edit-execution/spec.md) for input streams and parser policies.
+
 ## ADDED Requirements
 
 ### Requirement: Reject invalid command forms before input

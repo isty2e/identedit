@@ -5,7 +5,7 @@ use tree_sitter::Tree;
 
 use super::compose::{ResolvedWrite, conflict, order_writes};
 use super::invalid;
-use super::nodes::{Address, Catalog, Lookup, Resolver};
+use super::nodes::{Address, Catalog, Lookup};
 use super::plan::render_parts;
 use super::request::{Content, EditPosition, NodeOp};
 use crate::config::path::PathToken;
@@ -86,7 +86,7 @@ enum Change<'a> {
 
 fn bind<'a>(
     doc: &Document<'_>,
-    resolver: &Resolver<'_>,
+    catalog: &Catalog<'_>,
     nodes: &'a [(EditPosition, Address, NodeOp)],
     writes: &mut Vec<Write>,
 ) -> Result<Changes<'a>, IdenteditError> {
@@ -101,7 +101,7 @@ fn bind<'a>(
             let Address::ConfigPath(query) = address else {
                 return Err(locate(invalid("Creation requires a path")));
             };
-            match resolver.config_lookup(query).map_err(locate)? {
+            match catalog.config_lookup(query).map_err(locate)? {
                 Lookup::Hit(id) => (id, Change::Replace(text)),
                 Lookup::Missing { parent, first } => {
                     let suffix = &query.path[first..];
@@ -128,7 +128,7 @@ fn bind<'a>(
                 }
             }
         } else {
-            let id = resolver.index(address).map_err(locate)?;
+            let id = catalog.index(address).map_err(locate)?;
             let change = match op {
                 NodeOp::Replace(text) => Change::Replace(text),
                 NodeOp::Delete => Change::Delete,
@@ -173,7 +173,6 @@ pub(super) fn resolve(
     tree: &Tree,
     nodes: Vec<(EditPosition, Address, NodeOp)>,
 ) -> Result<Vec<ResolvedWrite>, IdenteditError> {
-    let resolver = catalog.resolver();
     let entries = &catalog.occurrences;
     let doc = Document {
         text,
@@ -182,7 +181,7 @@ pub(super) fn resolve(
         tree,
     };
     let mut writes = Vec::new();
-    let changes = bind(&doc, &resolver, &nodes, &mut writes)?;
+    let changes = bind(&doc, catalog, &nodes, &mut writes)?;
     let mut payload_offsets = BTreeMap::new();
     for (&id, (source, change)) in &changes.entries {
         let pos = source.position;

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/isty2e/identedit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/isty2e/identedit/actions/workflows/ci.yml)
 
-Identedit is a command-line editor for agents. You can change a function, a range of lines and a configuration value together, even across files. Give it the file versions you read and it will refuse the batch if any path or file content no longer matches. Or ask it to look up a target by name at edit time.
+Identedit is a command-line editor for agents. You can change a function, a range of lines and a configuration value together, even across files. Give it the file versions you read and it will refuse the batch if any path or file content no longer matches. Or ask it to look up a target by its syntax kind and name at edit time.
 
 Structural edits use [bundled parsers](skills/identedit/references/languages.md). For other UTF-8 files, read numbered lines and edit them with the file version you observed.
 
@@ -36,14 +36,14 @@ identedit read client.py settings.json --lines 1-2
 `preview` shows what would change. `write` commits immediately. Here `--current` asks for a fresh, unique match each time. The regex searches just the selected function, including any comments and strings in it.
 
 ```bash
-identedit preview client.py --current --symbol timeout \
+identedit preview client.py --current --kind function_definition --name timeout \
   --scoped-regex 'return 10' --text 'return 30' --diff --color never
 ```
 
 If that’s the change you want and a fresh lookup is appropriate:
 
 ```bash
-identedit write client.py --current --symbol timeout \
+identedit write client.py --current --kind function_definition --name timeout \
   --scoped-regex 'return 10' --text 'return 30' &&
 identedit write settings.json --current --config-path server.port --replace --text 8080
 ```
@@ -87,7 +87,7 @@ If two names are hard links to one file, replacing just one would separate them.
 
 - [Agent skill](skills/identedit/SKILL.md) and [CLI, request JSON, results and errors](skills/identedit/references/protocol.md)
 - [Line ranges, anchors and whole-line moves](skills/identedit/references/line-editing.md)
-- [Symbols, references and literal code moves](skills/identedit/references/structural-pipeline.md)
+- [Syntax nodes, references and literal code moves](skills/identedit/references/structural-pipeline.md)
 - [JSON and TOML paths](skills/identedit/references/config-path-patching.md). For YAML, select a [syntax node](skills/identedit/references/structural-pipeline.md#reuse-a-reference) or a line range.
 - [Find candidate locations after a patch fails](skills/identedit/references/failed-diff-handoff.md)
 - [Plans, undo and recovery](skills/identedit/references/transactions.md)

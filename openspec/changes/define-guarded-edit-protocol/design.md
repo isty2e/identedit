@@ -1,5 +1,7 @@
 # Design
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 ## Context
 
 This design covers the source checkout. Installed 0.9.0 binaries use the previous protocol. See [the proposal](proposal.md) for scope. Three observations drive the design:

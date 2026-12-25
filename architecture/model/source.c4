@@ -51,8 +51,10 @@ model {
       description """
         - `file: Operand`
         - `base: BaseToken`
-        - `view: BaseOnly | Lines(LineWindow) | List(total: LineCount, match_count: Count, nodes: NodeHit[]) | One(total: LineCount, node: NodeHit) | Changes(NonEmpty<BlockMatches>)`
-        - `NodeHit = { reference: NodeRef, name: Text?, covering_lines: [LineNo, LineNo]?, windows: LineSlice[] }`
+        - `view: BaseOnly | Lines(LineWindow) | Structural | Changes(NonEmpty<BlockMatches>)`
+        - `Structural = { total, view: Syntax | ConfigTop | ConfigChildren | ConfigSearch | Single, match_count, displayed_count, nodes: NodeHit[], windows: LineSlice[] }`
+        - `NodeHit = { reference: NodeRef, selection, subject, spans, name?, first_range, covering_lines?, visibility: Full | Partial | OffPage }`
+        - `ConfigHit` also carries `path: Segment[]`, `path_ambiguous: Bool` and, for a container, `child_count`.
         - `BlockMatches = { source_hunk_index: Index, block_index: Index, change: Change, candidates: Candidate[] }`
         - `Change = Range(removed: NonEmpty<Text>, added: Text[]) | Insert(side: AfterLeft | BeforeRight | NoContext, added: NonEmpty<Text>)`
         - `Candidate = { location: Lines(first, last) | Gap(rowsBefore), context: Matches | Differs | None, before: Text[], after: Text[] }`
@@ -65,9 +67,9 @@ model {
 
         For a nonempty code span `[s,e)`, show the inclusive lines of bytes `s` and `e-1` from the original line index. Keep the range independent of windows, context and the reference. Omit it for gaps and settings. The caller can reuse or adjust it with the file's base for a line edit.
 
-        One entry in `files[]`. Both structural views emit `nodes`, with exactly one hit for a single lookup. For line and structural reads put `total` on the file, even for empty pages in text mode. `--list` also reports `match_count` after filtering the entire file but before paging. Merge overlapping windows within each hit, never across references.
+        `Selection::select` in `crates/guarded/src/nodes.rs` works on the original. Syntax lists require a kind, name glob or explicit page. The configuration default shows the top level. A path lists direct children; a kind or name searches all depths. `Catalog::describe` checks duplicate siblings along the entire path, including ancestors outside the page.
 
-        The node reader pages the list by occurrence spans before adding context. A gap belongs to the line of the next byte, or the last line at EOF. An empty file can still have a hit on the first page with no lines. Without `--list`, resolve each symbol, kind/name pair, configuration path or reference against the full source before paging. Keep an off-page hit even when its windows are empty. A path read selects an existing occurrence, never a creation site.
+        `crates/guarded/src/cli/read/nodes.rs` counts matches before paging. Keep a single lookup even off page. A gap belongs to the next byte’s line, the last line at EOF or the first page of an empty file. Count returned rows separately. Merge overlapping source windows across the file without merging hits. Both formats show the first range in one-based lines and zero-based bytes, ending exclusively. Only JSON gives the reference and complete span list.
       """
     }
 
@@ -79,7 +81,7 @@ model {
         - `lines: Text[]`
         - `anchors: Anchor[]?`
 
-        `LineSlice` holds only `first`, `lines` and optional `anchors`. A line view flattens the slice beside its total. A node hit can have several slices under the file's one total. `first` is one-based and null exactly for an empty page. Text excludes terminators; tabs and spaces survive. `lines[i]` addresses `first + i`. Optional anchors align by index; `Anchor = line + 8 hex digits` covers one line's content.
+        `LineSlice` holds only `first`, `lines` and optional `anchors`. A line view flattens the slice beside its total. A structural file result shares its ordered slices across all displayed hits. `first` is one-based and null exactly for an empty page. Text excludes terminators; tabs and spaces survive. `lines[i]` addresses `first + i`. Optional anchors align by index; `Anchor = line + 8 hex digits` covers one line's content.
       """
     }
 
@@ -90,15 +92,15 @@ model {
         - `subject: Syntax(NodeKind) | Config(role, shape)`
         - `role = Member | Element | Root`
         - `shape = Scalar | Mapping | Sequence`
-        - `identity: NodeIdentity`
+        - `NodeRef = OpaqueString`
 
         Use one half-open byte span for syntax, including YAML. Keep JSON and TOML configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
 
         Only members can have key names. The provider returns the decoded key on the hit, independently of the reference. An empty string is a name.
 
-        Match the complete list, subject and identity under the enclosing base. Even identical ranges and roles can name different parents of a dotted key. The identity distinguishes them across invocations. Bind to [[composition.selection]] without using a process-local ID as the wire identity.
+        Return the string beside the subject, selection kind and spans. Only the string goes back to [[composition.selection]] under the original base. The same reference can select a parent of a dotted key in a fresh process, even when another parent has identical spans and role.
 
-        `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` derives each identity from the file base, provider name and position in the full traversal. Changing the page or filter leaves that identity intact.
+        `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` binds the base, provider, full traversal ordinal, selection kind, subject and all ordered spans. The ordinal locates the only possible match. Recompute and compare the entire token before using it. Changing the page or filter cannot change the token.
       """
     }
 

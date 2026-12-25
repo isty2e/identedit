@@ -574,24 +574,18 @@ fn repeated_entries_and_table_arrays_select_by_reference_not_value() {
         let page = read_file(path, &["--list", "--kind", "member", "--name", key]);
         assert_eq!(page["match_count"], 2);
         let reference = &page["nodes"][1]["reference"];
-        assert_ne!(
-            page["nodes"][0]["reference"]["identity"],
-            reference["identity"]
-        );
-        success(run_identedit_with_stdin(
-            &[
-                "write",
-                path,
-                "--base",
-                page["base"].as_str().unwrap(),
-                "--reference",
-                "-",
-                "--replace",
-                "--text",
-                new,
-            ],
-            &reference.to_string(),
-        ));
+        assert_ne!(page["nodes"][0]["reference"], *reference);
+        success(run_identedit(&[
+            "write",
+            path,
+            "--base",
+            page["base"].as_str().unwrap(),
+            "--ref",
+            reference.as_str().unwrap(),
+            "--replace",
+            "--text",
+            new,
+        ]));
         let mut expected = source.clone();
         let offset = source.rfind(old).unwrap();
         expected.replace_range(offset..offset + old.len(), new);

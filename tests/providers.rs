@@ -16,10 +16,9 @@ fn fixture(name: &str) -> String {
 }
 
 fn syntax_text<'a>(source: &'a str, node: &Value) -> &'a str {
-    let reference = &node["reference"];
-    assert_eq!(reference["subject"]["type"], "syntax");
-    assert_eq!(reference["spans"].as_array().unwrap().len(), 1);
-    let span = &reference["spans"][0];
+    assert_eq!(node["subject"]["type"], "syntax");
+    assert_eq!(node["spans"].as_array().unwrap().len(), 1);
+    let span = &node["spans"][0];
     &source[span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize]
 }
 
@@ -30,19 +29,16 @@ fn replace(file: &Value, node: &Value, replacement: &str) -> Value {
             file["file"].as_str().unwrap(),
             "--base",
             file["base"].as_str().unwrap(),
-            "--reference",
-            "-",
+            "--ref",
+            node["reference"].as_str().unwrap(),
             "--replace",
-            "--text",
-            replacement,
+            "--text-file",
+            "-",
         ],
-        &node["reference"].to_string(),
+        replacement,
     ));
     assert_eq!(receipt["status"], "committed");
-    assert_eq!(
-        receipt["locations"]["entries"][0]["span"],
-        node["reference"]["spans"][0]
-    );
+    assert_eq!(receipt["locations"]["entries"][0]["span"], node["spans"][0]);
     receipt
 }
 
@@ -58,24 +54,20 @@ fn check_fixture(
     let path = root.path().join(name);
     let source = fixture(name);
     fs::write(&path, &source).unwrap();
-    let file = read_file(path.to_str().unwrap(), &["--list"]);
+    let file = read_file(path.to_str().unwrap(), &["--list", "--lines", "1-"]);
     let nodes = file["nodes"].as_array().unwrap();
     assert_eq!(file["match_count"], nodes.len());
-    for &(kind, symbol) in inventory {
+    for &(kind, expected_name) in inventory {
         assert!(
-            nodes
-                .iter()
-                .any(|node| node["reference"]["subject"]["kind"] == kind
-                    && symbol.is_none_or(|s| node["name"] == s)),
-            "{name}: {kind} {symbol:?}"
+            nodes.iter().any(|node| node["subject"]["kind"] == kind
+                && expected_name.is_none_or(|s| node["name"] == s)),
+            "{name}: {kind} {expected_name:?}"
         );
     }
     let (kind, old, new) = change;
     let node = nodes
         .iter()
-        .find(|node| {
-            node["reference"]["subject"]["kind"] == kind && syntax_text(&source, node).contains(old)
-        })
+        .find(|node| node["subject"]["kind"] == kind && syntax_text(&source, node).contains(old))
         .unwrap_or_else(|| panic!("{name}: {kind} containing {old}"));
     let receipt = replace(
         &file,
@@ -686,7 +678,7 @@ fn references_count_the_bom_and_keep_unedited_line_endings() {
         let text = syntax_text(&source, node);
         assert!(!text.starts_with('\u{feff}'), "{ext}");
         replace(&file, node, &text.replacen(token, "updated", 1));
-        let offset = node["reference"]["spans"][0]["start"].as_u64().unwrap() as usize;
+        let offset = node["spans"][0]["start"].as_u64().unwrap() as usize;
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!(
@@ -846,20 +838,14 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
         let path = file.to_str().unwrap();
         fs::write(path, source).unwrap();
         let targets = if matches!(extension, "json" | "toml") {
-            ["--config-path", "x"]
+            &["--config-path", "x"][..]
         } else {
-            ["--symbol", "broken"]
+            &["--kind", "function_definition", "--name", "broken"]
         };
+        let edit = [&["write", path, "--current"][..], targets, &["--delete"]].concat();
         for args in [
-            &["read", path, "--json", "--list"][..],
-            &[
-                "write",
-                path,
-                "--current",
-                targets[0],
-                targets[1],
-                "--delete",
-            ],
+            &["read", path, "--json", "--list", "--lines", "1-"][..],
+            &edit,
         ] {
             let result = failure(run_identedit(args));
             let error = &result["error"];
@@ -898,15 +884,26 @@ fn malformed_text_is_not_a_missing_match_and_binary_reads_need_no_parser() {
         let path = root.path().join(format!("sample.{ext}"));
         let path = path.to_str().unwrap();
         fs::write(path, text).unwrap();
-        let malformed = failure(run_identedit(&["read", path, "--list", "--json"]));
+        let malformed = failure(run_identedit(&[
+            "read", path, "--list", "--lines", "1-", "--json",
+        ]));
         assert_eq!(malformed["error"]["type"], "parse_failure", "{ext}");
         let bytes = [text.as_bytes(), &[0xff]].concat();
         fs::write(path, &bytes).unwrap();
         let base = read_file(path, &["--base-only"]);
         assert!(base["base"].is_string());
         for args in [
-            &["read", path, "--list", "--json"][..],
-            &["write", path, "--current", "--symbol", "f", "--delete"],
+            &["read", path, "--list", "--lines", "1-", "--json"][..],
+            &[
+                "write",
+                path,
+                "--current",
+                "--kind",
+                "function_definition",
+                "--name",
+                "f",
+                "--delete",
+            ],
         ] {
             let result = failure(run_identedit(args));
             assert_eq!(
@@ -1086,8 +1083,7 @@ fn sql_statement_ranges_follow_the_tree_not_semicolons_or_display_columns() {
         assert!(
             nodes
                 .windows(2)
-                .all(|w| w[0]["reference"]["spans"][0]["start"].as_u64()
-                    < w[1]["reference"]["spans"][0]["start"].as_u64())
+                .all(|w| w[0]["spans"][0]["start"].as_u64() < w[1]["spans"][0]["start"].as_u64())
         );
     }
 }
@@ -1184,7 +1180,7 @@ fn duplicates_with_identical_source_have_independently_editable_references() {
         }).collect();
         assert_eq!(nodes.len(), expected_count, "{name}: {token}");
         let selected = nodes.last().unwrap();
-        assert_ne!(nodes[0]["reference"]["identity"], selected["reference"]["identity"], "{name}");
+        assert_ne!(nodes[0]["reference"], selected["reference"], "{name}");
         let replacement = syntax_text(&source, selected).replacen(token, "updated", 1);
         replace(&page, selected, &replacement);
         let mut expected = source.clone();

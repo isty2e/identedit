@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use identedit_common::path::PathValue;
 
 use super::InputSource;
-use super::address::{Addresses, Query, range};
+use super::address::{Addresses, range};
 use crate::anchor::{LineAnchor, line_number};
 use crate::error::IdenteditError;
 use crate::invalid;
+use crate::nodes::Address;
 use crate::plan::Origin;
 use crate::request::{Base, Edit, FileRequest, Gap, Input, Operation, Target};
 use crate::source::BaseToken;
@@ -118,7 +119,7 @@ enum Site {
     Lines([NonZeroUsize; 2]),
     Anchors([LineAnchor; 2]),
     Boundary(String),
-    Node(Query),
+    Node(Address),
 }
 
 enum Body {
@@ -227,13 +228,13 @@ impl Action {
                 return Err("--insert and --boundary require each other".into());
             }
             (Replace(_) | Delete, _) => {}
-            (Append(_) | ReplaceOrCreate(_), Site::Node(Query::Config(_))) => {}
+            (Append(_) | ReplaceOrCreate(_), Site::Node(Address::ConfigPath(_))) => {}
             (ReplaceOrCreate(_), _) => {
                 return Err("--replace-or-create requires --config-path".into());
             }
-            (Append(_), Site::Node(Query::Reference(_) | Query::Named(..))) => {}
+            (Append(_), Site::Node(Address::Reference(_) | Address::Selector { .. })) => {}
             (Append(_), _) => return Err("--append requires a configuration sequence".into()),
-            (_, Site::Node(Query::Config(_))) => {
+            (_, Site::Node(Address::ConfigPath(_))) => {
                 return Err("This operation cannot target a configuration path".into());
             }
             (Regex(..), Site::Lines(_) | Site::Anchors(_)) => {
@@ -319,11 +320,6 @@ impl Args {
             _ => return Err("Choose exactly one edit target".into()),
         };
         let body = body.source()?;
-        if matches!(site, Some(Site::Node(Query::Reference(InputSource::Stdin))))
-            && matches!(body, Some(Body::File(InputSource::Stdin)))
-        {
-            return Err("Only one input can read stdin".into());
-        }
         let action = operation.prepare(body)?;
         if file.is_none() && base.is_none() && !current && site.is_none() && action.is_none() {
             if request
@@ -390,7 +386,7 @@ impl Requests {
                     Site::Lines(x) => Target::Lines(x),
                     Site::Anchors(x) => Target::Anchors(x),
                     Site::Boundary(x) => Target::Boundary(x),
-                    Site::Node(q) => q.target()?,
+                    Site::Node(q) => q.into(),
                 };
                 let op = action.read()?;
                 Ok(vec![Input::flags(FileRequest {

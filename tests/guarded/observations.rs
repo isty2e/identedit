@@ -19,9 +19,9 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     fs::write(&b, second).unwrap();
     let request = json!({"version":1,"files":[
         {"file":alias,"base":"current","edits":[]},
-        {"file":a,"base":"current","edits":[{"target":{"symbol":"Outer"},
+        {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"class_definition","name":"Outer"}},
             "op":{"type":"scoped_regex","pattern":"pass","replacement":""}}]},
-        {"file":b,"base":"current","edits":[{"target":{"symbol":"B.f"},"op":{"type":"delete"}}]}
+        {"file":b,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}}]}
     ]});
     let (plan, undo) = (plan.to_str().unwrap(), undo.to_str().unwrap());
     receipt(run_identedit_with_stdin(

@@ -1,25 +1,20 @@
 use glob::Pattern;
 
-use super::InputSource;
-use crate::error::IdenteditError;
-use crate::nodes::{Address, ConfigPath, NodeRef, Selection};
+use crate::nodes::{Address, ConfigPath, Scope, Selection};
 use crate::request::{Selector, Target};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Addresses {
-    /// Select a code symbol by exact local or qualified name.
-    #[arg(long)]
-    symbol: Option<String>,
     /// Select a JSON or TOML entry (e.g. services[0].name or [] for the root).
     #[arg(long, value_name = "PATH")]
     config_path: Option<String>,
-    /// Read one complete JSON reference from a file or - (stdin). Requires --base.
-    #[arg(long, value_name = "PATH")]
-    reference: Option<InputSource>,
+    /// Reuse a reference string from read --json. Requires --base.
+    #[arg(long = "ref", value_name = "R")]
+    reference: Option<String>,
     /// Match this exact syntax kind or configuration role.
     #[arg(long, value_parser = kind)]
     kind: Option<String>,
-    /// Match a name glob. Pair with --kind for a single lookup.
+    /// Match a glob, not a literal name. Pair with --kind for one match. Reuse a hit with --base and --ref.
     #[arg(long, value_name = "GLOB")]
     name: Option<Pattern>,
 }
@@ -32,77 +27,48 @@ pub(super) fn kind(value: &str) -> Result<String, String> {
     }
 }
 
-pub(super) enum Query {
-    Symbol(String),
-    Config(ConfigPath),
-    Reference(InputSource),
-    Named(String, Pattern),
-}
-
 impl Addresses {
-    pub(super) fn single(self, pinned: bool) -> Result<Option<Query>, String> {
-        let Self {
-            symbol,
-            config_path,
-            reference,
-            kind,
-            name,
-        } = self;
-        Ok(Some(match (symbol, config_path, reference, kind, name) {
-            (None, None, None, None, None) => return Ok(None),
-            (None, Some(path), None, None, None) => {
-                Query::Config(ConfigPath::parse(&path).map_err(|e| e.to_string())?)
-            }
-            (Some(s), None, None, None, None) => {
-                Query::Symbol(crate::nodes::symbol_name(&s).map_err(|e| e.to_string())?)
-            }
-            (None, None, Some(input), None, None) if pinned => Query::Reference(input),
-            (None, None, Some(_), None, None) => {
-                return Err("--reference requires --base".into());
-            }
-            (None, None, None, Some(k), Some(n)) => Query::Named(k, n),
-            (None, None, None, ..) => {
-                return Err("Pair --kind and --name, or use read --list for filtering".into());
-            }
-            _ => return Err("Choose only one structural address".into()),
-        }))
+    pub(super) fn single(self, pinned: bool) -> Result<Option<Address>, String> {
+        Ok(Some(
+            match (self.config_path, self.reference, self.kind, self.name) {
+                (None, None, None, None) => return Ok(None),
+                (Some(path), None, None, None) => {
+                    Address::ConfigPath(ConfigPath::parse(&path).map_err(|e| e.to_string())?)
+                }
+                (None, Some(token), None, None) if pinned => Address::Reference(token),
+                (None, Some(_), None, None) => return Err("--ref requires --base".into()),
+                (None, None, Some(kind), Some(name)) => Address::Selector { kind, name },
+                (None, None, ..) => {
+                    return Err("Pair --kind and --name, or use read --list for filtering".into());
+                }
+                _ => return Err("Choose only one structural address".into()),
+            },
+        ))
     }
 
-    pub(super) fn inventory(self, exclude: Vec<String>) -> Result<Selection, String> {
-        match self {
-            Self {
-                kind,
-                name,
-                symbol: None,
-                reference: None,
-                config_path: None,
-            } => Ok(Selection::Inventory {
-                kind,
-                name,
-                exclude,
-            }),
-            _ => Err("--list accepts only --kind, --name and --exclude-kind as filters".into()),
-        }
+    pub(super) fn inventory(self, exclude: Vec<String>, paged: bool) -> Result<Selection, String> {
+        let scope = match (self.config_path, self.reference, self.kind, self.name) {
+            (_, Some(_), ..) => return Err("--ref selects one occurrence; omit --list".into()),
+            (Some(path), None, None, None) => {
+                Scope::Children(ConfigPath::parse(&path).map_err(|e| e.to_string())?)
+            }
+            (Some(_), ..) => {
+                return Err("Choose --config-path or a file-wide --kind/--name search".into());
+            }
+            (None, None, None, None) => Scope::Default { paged },
+            (None, None, kind, name) => Scope::Search { kind, name },
+        };
+        Ok(Selection::List { scope, exclude })
     }
 }
 
-impl Query {
-    pub(super) fn resolve(self) -> Result<Address, IdenteditError> {
-        Ok(match self {
-            Self::Symbol(s) => Address::Symbol(s),
-            Self::Config(p) => Address::ConfigPath(p),
-            Self::Named(kind, name) => Address::Selector { kind, name },
-            Self::Reference(input) => Address::Reference(NodeRef::decode(&input.read()?)?),
-        })
-    }
-
-    pub(super) fn target(self) -> Result<Target, IdenteditError> {
-        Ok(match self.resolve()? {
-            Address::Symbol(s) => Target::Symbol(s),
-            Address::ConfigPath(p) => Target::ConfigPath(p),
-            Address::Selector { kind, name } => Target::Selector(Selector { kind, name }),
-            Address::Reference(r) => Target::Reference(r),
-        })
+impl From<Address> for Target {
+    fn from(address: Address) -> Self {
+        match address {
+            Address::ConfigPath(p) => Self::ConfigPath(p),
+            Address::Selector { kind, name } => Self::Selector(Selector { kind, name }),
+            Address::Reference(r) => Self::Reference(r),
+        }
     }
 }
 

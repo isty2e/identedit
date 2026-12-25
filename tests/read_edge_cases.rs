@@ -81,7 +81,16 @@ fn text_renders_original_indentation_once_and_context_anchors_are_usable() {
     let path = file.to_str().unwrap();
     let source = "class Box:\r\n    # 한글\n    def get(self):\r\n        return 1\n";
     fs::write(path, source).unwrap();
-    let output = run_identedit(&["read", path, "--symbol", "Box.get", "--context", "1"]);
+    let output = run_identedit(&[
+        "read",
+        path,
+        "--kind",
+        "function_definition",
+        "--name",
+        "get",
+        "--context",
+        "1",
+    ]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -91,11 +100,17 @@ fn text_renders_original_indentation_once_and_context_anchors_are_usable() {
     assert_eq!(text.matches("def get").count(), 1);
     let selected = read_file(
         path,
-        &["--symbol", "Box.get", "--context", "1", "--show-anchors"],
+        &[
+            "--kind",
+            "function_definition",
+            "--name",
+            "get",
+            "--context",
+            "1",
+            "--show-anchors",
+        ],
     );
-    let anchor = selected["nodes"][0]["windows"][0]["anchors"][0]
-        .as_str()
-        .unwrap();
+    let anchor = selected["windows"][0]["anchors"][0].as_str().unwrap();
     let write = || {
         run_identedit(&[
             "write",
@@ -143,7 +158,7 @@ fn long_literal_configuration_names_are_not_truncated_or_split_at_dots() {
     assert_eq!(candidates.len(), 16);
     for (i, node) in candidates.iter().enumerate() {
         assert_eq!(node["name"], name);
-        let span = &node["reference"]["spans"][0];
+        let span = &node["spans"][0];
         let start = span["start"].as_u64().unwrap() as usize;
         let end = span["end"].as_u64().unwrap() as usize;
         assert_eq!(&source[start..end], format!("\"{name}\":{i}"));

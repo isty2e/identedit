@@ -127,9 +127,8 @@ impl<'a> BoundEdits<'a> {
             if let Some((format, tree)) = catalog.occurrences.config {
                 literal.extend(super::config::resolve(text, &catalog, format, tree, nodes)?);
             } else {
-                let resolver = catalog.resolver();
                 for (position, address, op) in nodes {
-                    resolver
+                    catalog
                         .index(&address)
                         .and_then(|id| {
                             expand(

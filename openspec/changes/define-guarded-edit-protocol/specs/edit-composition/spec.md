@@ -4,6 +4,8 @@
 
 Let callers submit independent edits together and find out whether they can all hold on the same inputs before any target changes.
 
+> This delta records the original proposal. See the [current specification](../../../../specs/edit-composition/spec.md) for edit selectors and move destinations.
+
 ## ADDED Requirements
 
 ### Requirement: Limit batches to existing files
