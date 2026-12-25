@@ -53,8 +53,9 @@ model {
         - `base: BaseToken`
         - `view: BaseOnly | Lines(LineWindow) | Structural | Changes(NonEmpty<BlockMatches>)`
         - `Structural = { total, view: Syntax | ConfigTop | ConfigChildren | ConfigSearch | Single, match_count, displayed_count, nodes: NodeHit[], windows: LineSlice[] }`
-        - `NodeHit = { reference: NodeRef, selection, subject, spans, name?, first_range, covering_lines?, visibility: Full | Partial | OffPage }`
-        - `ConfigHit` also carries `path: Segment[]`, `path_ambiguous: Bool` and, for a container, `child_count`.
+        - `HitHeader = { reference: NodeRef, subject, name?, first_range, covering_lines? }`
+        - Configuration headers also carry `path: Segment[]`, `path_ambiguous: Bool` and, for a container, `child_count`.
+        - `NodeHit = HitHeader` plus either `span_count` (list) or `spans: NonEmpty<ByteSpan>` (single), and `visibility: Full | Partial | OffPage`.
         - `BlockMatches = { source_hunk_index: Index, block_index: Index, change: Change, candidates: Candidate[] }`
         - `Change = Range(removed: NonEmpty<Text>, added: Text[]) | Insert(side: AfterLeft | BeforeRight | NoContext, added: NonEmpty<Text>)`
         - `Candidate = { location: Lines(first, last) | Gap(rowsBefore), context: Matches | Differs | None, before: Text[], after: Text[] }`
@@ -69,7 +70,7 @@ model {
 
         `Selection::select` in `crates/guarded/src/nodes.rs` works on the original. Syntax lists require a kind, name glob or explicit page. The configuration default shows the top level. A path lists direct children; a kind or name searches all depths. `Catalog::describe` checks duplicate siblings along the entire path, including ancestors outside the page.
 
-        `crates/guarded/src/cli/read/nodes.rs` counts matches before paging. Keep a single lookup even off page. A gap belongs to the next byte’s line, the last line at EOF or the first page of an empty file. Count returned rows separately. Merge overlapping source windows across the file without merging hits. Both formats show the first range in one-based lines and zero-based bytes, ending exclusively. Only JSON gives the reference and complete span list.
+        `crates/guarded/src/cli/read/nodes.rs` counts matches before paging. Keep a single lookup even off page. A gap belongs to the next byte’s line, the last line at EOF or the first page of an empty file. Count returned rows separately. Merge overlapping source windows across the file without merging hits. Both formats show the first range in one-based lines and zero-based bytes, ending exclusively. Text counts additional spans. In JSON, `Catalog::describe` reports the total span count for lists and ambiguity candidates, and all absolute spans for a single lookup. Paging changes visibility, not the range or count.
       """
     }
 
@@ -98,7 +99,7 @@ model {
 
         Only members can have key names. The provider returns the decoded key on the hit, independently of the reference. An empty string is a name.
 
-        Return the string beside the subject, selection kind and spans. Only the string goes back to [[composition.selection]] under the original base. The same reference can select a parent of a dotted key in a fresh process, even when another parent has identical spans and role.
+        Return the string with the subject. `subject.type` distinguishes syntax from configuration. Only the string goes back to [[composition.selection]] under the original base. The same reference can select a parent of a dotted key in a fresh process, even when another parent has identical spans and role.
 
         `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` binds the base, provider, full traversal ordinal, selection kind, subject and all ordered spans. The ordinal locates the only possible match. Recompute and compare the entire token before using it. Changing the page or filter cannot change the token.
       """

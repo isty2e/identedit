@@ -46,10 +46,9 @@ impl Subject {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct Occurrence {
     pub(crate) subject: Subject,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
     pub(crate) spans: Vec<Span>,
 }

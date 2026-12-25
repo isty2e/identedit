@@ -19,20 +19,22 @@ jq '.files[0] | {match_count, displayed_count, nodes, windows}' hit.json
 
 `match_count` counts all matches in the requested view before paging. `displayed_count` counts the rows shown. `--lines 4-5` would show one of the two methods, not make its name unique. A list shows a hit on each page its spans touch. A gap belongs to the next byte’s line, the last line at EOF, or the first page of an empty file.
 
-Read `4:4..5:27` as line 4, byte 4 through line 5, just before byte 27. Lines start at one, byte offsets at zero. JSON uses `first_range` for these positions and `spans` for all absolute byte ranges, also with exclusive ends. Text shows the first range and the number of additional spans. A nonempty code hit also gives `covering_lines` in JSON, the inclusive range of **whole lines** touched by the node. Two nodes can share those lines.
+Read `4:4..5:27` as line 4, byte 4 through line 5, just before byte 27. Lines start at one, byte offsets at zero. JSON `first_range` locates the first span of the whole selection, even if only a later span is visible. Text shows this range and the number of **additional** spans. A nonempty code hit also gives `covering_lines` in JSON, the inclusive range of **whole lines** touched by the node. Two nodes can share those lines.
 
 Each file has one `base`, `total` line count, `nodes` and shared `windows`. Lists omit source unless you request `--context N` (including zero) or `--show-anchors`. A single lookup includes source by default. Context adds up to N lines on each side, clipped to the page. Overlapping windows show each [original line](line-editing.md#read-a-page) once. `partial` and `off_page` describe visibility, not a shorter selection or a failed lookup.
 
 ## Reuse a reference
 
-For an exact selection use `--json`. Text rows omit references. Copy the file’s `base` and the chosen hit’s `reference` string. The `selection`, `subject` and ordered `spans` describe what you chose. Even a partial page gives the full spans. Don’t send the description back.
+Use `--json` to get references. Copy the file’s `base` and the chosen hit’s `reference` string. You can edit with this pair directly. `subject.type` tells you whether the target is `syntax` or `config`.
 
-Here the method in `B` covers lines 4–5. Reopen it on the observed version, then preview a substitution:
+Lists and ambiguous kind/name candidates give `span_count`, the **total** number of spans. For exact boundaries, run `identedit read FILE --base B --ref R --json`. A single lookup gives `spans` instead of `span_count`. Each range uses absolute byte offsets from the start of the file, with `start` inclusive and `end` exclusive. Ranges follow source order. Even a partial page gives the complete array. Don’t pass the ranges back as a target.
+
+Here the method in `B` covers lines 4–5. Check its exact byte range on the observed version, then preview a substitution:
 
 ```bash
 base=$(jq -er '.files[0].base' hit.json) &&
 ref=$(jq -er '.files[0].nodes[] | select(.covering_lines == [4,5]) | .reference' hit.json) &&
-identedit read sample.py --base "$base" --ref "$ref" &&
+identedit read sample.py --base "$base" --ref "$ref" --json &&
 identedit preview sample.py --base "$base" --ref "$ref" \
   --scoped-regex '\bdata\b' --text item
 ```

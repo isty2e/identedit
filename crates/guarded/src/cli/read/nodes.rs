@@ -61,7 +61,7 @@ impl Reader {
                 rows.extend(spans.iter().map(|span| touched_lines(&lines, span)));
             }
             hits.push(Hit {
-                header: catalog.describe(id, &lines),
+                header: catalog.describe(id, &lines, list),
                 visibility,
             });
         }
@@ -132,16 +132,17 @@ fn context_ranges(
 
 impl Hit {
     pub(super) fn write_text(self, output: &mut String) -> serde_json::Result<()> {
-        let [start, end] = self.header.first_range;
-        let node = self.header.node;
+        let node = self.header;
+        let span_count = node.span_count();
+        let [start, end] = node.first_range;
         write!(
             output,
             "{}:{}..{}:{}",
             start.line, start.byte, end.line, end.byte
         )
         .unwrap();
-        if node.spans.len() > 1 {
-            write!(output, " +{} more", node.spans.len() - 1).unwrap();
+        if span_count > 1 {
+            write!(output, " +{} more", span_count - 1).unwrap();
         }
         match self.visibility {
             Visibility::Full => {}
@@ -156,7 +157,7 @@ impl Hit {
                 }
             }
             Subject::Config { shape, .. } => {
-                let setting = self.header.setting.unwrap();
+                let setting = node.setting.unwrap();
                 let shape = match shape {
                     Shape::Mapping => "mapping",
                     Shape::Sequence => "sequence",

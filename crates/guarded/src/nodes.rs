@@ -16,14 +16,32 @@ use identedit_common::provider::Provider;
 #[derive(Debug, Serialize)]
 pub(crate) struct Header {
     pub(crate) reference: String,
-    selection: &'static str,
+    pub(crate) subject: Subject,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
     #[serde(flatten)]
-    pub(crate) node: Occurrence,
+    ranges: ReportedRanges,
     #[serde(flatten)]
     pub(crate) setting: Option<SettingInfo>,
     pub(crate) first_range: [Position; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     covering_lines: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ReportedRanges {
+    Summary { span_count: usize },
+    Full { spans: Vec<Span> },
+}
+
+impl Header {
+    pub(crate) fn span_count(&self) -> usize {
+        match &self.ranges {
+            ReportedRanges::Summary { span_count } => *span_count,
+            ReportedRanges::Full { spans } => spans.len(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -309,7 +327,7 @@ pub(super) enum Lookup {
 }
 
 impl Catalog<'_> {
-    pub(crate) fn describe(&self, id: usize, lines: &[Span]) -> Header {
+    pub(crate) fn describe(&self, id: usize, lines: &[Span], summarize: bool) -> Header {
         let tree = &self.occurrences;
         let node = &tree.nodes[id];
         let range = first_range(lines, &node.spans[0]);
@@ -341,8 +359,17 @@ impl Catalog<'_> {
         };
         Header {
             reference: self.scope.reference(id, node),
-            selection: selection(node),
-            node: node.clone(),
+            subject: node.subject.clone(),
+            name: node.name.clone(),
+            ranges: if summarize {
+                ReportedRanges::Summary {
+                    span_count: node.spans.len(),
+                }
+            } else {
+                ReportedRanges::Full {
+                    spans: node.spans.clone(),
+                }
+            },
             setting,
             first_range: range,
             covering_lines,
@@ -397,7 +424,7 @@ impl Catalog<'_> {
         let lines = identedit_common::source_line_spans(source.text()?).collect::<Vec<_>>();
         let candidates = indices
             .into_iter()
-            .map(|index| self.describe(index, &lines))
+            .map(|index| self.describe(index, &lines, true))
             .collect();
         Err(IdenteditError::AmbiguousTargetSelector {
             selector: selector(),

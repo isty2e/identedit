@@ -152,7 +152,7 @@ fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() 
                 assert_eq!(candidates.len(), count);
                 let starts: Vec<_> = candidates
                     .iter()
-                    .map(|candidate| candidate["spans"][0]["start"].as_u64().unwrap())
+                    .map(|candidate| common::listed_span(source, candidate).start)
                     .collect();
                 assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
                 if let Some(previous) = expected.replace(candidates.clone()) {
@@ -236,7 +236,7 @@ fn retired_addresses_cannot_edit_or_publish_including_both_ends_of_moves() {
     let saved = plan.to_str().unwrap();
     let source = "def f(): pass\ndef g(): pass\n";
     fs::write(path, source).unwrap();
-    let page = read_file(path, &["--list", "--name", "f"]);
+    let page = read_file(path, &["--kind", "function_definition", "--name", "f"]);
     let base = page["base"].as_str().unwrap();
     for flags in [["--symbol", "f"], ["--symbol", "A.f"], ["--reference", "-"]] {
         for command in [

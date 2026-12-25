@@ -197,7 +197,7 @@ If you intend to separate one name, copy the contents to a **new** file. Writing
 
 ## Migration and rollback
 
-If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string beside `.subject` and `.spans`. Source windows moved from each hit to its file. Text rows no longer contain JSON references.
+If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Text rows no longer contain JSON references.
 
 Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) together until you switch. Finish old changesets with that CLI or rebuild supported edits from fresh reads. Don’t translate old handles, anchor metadata, hashes, handoffs or changesets into plans.
 

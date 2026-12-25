@@ -90,7 +90,7 @@ Each structural file result SHALL give one base, `view` (`syntax`, `config_top`,
 - **THEN** a list reports two matches and one displayed hit without making the query unique
 
 ### Requirement: Locate the first span without hiding gaps
-JSON `first_range` and text `line:byte..line:byte` SHALL count lines from one and bytes within the first and last touched lines from zero. End offsets are exclusive, counting any included line terminator. Show a gap as the same position twice. Text SHALL give the number of additional spans and omit reference strings. JSON SHALL give all ordered `spans` in absolute, zero-based bytes.
+JSON `first_range` and text `line:byte..line:byte` SHALL locate the first span of the occurrence, even when the page shows only a later span. Count lines from one and bytes within the first and last touched lines from zero. End offsets are exclusive, counting any included line terminator. Show a gap as the same position twice. Text SHALL give the number of additional spans and omit reference strings.
 
 #### Scenario: A prefix before the selected function
 - **WHEN** a TSX function starts after `export ` on the first line
@@ -205,12 +205,26 @@ For each nonempty code span, both text and JSON reads SHALL give the first and l
 - **AND** deleting line 7 removes both functions, while deleting `f` by reference leaves `g`
 
 ### Requirement: One reference for all parts of an occurrence
-Each selectable JSON hit or ambiguity candidate SHALL give a shell-safe `reference` string alongside `selection` (`syntax` or `config`), `subject` and all `spans`, even on a partial page. Explain any unselectable candidate without a token. Return one or more distinct, non-overlapping half-open spans in source order. Syntax has one span. A setting can have several, excluding unrelated entries between parts.
+In JSON, each structural hit and each candidate for an ambiguous kind/name pair SHALL give `subject` and a shell-safe `reference` string. Use `subject.type` (`syntax` or `config`) and omit `selection`. The reference SHALL cover the entire occurrence: one or more distinct, non-overlapping half-open byte spans in source order. Syntax has one span. A setting can have several, excluding unrelated entries between parts.
 
 #### Scenario: One table in separate sections
 - **WHEN** a TOML document contains `[a]`, `[other]` and `[a.b]` in that order
 - **THEN** the reference for `a` covers its own section and the `a.b` section without covering `other`
-- **AND** the JSON hit includes all of its spans; callers cannot submit a shortened, reordered or enclosing list instead of the token
+- **AND** callers cannot submit a shortened, reordered or enclosing list of spans instead of the token
+
+### Requirement: Summarize discovery and expose exact ranges on a single lookup
+In JSON, `--list` hits and ambiguous kind/name candidates SHALL give `first_range` and the total `span_count`, omitting `spans`. Single lookups SHALL give `first_range` and all ordered `spans` as absolute, zero-based byte offsets, omitting `span_count`. The choice SHALL depend only on the view, never on the number of hits, span count, page or context. A TOML table can have hundreds of spans, but callers can edit it by reference without listing them all.
+
+#### Scenario: Only the last part of a table is visible
+- **WHEN** a page shows the fourth and last span of one table
+- **THEN** its list hit reports `span_count: 4` and the first range of the table
+- **AND** a lookup by its base and reference gives all four spans and the same first range even on that page
+
+#### Scenario: Two candidates share a name
+- **WHEN** `x = {a.b=1, other=2, a.c=3}` and `y.a.d=4` appear on consecutive lines and a member lookup for `a` is ambiguous
+- **THEN** the two candidates report span counts of two and one respectively
+- **AND** resolving the first reference returns the exact spans of `a.b=1` and `a.c=3`, excluding commas and `other=2`
+- **AND** deleting with the error’s `base` and the first candidate’s `reference` changes the first line to `x = {other=2}` without changing the second
 
 ### Requirement: Verify one exact occurrence on the guarded original
 An untruncated verification value SHALL bind the base, provider, ordinal before filtering or paging, selection kind, subject and all ordered spans without session state. Check the base before parsing (`precondition_failed` on mismatch). Require exactly one recomputed match (`invalid_request` otherwise). Never retry by name, position or another selection kind. Failed binding SHALL NOT publish a plan or change targets.
@@ -237,7 +251,7 @@ For a TOML table or array of tables spanning multiple declarations, the provider
 
 #### Scenario: Declaration boundaries survive a compact read
 - **WHEN** `a.x = 1` and `a.y = 2` are consecutive TOML assignments or separated by a blank line and a standalone comment
-- **THEN** the hit for `a` shows two spans, one per assignment, even when the display uses one window
+- **THEN** the list hit for `a` reports two spans and a single lookup gives both ranges, one per assignment, even when the display uses one window
 - **AND** its reference binds both original spans, never their enclosing range
 
 ### Requirement: Explicit binding time

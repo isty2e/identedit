@@ -37,6 +37,22 @@ pub fn read_file(path: &str, options: &[&str]) -> Value {
     response["files"][0].take()
 }
 
+pub fn listed_span(source: &str, node: &Value) -> std::ops::Range<usize> {
+    assert_eq!(node["span_count"], 1);
+    assert!(node.get("spans").is_none());
+    let offset = |point: &Value| {
+        let line = point["line"].as_u64().unwrap() as usize;
+        let byte = point["byte"].as_u64().unwrap() as usize;
+        let breaks = source
+            .match_indices(['\r', '\n'])
+            .filter(|&(i, _)| !source[i..].starts_with("\r\n"))
+            .map(|(i, _)| i + 1);
+        std::iter::once(0).chain(breaks).nth(line - 1).unwrap() + byte
+    };
+    let range = &node["first_range"];
+    offset(&range[0])..offset(&range[1])
+}
+
 pub fn run_identedit(args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_identedit"));
     command.args(args);

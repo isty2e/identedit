@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{failure, read_file, run_identedit, run_identedit_with_stdin, success};
+use common::{failure, listed_span, read_file, run_identedit, run_identedit_with_stdin, success};
 use serde_json::{Value, json};
 
 fn fixture(name: &str) -> String {
@@ -17,12 +17,11 @@ fn fixture(name: &str) -> String {
 
 fn syntax_text<'a>(source: &'a str, node: &Value) -> &'a str {
     assert_eq!(node["subject"]["type"], "syntax");
-    assert_eq!(node["spans"].as_array().unwrap().len(), 1);
-    let span = &node["spans"][0];
-    &source[span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize]
+    &source[listed_span(source, node)]
 }
 
-fn replace(file: &Value, node: &Value, replacement: &str) -> Value {
+fn replace(source: &str, file: &Value, node: &Value, replacement: &str) -> Value {
+    let span = listed_span(source, node);
     let receipt = success(run_identedit_with_stdin(
         &[
             "write",
@@ -38,7 +37,10 @@ fn replace(file: &Value, node: &Value, replacement: &str) -> Value {
         replacement,
     ));
     assert_eq!(receipt["status"], "committed");
-    assert_eq!(receipt["locations"]["entries"][0]["span"], node["spans"][0]);
+    assert_eq!(
+        receipt["locations"]["entries"][0]["span"],
+        json!({"start":span.start, "end":span.end})
+    );
     receipt
 }
 
@@ -70,6 +72,7 @@ fn check_fixture(
         .find(|node| node["subject"]["kind"] == kind && syntax_text(&source, node).contains(old))
         .unwrap_or_else(|| panic!("{name}: {kind} containing {old}"));
     let receipt = replace(
+        &source,
         &file,
         node,
         &syntax_text(&source, node).replacen(old, new, 1),
@@ -677,8 +680,8 @@ fn references_count_the_bom_and_keep_unedited_line_endings() {
             .unwrap_or_else(|| panic!("{ext}"));
         let text = syntax_text(&source, node);
         assert!(!text.starts_with('\u{feff}'), "{ext}");
-        replace(&file, node, &text.replacen(token, "updated", 1));
-        let offset = node["spans"][0]["start"].as_u64().unwrap() as usize;
+        replace(&source, &file, node, &text.replacen(token, "updated", 1));
+        let offset = listed_span(&source, node).start;
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!(
@@ -948,7 +951,7 @@ fn headers_can_switch_dialects_and_report_joint_rejection_without_a_spurious_spa
     ] {
         fs::write(path, before).unwrap();
         let file = read_file(path, &["--list", "--kind", "translation_unit"]);
-        let receipt = replace(&file, &file["nodes"][0], after);
+        let receipt = replace(before, &file, &file["nodes"][0], after);
         let row = &receipt["file_effects"][0];
         assert_eq!(row["grammar"], "c_or_cpp");
         assert_eq!(
@@ -1083,7 +1086,7 @@ fn sql_statement_ranges_follow_the_tree_not_semicolons_or_display_columns() {
         assert!(
             nodes
                 .windows(2)
-                .all(|w| w[0]["spans"][0]["start"].as_u64() < w[1]["spans"][0]["start"].as_u64())
+                .all(|w| listed_span(source, &w[0]).start < listed_span(source, &w[1]).start)
         );
     }
 }
@@ -1134,7 +1137,12 @@ fn generic_jsx_and_literal_line_endings_survive_reference_replacement() {
             assert_eq!(file["nodes"][0]["name"], "View");
         }
         let node = &file["nodes"][0];
-        let receipt = replace(&file, node, &syntax_text(source, node).replace(old, new));
+        let receipt = replace(
+            source,
+            &file,
+            node,
+            &syntax_text(source, node).replace(old, new),
+        );
         assert_eq!(receipt["file_effects"][0]["diagnostics"]["total"], 0);
         assert_eq!(fs::read_to_string(path).unwrap(), source.replace(old, new));
     }
@@ -1182,7 +1190,7 @@ fn duplicates_with_identical_source_have_independently_editable_references() {
         let selected = nodes.last().unwrap();
         assert_ne!(nodes[0]["reference"], selected["reference"], "{name}");
         let replacement = syntax_text(&source, selected).replacen(token, "updated", 1);
-        replace(&page, selected, &replacement);
+        replace(&source, &page, selected, &replacement);
         let mut expected = source.clone();
         let start = source.rfind(token).unwrap();
         expected.replace_range(start..start + token.len(), "updated");

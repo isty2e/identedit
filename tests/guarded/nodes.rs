@@ -48,11 +48,27 @@ fn reopened(file: &Value, hit: &Value) -> Value {
     let [selected] = result["nodes"].as_array_mut().unwrap().as_mut_slice() else {
         panic!("expected exactly one matching occurrence");
     };
-    assert_eq!(selected["reference"], hit["reference"]);
-    assert_eq!(selected["name"], hit["name"]);
-    assert_eq!(selected.get("covering_lines"), hit.get("covering_lines"));
-    assert_eq!(selected["subject"], hit["subject"]);
-    assert_eq!(selected["spans"], hit["spans"]);
+    for key in [
+        "reference",
+        "name",
+        "subject",
+        "covering_lines",
+        "first_range",
+        "path",
+        "path_ambiguous",
+        "child_count",
+    ] {
+        assert_eq!(selected.get(key), hit.get(key), "{key}");
+    }
+    assert!(selected.get("selection").is_none());
+    assert!(selected.get("span_count").is_none());
+    let spans = selected["spans"].as_array().unwrap();
+    if let Some(count) = hit.get("span_count") {
+        assert!(hit.get("spans").is_none());
+        assert_eq!(*count, spans.len());
+    } else {
+        assert_eq!(hit["spans"], selected["spans"]);
+    }
     result.take()
 }
 
@@ -165,8 +181,12 @@ fn lookup_precedes_paging_and_overlapping_context_uses_original_line_numbers_onc
     );
     let hits = both["nodes"].as_array().unwrap();
     assert_eq!(hits.len(), 2);
-    assert!(hits.contains(hit));
-    assert_eq!(parts(source, &hits[1]), ["def f(self): pass"]);
+    assert_eq!(hits[0]["reference"], hit["reference"]);
+    assert_eq!(reopened(&both, &hits[0])["nodes"][0], *hit);
+    assert_eq!(
+        parts(source, &reopened(&both, &hits[1])["nodes"][0]),
+        ["def f(self): pass"]
+    );
     assert_eq!(both["windows"].as_array().unwrap().len(), 1);
     assert_eq!(both["windows"][0]["first"], 1);
     assert_eq!(
@@ -266,7 +286,10 @@ fn compact_hits_on_one_line_offer_both_the_shared_range_and_distinct_nodes() {
             hit["first_range"],
             json!([{"line":2,"byte":start},{"line":2,"byte":start+15}])
         );
-        assert_eq!(hit["selection"], "syntax");
+        assert_eq!(hit["subject"]["type"], "syntax");
+        assert_eq!(hit["span_count"], 1);
+        assert!(hit.get("spans").is_none());
+        assert!(hit.get("selection").is_none());
         assert!(!text.contains(hit["reference"].as_str().unwrap()));
     }
 
@@ -308,20 +331,16 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
         ("element", "scalar", None, r#""a""#),
     ] {
         let page = inspect(path, &["--list", "--kind", role]);
-        let hit = page["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| parts(source, n) == [text])
-            .unwrap();
-        assert_eq!(hit["selection"], "config");
+        let hit = &page["nodes"][0];
+        assert_eq!(hit["span_count"], 1);
+        assert!(hit.get("selection").is_none());
         assert_eq!(
             hit["subject"],
             json!({"type":"config","role":role,"shape":shape})
         );
         assert_eq!(hit.get("name").map(|s| s.as_str().unwrap()), name);
         assert_eq!(page["windows"], json!([]));
-        reopened(&file, hit);
+        assert_eq!(parts(source, &reopened(&page, hit)["nodes"][0]), [text]);
     }
     let duplicates = inspect(path, &["--list", "--kind", "member", "--name", "x"]);
     let entries = duplicates["nodes"].as_array().unwrap();
@@ -396,8 +415,10 @@ fn zero_width_spans_belong_to_one_page_without_inventing_lines() {
         let [hit] = all["nodes"].as_array().unwrap().as_slice() else {
             panic!("expected one {kind} in {file}");
         };
+        assert_eq!(hit["span_count"], 1);
+        assert_eq!(hit["first_range"][0], hit["first_range"][1]);
         assert_eq!(
-            hit["spans"],
+            reopened(&all, hit)["nodes"][0]["spans"],
             json!([{"start":before.len(), "end":before.len()}])
         );
         let page = |offset: usize| {
@@ -446,7 +467,14 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
     );
     let hit = &file["nodes"][0];
     let reference = &hit["reference"];
-    assert_eq!(parts(source, hit), ["[a]", "x = 1", "[a.b]", "y = 3"]);
+    assert_eq!(
+        hit["first_range"],
+        json!([{"line":1,"byte":0},{"line":1,"byte":3}])
+    );
+    assert_eq!(hit["span_count"], 4);
+    let full = reopened(&file, hit);
+    let selected = &full["nodes"][0];
+    assert_eq!(parts(source, selected), ["[a]", "x = 1", "[a.b]", "y = 3"]);
     assert_eq!(hit["visibility"], "partial");
     assert_eq!(file["windows"], json!([{"first":5,"lines":["[a.b]"]}]));
     for (query, visibility) in [
@@ -458,8 +486,17 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
             "1:0..1:3 +3 more {visibility} member mapping[2] a"
         )));
     }
+    for (line, visibility) in [("5", "partial"), ("3", "off_page")] {
+        let page = inspect(path, &["--config-path", "a", "--lines", line]);
+        let item = &page["nodes"][0];
+        assert_eq!(item["visibility"], visibility);
+        assert_eq!(item["reference"], *reference);
+        assert_eq!(item["first_range"], hit["first_range"]);
+        assert_eq!(item["spans"], selected["spans"]);
+        assert!(item.get("span_count").is_none());
+    }
     assert_eq!(
-        reopened(&file, hit)["windows"],
+        full["windows"],
         json!([
             {"first":1, "lines":["[a]", "x = 1"]},
             {"first":5, "lines":["[a.b]", "y = 3"]}
@@ -485,6 +522,43 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
         );
     }
     assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("inline.toml");
+    let path = file.to_str().unwrap();
+    let source = "x = {a.b=1, other=2, a.c=3}\ny.a.d=4\n";
+    fs::write(path, source).unwrap();
+    let response = crate::common::failure(run_identedit(&[
+        "read", path, "--json", "--kind", "member", "--name", "a",
+    ]));
+    let error = &response["error"];
+    assert_eq!(error["type"], "ambiguous_target");
+    let candidates = error["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    let first = &candidates[0];
+    assert_eq!(first["path"], json!(["x", "a"]));
+    for (candidate, count) in candidates.iter().zip([2, 1]) {
+        assert_eq!(candidate["span_count"], count);
+        assert_eq!(candidate["subject"]["type"], "config");
+        assert!(candidate["reference"].is_string());
+        assert!(candidate.get("spans").is_none());
+        assert!(candidate.get("selection").is_none());
+    }
+    let result = reopened(error, first);
+    assert_eq!(parts(source, &result["nodes"][0]), ["a.b=1", "a.c=3"]);
+
+    write_json(
+        &json!({"version":1,"files":[{"file":error["file"],"base":error["base"],"edits":[
+            {"target":{"reference":first["reference"]},"op":{"type":"delete"}}
+        ]}]}),
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "x = {other=2}\ny.a.d=4\n"
+    );
 }
 
 #[test]
@@ -559,12 +633,14 @@ fn adjacent_and_separated_assignments_keep_individual_byte_ranges() {
         fs::write(path, &source).unwrap();
         let file = inspect(path, &["--list", "--name", "a", "--context", "0"]);
         let hit = &file["nodes"][0];
-        assert_eq!(parts(&source, hit), [first, second]);
+        assert_eq!(
+            parts(&source, &reopened(&file, hit)["nodes"][0]),
+            [first, second]
+        );
         assert_eq!(
             file["windows"].as_array().unwrap().len(),
             if gap == "\r\n" { 1 } else { 2 }
         );
-        reopened(&file, hit);
     }
 }
 
@@ -580,7 +656,7 @@ fn array_tables_extend_only_the_current_element_of_their_own_parent() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|n| parts(source, n))
+        .map(|n| parts(source, &reopened(&file, n)["nodes"][0]))
         .collect();
     entries.sort();
     assert_eq!(
@@ -593,10 +669,12 @@ fn array_tables_extend_only_the_current_element_of_their_own_parent() {
     let table = inspect(path, &["--list", "--name", "items"]);
     let hit = &table["nodes"][0];
     assert_eq!(hit["subject"]["shape"], "sequence");
-    assert_eq!(parts(source, hit), entries.concat());
+    assert_eq!(
+        parts(source, &reopened(&table, hit)["nodes"][0]),
+        entries.concat()
+    );
     let nested = inspect(path, &["--config-path", "items[1].meta.x"]);
     assert_eq!(parts(source, &nested["nodes"][0]), ["x = 2"]);
-    reopened(&table, hit);
 }
 
 #[test]
@@ -689,6 +767,8 @@ fn config_top_and_direct_children_are_not_recursive_searches() {
         assert_eq!(top["match_count"], 1);
         let root = &top["nodes"][0];
         assert_eq!(root["path"], json!([]));
+        assert_eq!(root["span_count"], 1);
+        assert!(root.get("spans").is_none());
         assert_eq!(root["subject"]["shape"], shape);
         assert_eq!(root["child_count"], json!(count));
         let children = inspect(path, &["--list", "--config-path", "[]"]);
@@ -718,6 +798,8 @@ fn config_top_and_direct_children_are_not_recursive_searches() {
     assert_eq!(edition["nodes"][1]["subject"]["shape"], "mapping");
     let child = inspect(path, &["--list", "--config-path", "package"]);
     assert_eq!(child["nodes"], json!([edition["nodes"][1]]));
+    assert_eq!(child["nodes"][0]["span_count"], 1);
+    assert!(child["nodes"][0].get("spans").is_none());
     let text = inspect_text(path, &["--list", "--name", "edition"]);
     assert!(text.contains("member scalar workspace.package.edition"));
     assert!(text.contains("member mapping[1] package.edition"));

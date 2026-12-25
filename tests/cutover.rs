@@ -374,6 +374,9 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     let base = all["base"].as_str().unwrap();
     let mut expected = all["nodes"].as_array().unwrap()[..16].to_vec();
     for header in &mut expected {
+        assert_eq!(header["span_count"], 1);
+        assert!(header.get("spans").is_none());
+        assert!(header.get("selection").is_none());
         header.as_object_mut().unwrap().remove("visibility");
     }
     for args in [
@@ -438,6 +441,13 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         ],
     );
     assert_eq!(one["nodes"][0]["covering_lines"], json!([19, 19]));
+    assert!(one["nodes"][0].get("selection").is_none());
+    assert!(one["nodes"][0].get("span_count").is_none());
+    let start = original.find("def g").unwrap();
+    assert_eq!(
+        one["nodes"][0]["spans"],
+        json!([{"start":start,"end":original.len()-1}])
+    );
     assert_eq!(one["windows"], json!([]));
     assert_eq!(one["match_count"], 1);
     assert_eq!(one["nodes"][0]["visibility"], "off_page");

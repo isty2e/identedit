@@ -158,9 +158,9 @@ fn long_literal_configuration_names_are_not_truncated_or_split_at_dots() {
     assert_eq!(candidates.len(), 16);
     for (i, node) in candidates.iter().enumerate() {
         assert_eq!(node["name"], name);
-        let span = &node["spans"][0];
-        let start = span["start"].as_u64().unwrap() as usize;
-        let end = span["end"].as_u64().unwrap() as usize;
-        assert_eq!(&source[start..end], format!("\"{name}\":{i}"));
+        assert_eq!(
+            &source[common::listed_span(&source, node)],
+            format!("\"{name}\":{i}")
+        );
     }
 }

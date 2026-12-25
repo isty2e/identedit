@@ -421,7 +421,7 @@ fn reference_at(source: &SourceSnapshot, kind: &str, start: usize) -> String {
         .position(|node| node.subject.kind() == kind && node.spans[0].start == start)
         .unwrap();
     let lines = identedit_common::source_line_spans(source.text().unwrap()).collect::<Vec<_>>();
-    catalog.describe(index, &lines).reference
+    catalog.describe(index, &lines, true).reference
 }
 
 fn scoped(pattern: &str, replacement: &str) -> Value {

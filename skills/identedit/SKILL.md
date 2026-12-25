@@ -33,7 +33,7 @@ For [supported code](references/languages.md), use `read FILE --list --lines N` 
 
 Without `--list`, a kind/name pair must match once in the whole file. Each step of a configuration path must be unique. Paging doesn’t resolve ambiguity. To see omitted kind/name candidates, repeat `--list --kind K --name GLOB --base TOKEN` without paging, using `error.base` as the token.
 
-**Don’t copy a displayed name into `--name` or JSON `selector.name`.** Both take globs. Even a quoted `[Symbol.iterator]` can select `t`. Add `--context 0 --json` to the list, inspect `windows` and `spans`, then reuse the chosen `reference` with its file’s `base`.
+**Don’t copy a displayed name into `--name` or JSON `selector.name`.** Both take globs. Even a quoted `[Symbol.iterator]` can select `t`. Add `--context 0 --json` to the list. Inspect `windows`, `first_range` and `span_count`, then edit with the chosen `reference` and its file’s `base`. If you need all byte ranges, use `read FILE --base B --ref R --json` and inspect `spans`.
 
 After a failed diff, inspect every block’s actual context, even for a single candidate. Pair the chosen candidate’s `target` with its **block’s** `op` under the same `file` and `base`. Never default to the first hit. Discovery doesn’t write.
 
