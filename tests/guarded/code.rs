@@ -316,7 +316,6 @@ fn a_move_distinguishes_the_failed_source_from_the_edit_that_requested_it() {
     ] {
         assert_eq!(error["type"], "parse_failure");
         assert_eq!(error["stage"], "source");
-        assert_eq!(error["request_pointers"], json!([pointer]));
         assert_eq!(
             error["origins"],
             json!([{"input":0,"pointer":pointer,"file":file,"scope":"source"}])

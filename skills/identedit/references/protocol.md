@@ -171,7 +171,7 @@ If any header would be invalid, `preview`, `write` and `apply` reject the batch 
 
 ## Errors and exit codes
 
-These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are `read` without `--json` and `preview --diff`.
+These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are `read` without `--json` and `preview --diff`. Each structured success or error is one compact JSON object followed by a newline. This doesn’t change the saved plan format.
 
 | Exit | Result |
 | --- | --- |
@@ -182,7 +182,7 @@ These rules cover `read`, `preview`, `write`, `plan` and `apply`. Text views are
 
 For example, a missing or malformed `apply --expect` is usage error 2. A well-formed but wrong digest is exit 1, as are an empty text file, malformed request or unknown capture. Don’t infer success or failure from the amount of output. See [recovery and lost receipts](transactions.md#when-a-save-or-commit-fails).
 
-Branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Several edits can appear in input order, for example when two edits claim the same occurrence. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
+Branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Keep the pair together: two inputs can both point to `/files/0/edits/0`. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
 
 For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
 

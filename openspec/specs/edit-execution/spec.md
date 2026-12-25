@@ -283,7 +283,11 @@ For changed bytes, `preview`, `write` and `apply` SHALL use the first spelling i
 - **AND** the edit location still points to the request that supplied the edit
 
 ### Requirement: Identify the file entry behind a source error
-For target file errors, `error.origins` SHALL give `{input, pointer, file, scope}`: zero-based request ordinal, `/files/i`, supplied spelling and scope. Use `entry` for a failed spelling or its supplied base. Use `source` with the first entry for a source-wide failure. A duplicate-file conflict SHALL report both representatives in input order. Request shape and edit errors SHALL retain their own positions. Errors without a known target SHALL NOT invent one.
+When attribution is available, `error.origins` SHALL pair zero-based `input` with a JSON `pointer` within that request. Omit `error.request_pointers`. For a file error, include the supplied `file` and `scope` at `/files/i`: `entry` for a spelling or its base, `source` at the first entry for the whole file. Report both representatives of a duplicate-file conflict in input order. Retain shape and edit positions. Never invent a target.
+
+#### Scenario: The same pointer occurs in two inputs
+- **WHEN** two requests conflict at `/files/0/edits/0` in each request
+- **THEN** the error reports both origins, with inputs 0 and 1 and the same pointer
 
 #### Scenario: An unrelated edit shares a configuration file
 - **WHEN** the first input only checks a file, a second edits `c` and a third supplies a value for `s` that fails validation in context
@@ -400,6 +404,13 @@ If a forward rename reports an error, the executor SHALL compare the destination
 #### Scenario: A rename takes effect but reports an error
 - **WHEN** A has been replaced, renaming B reports an error and B now names the held staged file
 - **THEN** the executor stops and attempts to restore B and then A, preserving the rename error as the cause
+
+### Requirement: Emit one compact JSON object per structured response
+Every structured success or error SHALL be one compact JSON object followed by LF. Preserve string contents, including whitespace in diffs. This rule applies to CLI output, not saved plan bytes.
+
+#### Scenario: A diff contains multiple lines and trailing spaces
+- **WHEN** a change adds two lines with trailing spaces
+- **THEN** the JSON occupies one line and decoding `diff.text` recovers the spaces and line breaks
 
 ### Requirement: Route command results by the chosen view
 The five read and edit commands SHALL exit 0 on success, 1 on input or execution failure and 2 on usage error, subject to delivery. Success SHALL use stdout for the selected result. Usage errors SHALL use stderr with empty stdout. Exit 1 SHALL return one typed JSON error on stdout for JSON commands, or on stderr with empty stdout for text `read` and `preview --diff`. Warnings SHALL NOT accompany an error. Exit 1 alone SHALL NOT imply that no effects occurred.

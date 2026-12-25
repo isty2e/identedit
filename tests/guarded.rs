@@ -324,6 +324,8 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
         let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(failure["status"], "rejected");
         assert_eq!(failure["error"]["origins"], origins);
+        assert!(failure["error"].get("request_pointers").is_none());
+        assert!(failure.get("file_effects").is_none());
         assert_eq!(fs::read(&a).unwrap(), b"old\n");
         assert_eq!(fs::read(&b).unwrap(), b"top\nchanged\r\n");
     }
@@ -365,8 +367,8 @@ fn reject_positional_operations_without_committing_valid_siblings() {
         {"target":{"lines":[2,2]},"op":["delete"]}
     ]}]});
     assert_eq!(
-        rejected(request)["request_pointers"],
-        json!(["/files/0/edits/1"])
+        rejected(request)["origins"],
+        json!([{"input":0,"pointer":"/files/0/edits/1"}])
     );
     assert_eq!(fs::read(&file).unwrap(), b"one\ntwo\n");
 }

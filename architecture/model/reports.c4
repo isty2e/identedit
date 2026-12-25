@@ -8,7 +8,7 @@ model {
     render = operation "Project the result" {
       summary "Serialize the actual phase. Optional detail never determines the outcome."
       description """
-        Project the outcome before encoding it. For JSON commands send the result or typed error to stdout. In text views send only success output to stdout and any typed failure to stderr. Emit summaries only on success.
+        Encode each structured result as one compact JSON object followed by LF. Preserve whitespace inside strings. For JSON commands send the result or typed error to stdout. In text views send only success output to stdout and any typed failure to stderr. Emit summaries only on success.
 
         Use the same `PathValue` encoder for read results, error details, effects, locations, publication and recovery. Emit a string for Unicode and a native object otherwise. Use compact JSON even in read headers, diagnostic notices and error messages. Diff headers follow [[execution.preflight]] instead.
 
@@ -103,12 +103,12 @@ model {
       summary "cause · relevant paths · original input positions · conditional evidence"
       description """
         - `type: ErrorKind`
-        - `origins: ErrorOrigin[]`
+        - `origins: ErrorOrigin[]?`
         - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
         - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | AmbiguousName(file, base, Bounded<HitHeader + span_count>) | OtherDetail`
         - `publication: { output, published: false | null | true }?`
 
-        Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
+        Identify each request position by its input ordinal and pointer together. For file errors use the spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
 
         Omit `publication` only if saving never started. Otherwise report the requested output and map the evidence from [[plans.codec]]: `NotInstalled` → `false`, `Unconfirmed` → explicit `null`, `Installed` → `true`. A pre-existing output can cause `false`. An error after a successful save keeps `true`.
 

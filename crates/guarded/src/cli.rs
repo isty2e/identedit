@@ -187,11 +187,7 @@ impl Command {
                     .inputs()
                     .and_then(|inputs| FixedPlan::bind_and_publish(inputs, &output));
                 return Ok(match result {
-                    Ok(receipt) => Output::json(
-                        "planned",
-                        true,
-                        serde_json::to_string_pretty(&PlanResponse { receipt }),
-                    ),
+                    Ok(receipt) => Output::json("planned", true, &PlanResponse { receipt }),
                     Err(error) => Output::failure(error.into_edit_failure(), false, true),
                 });
             }
@@ -283,14 +279,18 @@ impl Source {
         Ok(Output::json(
             status,
             matches!(action, Action::Commit(_)),
-            serde_json::to_string_pretty(&ExecutionResponse {
+            &ExecutionResponse {
                 source,
                 plan_digest: plan_digest.map(|digest| digest.to_string()),
                 receipt,
                 diff,
-            }),
+            },
         ))
     }
+}
+
+fn json_line(value: &impl Serialize) -> serde_json::Result<String> {
+    serde_json::to_string(value).map(|json| json + "\n")
 }
 
 /// Keep the operation outcome available even if encoding or delivery fails.
@@ -315,12 +315,12 @@ impl Output {
         }
     }
 
-    fn json(status: &'static str, effectful: bool, result: serde_json::Result<String>) -> Self {
+    fn json(status: &'static str, effectful: bool, value: &impl Serialize) -> Self {
         Self {
             code: 0,
             status,
             effectful,
-            streams: result.map(|json| (json + "\n", String::new())),
+            streams: json_line(value).map(|line| (line, String::new())),
         }
     }
 
@@ -334,11 +334,11 @@ impl Output {
             },
             _ => "failed",
         };
-        let streams = crate::error_response::render_error_response(&error).map(|json| {
+        let streams = json_line(&crate::error_response::error_response(&error)).map(|line| {
             if text {
-                (String::new(), json + "\n")
+                (String::new(), line)
             } else {
-                (json + "\n", String::new())
+                (line, String::new())
             }
         });
         Self {

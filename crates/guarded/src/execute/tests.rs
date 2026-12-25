@@ -498,9 +498,7 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
 
 fn edit_failure(error: IdenteditError) -> Value {
     let error = error.into_edit_failure();
-    let failure: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
-            .unwrap();
+    let failure = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
     for field in [
         "inverse",
         "changed",

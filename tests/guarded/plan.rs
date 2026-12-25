@@ -581,7 +581,6 @@ fn pinned_digest_is_compared_before_locking_targets() {
     let mismatch = rejected(apply());
     assert_eq!(mismatch["type"], "invalid_request");
     assert!(mismatch.get("origins").is_none());
-    assert!(mismatch.get("request_pointers").is_none());
     // A concurrently spawned process can still hold a copy of the handle.
     fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);

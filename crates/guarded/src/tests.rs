@@ -78,9 +78,7 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
 }
 
 fn error_body(error: IdenteditError) -> Value {
-    let mut response: Value =
-        serde_json::from_str(&crate::error_response::render_error_response(&error).unwrap())
-            .unwrap();
+    let mut response = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
     response["error"].take()
 }
 
@@ -294,7 +292,6 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
                     error["origins"],
                     json!([{"input":redirected,"pointer":"/files/0","file":alias,"scope":"entry"}])
                 );
-                assert_eq!(error["request_pointers"], json!(["/files/0"]));
             }
             assert_eq!(fs::read(&real).unwrap(), bytes.as_bytes());
             assert_eq!(fs::read(&alias).unwrap(), bytes.as_bytes());
