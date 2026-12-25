@@ -873,53 +873,81 @@ fn validate_capture_declarations_before_any_sibling_effect_or_artifact() {
 }
 
 #[test]
-fn lost_output_does_not_undo_or_repeat_a_commit() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("source");
-    let path = file.to_str().unwrap();
-    let inverse = dir.path().join("inverse");
-    let saved = inverse.to_str().unwrap();
-    fs::write(path, "abc").unwrap();
-    let lose_output = |args: &[&str]| {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
-            .args(args)
-            .stdout(Stdio::from(writer))
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        String::from_utf8(output.stderr).unwrap()
-    };
-    let notice = lose_output(&["read", path]);
-    assert!(!notice.contains("retry"));
-    let notice = lose_output(&[
-        "write",
-        path,
-        "--current",
-        "--boundary",
-        "end",
-        "--insert",
-        "--text",
-        "!",
-        "--save-inverse",
-        saved,
-    ]);
-    assert!(
-        notice.contains("committed") && notice.contains("inspect"),
-        "{notice}"
-    );
-    assert_eq!(fs::read(path).unwrap(), b"abc!");
-    let check = success(run(&["preview", "--json", "--plan", saved]));
-    assert_eq!(check["would_change"], true);
-    success(run(&[
-        "apply",
-        "--json",
-        saved,
-        "--expect",
-        check["plan_digest"].as_str().unwrap(),
-    ]));
-    assert_eq!(fs::read(path).unwrap(), b"abc");
+fn lost_output_preserves_the_outcome_without_repeating_effects() {
+    for view in [&[][..], &["--json"]] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["source", "inverse", "forward"].map(|name| dir.path().join(name));
+        let [path, inverse, plan] = paths.each_ref().map(|p| p.to_str().unwrap());
+        fs::write(path, "abc").unwrap();
+
+        let lose_output = |args: &[&str], status: &str, effectful: bool| {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
+                .args(args)
+                .args(view)
+                .stdout(Stdio::from(writer))
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "{args:?} {view:?}: {output:?}"
+            );
+            let notice = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                notice.contains(&format!("status={status}")),
+                "{args:?} {view:?}: {notice}"
+            );
+            if effectful {
+                assert!(notice.contains("inspect"), "{notice}");
+            } else {
+                assert!(!notice.contains("retry"), "{notice}");
+            }
+        };
+        let append = [
+            path,
+            "--current",
+            "--boundary",
+            "end",
+            "--insert",
+            "--text",
+            "!",
+        ];
+        lose_output(&["read", path], "read", false);
+        lose_output(
+            &[&["write"][..], &append, &["--save-inverse", inverse]].concat(),
+            "committed",
+            true,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc!");
+        let check = success(run(&["preview", "--json", "--plan", inverse]));
+        assert_eq!(check["would_change"], true);
+        success(run(&[
+            "apply",
+            "--json",
+            inverse,
+            "--expect",
+            check["plan_digest"].as_str().unwrap(),
+        ]));
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+
+        lose_output(
+            &[&["plan", "-o", plan][..], &append].concat(),
+            "planned",
+            true,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+        let digest = blake3::hash(&fs::read(plan).unwrap()).to_hex();
+        lose_output(
+            &["preview", "--plan", plan, "--expect", &digest],
+            "preview",
+            false,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+        lose_output(&["apply", plan, "--expect", &digest], "committed", true);
+        assert_eq!(fs::read(path).unwrap(), b"abc!");
+    }
 }
 
 #[test]
