@@ -35,9 +35,12 @@ pub(super) fn expand(doc: &Document<'_>, changes: &Changes, writes: &mut Vec<Wri
                     .parent()
                     .filter(|p| is_comma_delimited_container(p.kind()))
             {
-                let (_, deleted) = groups
-                    .entry(list.start_byte())
-                    .or_insert_with(|| (list, BTreeMap::new()));
+                let (_, _, deleted) = groups.entry(list.start_byte()).or_insert_with(|| {
+                    let parent = entries.settings[index].parent;
+                    let grows = list.kind() == "object"
+                        && changes.children.contains_key(&super::Key::Original(parent));
+                    (list, grows, BTreeMap::new())
+                });
                 deleted.insert(node.start_byte(), pos);
                 continue;
             }
@@ -52,8 +55,8 @@ pub(super) fn expand(doc: &Document<'_>, changes: &Changes, writes: &mut Vec<Wri
             }
         }
     }
-    for (_, (list, deleted)) in groups {
-        delimited(doc.text, list, &deleted, &mut removals);
+    for (_, (list, grows, deleted)) in groups {
+        delimited(doc.text, list, grows, &deleted, &mut removals);
     }
     for removal in removals {
         keep_comments(doc, removal, writes);
@@ -109,6 +112,7 @@ fn keep_comments(doc: &Document<'_>, mut removal: Write, writes: &mut Vec<Write>
 fn delimited(
     text: &str,
     list: Node<'_>,
+    grows: bool,
     deleted: &BTreeMap<usize, EditPosition>,
     writes: &mut Vec<Write>,
 ) {
@@ -131,7 +135,7 @@ fn delimited(
         }
     }
 
-    // Only a suffix after a survivor, without a trailing comma, takes commas on the left.
+    // A new member takes the place of a deleted suffix and needs its left comma.
     let last_survivor = entries
         .iter()
         .rposition(|(span, _)| !deleted.contains_key(&span.start));
@@ -140,7 +144,7 @@ fn delimited(
         let Some(&pos) = deleted.get(&span.start) else {
             continue;
         };
-        let comma = if !trailing && last_survivor.is_some_and(|last| i > last) {
+        let comma = if !grows && !trailing && last_survivor.is_some_and(|last| i > last) {
             &entries[i - 1].1
         } else {
             right

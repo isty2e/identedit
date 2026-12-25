@@ -1,7 +1,10 @@
 use std::ops::Range;
 
+use crate::config::{Address, Changes, Creation, Document, Key, PathToken, Write};
 use crate::error::IdenteditError;
 use crate::invalid;
+use crate::plan::render_parts;
+use crate::structure::Definition;
 use toml_write::{ToTomlKey, TomlKeyBuilder};
 use tree_sitter::Node;
 
@@ -51,35 +54,136 @@ pub fn comment_hides_text(output: &str, payload: &Range<usize>) -> bool {
     toml::from_str::<Assignment>(&wrapped).is_ok_and(|a| a.value.span().end <= PREFIX.len() + hash)
 }
 
-pub fn insert_toml_member(
-    source: &str,
-    table: Option<Node<'_>>,
-    leaf: &str,
-    parent_path: &[&str],
-    value: &str,
-    empty_document: bool,
-) -> (usize, String) {
-    let newline = line_ending_literal(source);
-    let at = table.map_or(source.len(), |node| assignment_gap(source, node));
-    let mut text = String::new();
-    if at == source.len() && !source.is_empty() && !source.ends_with(['\r', '\n']) {
-        text.push_str(newline);
-    }
-    if table.is_none() {
-        if !empty_document && !ends_with_blank_line(source) {
-            text.push_str(newline);
-        }
-        let segments = parent_path
+pub(in crate::config) fn create(
+    doc: &Document<'_>,
+    changes: &Changes<'_>,
+    writes: &[Write],
+) -> Result<Vec<Creation>, IdenteditError> {
+    let mut sections = Vec::new();
+    for (&parent, children) in &changes.children {
+        let direct: Vec<_> = children
             .iter()
-            .map(|key| toml_render_key_segment(key))
-            .collect::<Vec<_>>();
-        text.push_str(&format!("[{}]{newline}", segments.join(".")));
+            .copied()
+            .filter(|&i| changes.keys[i].value.is_some())
+            .collect();
+        let Some(&first) = direct.first() else {
+            continue;
+        };
+        let gap = match parent {
+            Key::Original(Some(id)) => match doc.entries.settings[id].definition {
+                Definition::Table(table) => Some(assignment_gap(doc.text, table)),
+                _ => None,
+            },
+            _ => None,
+        };
+        // Finish the existing section before any new header at EOF.
+        sections.push((gap.unwrap_or(doc.text.len()), gap.is_none(), first, direct));
     }
-    text.push_str(&format!(
-        "{} = {value}{newline}",
-        toml_render_key_segment(leaf)
-    ));
-    (at, text)
+    sections.sort_unstable_by_key(|&(at, header, first, _)| (at, header, first));
+
+    let newline = line_ending_literal(doc.text);
+    let mut result = Vec::new();
+    for (at, header, first, direct) in sections {
+        let mut prefix = String::new();
+        if at == doc.text.len() {
+            if result.last().is_some_and(|c: &Creation| c.at == at) {
+                if header {
+                    prefix.push_str(newline);
+                }
+            } else {
+                prefix = eof_prefix(doc.text, writes, &result, header, newline)?;
+            }
+        }
+        if header {
+            let key = &changes.keys[first];
+            let Address::ConfigPath(query) = key.source.address else {
+                unreachable!()
+            };
+            let path = query.path[..query.path.len() - 1]
+                .iter()
+                .map(|token| {
+                    let PathToken::Key(k) = token else {
+                        unreachable!()
+                    };
+                    toml_render_key_segment(k)
+                })
+                .collect::<Vec<_>>()
+                .join(".");
+            let declaration = format!("[{path}]{newline}");
+            if let Some(id) = key.original_parent
+                && matches!(doc.entries.settings[id].definition, Definition::Implicit)
+            {
+                check_header(doc, &declaration, newline).map_err(|e| key.source.error(e))?;
+            }
+            prefix.push_str(&declaration);
+        }
+        for id in direct {
+            let key = &changes.keys[id];
+            let value = doc
+                .value(key.value.unwrap())
+                .map_err(|e| key.source.error(e))?;
+            prefix.push_str(&toml_render_key_segment(key.name));
+            prefix.push_str(" = ");
+            let mut creation = Creation::new(key, at, std::mem::take(&mut prefix), value);
+            creation.text.push_str(newline);
+            result.push(creation);
+        }
+    }
+    Ok(result)
+}
+
+// A dotted assignment may already define a table with no header. Deleting the
+// assignment in this batch must not turn a redeclaration into a legal creation.
+fn check_header(doc: &Document<'_>, header: &str, newline: &str) -> Result<(), IdenteditError> {
+    let proposed = format!("{}{newline}{header}", doc.text);
+    let parse = |text: &str| toml::from_str::<toml::Table>(&doc.format.parser_text(text));
+    if let Err(error) = parse(&proposed) {
+        return Err(match parse(doc.text) {
+            Err(original) => toml_error("Cannot parse the original TOML", &original),
+            Ok(_) => toml_error("Cannot add the new TOML table", &error),
+        });
+    }
+    Ok(())
+}
+
+// Only the first EOF contribution needs to examine the surviving text. All
+// subsequent contributions follow a generated, line-terminated assignment.
+fn eof_prefix(
+    source: &str,
+    writes: &[Write],
+    earlier: &[Creation],
+    header: bool,
+    newline: &str,
+) -> Result<String, IdenteditError> {
+    let rendered;
+    let preceding = if writes.is_empty() && earlier.is_empty() {
+        source
+    } else {
+        let mut parts: Vec<_> = writes
+            .iter()
+            .map(|w| (w.span.clone(), w.replacement.as_str(), ()))
+            .chain(earlier.iter().map(|c| (c.at..c.at, c.text.as_str(), ())))
+            .collect();
+        parts.sort_by_key(|(range, ..)| (range.start, range.end));
+        rendered = render_parts(source, parts.into_iter(), |_, _, _| {})?;
+        &rendered
+    };
+    let mut prefix = String::new();
+    if !preceding.is_empty() && !preceding.ends_with(['\r', '\n']) {
+        prefix.push_str(newline);
+    }
+    if header
+        && !ends_with_blank_line(preceding)
+        && preceding[bom_len(preceding)..]
+            .split(['\r', '\n'])
+            .any(|line| {
+                let line = line.trim_ascii_start();
+                !line.is_empty() && !line.starts_with('#')
+            })
+    {
+        prefix.push_str(newline);
+    }
+    Ok(prefix)
 }
 
 fn assignment_gap(source: &str, section: Node<'_>) -> usize {

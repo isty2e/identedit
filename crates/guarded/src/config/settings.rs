@@ -4,11 +4,11 @@ use tree_sitter::{Node, Tree};
 
 use super::layout::{
     indentation_before_offset,
-    json::{insert_json_member, render_missing_json_object, validate_json},
+    json::validate_json,
     json_effectively_empty_source,
     placement::{line_end_after_offset, line_ending_literal},
     safety::parse_with_errors,
-    toml::{insert_toml_member, parse_toml_value_fragment, toml_error},
+    toml::parse_toml_value_fragment,
 };
 use super::path::PathToken;
 use crate::error::IdenteditError;
@@ -45,7 +45,7 @@ impl Insertion {
 }
 
 impl Document<'_> {
-    fn value<'s>(&self, text: &'s str) -> Result<&'s str, IdenteditError> {
+    pub(super) fn value<'s>(&self, text: &'s str) -> Result<&'s str, IdenteditError> {
         match self.format {
             ConfigFormat::Json => {
                 validate_json(text)
@@ -134,65 +134,31 @@ impl Document<'_> {
         Ok(insertion)
     }
 
-    pub(crate) fn check_creation_source(&self) -> Result<(), IdenteditError> {
-        if self.format == ConfigFormat::Json && !json_effectively_empty_source(self.text) {
-            let source = self.text.strip_prefix('\u{feff}').unwrap_or(self.text);
-            validate_json(source).map_err(|error| {
-                invalid(format!(
-                    "Cannot create a key in the original JSON: expected one document without comments ({error})"
-                ))
-            })?;
+    pub(super) fn check_json_source(&self, parent: Option<usize>) -> Result<(), IdenteditError> {
+        if json_effectively_empty_source(self.text) {
+            return Ok(());
+        }
+        let source = self.text.strip_prefix('\u{feff}').unwrap_or(self.text);
+        validate_json(source).map_err(|error| {
+            invalid(format!(
+                "Cannot create a key in the original JSON: expected one document without comments ({error})"
+            ))
+        })?;
+        if parent.is_none() {
+            return Err(invalid("Cannot create a mapping in this document"));
         }
         Ok(())
     }
 
-    pub(crate) fn create(
+    pub(super) fn check_toml_parent(
         &self,
         parent: Option<usize>,
         path: &[PathToken],
-        first: usize,
-        text: &str,
-    ) -> Result<(usize, String), IdenteditError> {
-        let text = self.value(text)?;
-        // TOML renders the full table path. JSON renders only the missing keys.
-        let segments = match self.format {
-            ConfigFormat::Toml => path,
-            ConfigFormat::Json => &path[first..],
-        };
-        let keys = segments
-            .iter()
-            .map(|segment| match segment {
-                PathToken::Key(key) => Ok(key.as_str()),
-                PathToken::Index(_) if self.format == ConfigFormat::Toml => {
-                    Err(invalid("Cannot create a TOML key through an array index"))
-                }
-                PathToken::Index(_) => Err(invalid(
-                    "Creation can add only missing keys, not array indices",
-                )),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let (leaf, prefix) = keys
-            .split_last()
-            .ok_or_else(|| invalid("Creation requires a missing key"))?;
-        let source = self.text;
-        let Some(id) = parent else {
-            let insertion = match self.format {
-                ConfigFormat::Json if json_effectively_empty_source(source) => {
-                    render_missing_json_object(&keys, text)
-                }
-                _ => return Err(invalid("Cannot create a mapping in this document")),
-            };
-            return Ok((source.len(), insertion));
-        };
-
-        let def = self.entries.settings[id].definition;
-        if self.format == ConfigFormat::Json {
-            let mapping = def
-                .value()
-                .ok_or_else(|| invalid("Missing parent mapping"))?;
-            return Ok(insert_json_member(source, mapping, &keys, text));
+    ) -> Result<(), IdenteditError> {
+        if path.iter().any(|k| matches!(k, PathToken::Index(_))) {
+            return Err(invalid("Cannot create a TOML key through an array index"));
         }
-
+        let id = parent.ok_or_else(|| invalid("Cannot create a mapping in this document"))?;
         if std::iter::once(id)
             .chain(self.entries.ancestors(id))
             .any(|i| {
@@ -204,26 +170,7 @@ impl Document<'_> {
         {
             return Err(invalid("Cannot add keys to an inline TOML table"));
         }
-        let table = match def {
-            Definition::Table(t) if first == prefix.len() => Some(t),
-            _ => None,
-        };
-        let empty =
-            self.entries.settings[id].parent.is_none() && self.entries.children(id).is_empty();
-        let (at, insertion) = insert_toml_member(source, table, leaf, prefix, text, empty);
-        // A dotted assignment can already define a table that has no header.
-        if matches!(def, Definition::Implicit) {
-            let mut proposed = source.to_owned();
-            proposed.insert_str(at, &insertion);
-            let parse = |text: &str| toml::from_str::<toml::Table>(&self.format.parser_text(text));
-            if let Err(error) = parse(&proposed) {
-                return Err(match parse(source) {
-                    Err(original) => toml_error("Cannot parse the original TOML", &original),
-                    Ok(_) => toml_error("Cannot add the new TOML table", &error),
-                });
-            }
-        }
-        Ok((at, insertion))
+        Ok(())
     }
 }
 

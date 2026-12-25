@@ -237,8 +237,33 @@ Creation SHALL add only a missing suffix of keys under a supported mapping. In J
 - **WHEN** `items[0]` has `name` but no `port`
 - **THEN** `replace_or_create` can replace `items[0].name` but cannot create `items[0].port`
 
+### Requirement: Keep the input order of competing new keys
+Determine the order of new siblings or sections by `--request` argument order, then `files` and `edits` array order. Splitting an edit sequence across inputs or file entries for one resolved path SHALL NOT change the proposed bytes. Append new JSON members to each object in order of first use, including use by a descendant. Keep each creation’s origin and composed order through saved plans and inversion.
+
+#### Scenario: Shared JSON parents
+- **WHEN** a batch creates `a.x`, `b.z` and `a.y` in an empty object, including a new root in a blank JSON file
+- **THEN** each object appends members in the order first needed: `a` with `x`, `y`, then `b` with `z`
+- **AND** the three insertions retain the first, third and second input origins respectively
+
+### Requirement: Order TOML assignments and new sections at EOF
+At EOF the planner SHALL finish direct assignments in the current section before appending new headers. Emit one header per new section in order of its first direct assignment, with assignments in input order. Do not emit a header solely for a descendant. Determine separators from the preceding text after configuration edits, including earlier insertions. Preserve comments and whitespace when no declaration survives.
+
+#### Scenario: Interleaved sections
+- **WHEN** an empty TOML file receives `a.sub.x`, `b.z`, `a.y` and `a.sub.q`
+- **THEN** `[a.sub]` contains `x` and `q`, followed by `[b]` with `z`, then `[a]` with `y`
+- **AND** omitting `a.y` also omits the `[a]` header
+
+#### Scenario: Finish the last section before adding another
+- **WHEN** the last assignment `port = 80` in `[server]` is replaced with `port = 81` and the caller creates `log.level` and `server.timeout`
+- **THEN** `timeout` follows `port` and precedes `[log]`, regardless of request order or a final line ending
+
+#### Scenario: Original header eligibility
+- **WHEN** a request deletes the dotted assignment `a.x = 1` and creates `a.y`
+- **THEN** the provider rejects the batch because the original prevents declaring `[a]`
+- **AND** creating `a.sub.y` instead can declare `[a.sub]`
+
 ### Requirement: Insert TOML keys at fixed positions without rewriting existing text
-Creating a TOML key SHALL leave original bytes in place. Insert a direct assignment after the line containing the end of the last assignment in its section, or after the header line of an empty section. With no root assignments, insert a root key before the first table or array-of-tables header line, after any BOM, or at EOF if there are no headers. Append a required new table at EOF. The planner SHALL NOT infer key order or comment ownership.
+Creating a TOML key SHALL leave existing text in place except for other requested edits. Insert a direct assignment after the line containing the end of the last original assignment in its section, or after the header line of an empty section. With no root assignments, insert a root key before the first table or array-of-tables header line, after any BOM, or at EOF if there are no headers. The planner SHALL NOT infer key groups or comment ownership.
 
 #### Scenario: An alphabetically earlier key
 - **WHEN** `# Settings`, `beta = 1`, `delta = 2` and `gamma = 3` occupy successive lines and the caller creates `alpha`
@@ -318,7 +343,12 @@ Each member or element replacement, new leaf or append SHALL supply one value. D
 - **AND** if the caller supplies `{ name = "b" } # note`, the provider rejects the append rather than dropping the comment
 
 ### Requirement: Assign separators once per container
-The planner SHALL consider all sibling deletions together and assign each removed separator to one deletion. Deleting distinct siblings SHALL NOT conflict solely because the deletions would use the same comma in isolation. Independent raw edits SHALL NOT change that assignment and SHALL conflict if they overwrite a claimed separator.
+The planner SHALL consider sibling deletions and key creations together and assign each removed separator to one deletion. Deleting distinct siblings SHALL NOT conflict solely because the deletions would use the same comma in isolation. Independent raw edits SHALL NOT change that assignment and SHALL conflict if they overwrite a claimed separator.
+
+#### Scenario: Replace a deleted suffix with new members
+- **WHEN** a batch deletes `b` from `{"a":1,"b":2}` and adds `c` and `d` in that order
+- **THEN** the result has `a`, `c`, `d` with exactly one comma between consecutive members
+- **AND** deleting `a` as well leaves only `c`, `d`, with no leading comma
 
 #### Scenario: Delete a prefix, a suffix or every element
 - **WHEN** the original JSON array is `[1,2,3]`
@@ -355,7 +385,7 @@ After combining format edits, the provider SHALL retain a TOML container with it
 - **AND** deleting `items[0]` instead removes `items`, whereas deleting the only element of `items = [1]` retains the empty array
 
 ### Requirement: Compose by write extent, not rendering context
-Each edit SHALL claim the spans and gaps it needs on the original. Neither a reference’s spans nor a rendering region alone constitutes a claim. Creation SHALL claim one insertion gap and the first missing key under the original parent. Replacing or deleting that parent or an ancestor conflicts with creation. Any conflict SHALL reject the batch. Format writes alone SHALL reproduce the checked rendering and preserve all unclaimed bytes.
+Each edit SHALL claim only the spans and gaps it needs on the original. Neither a reference’s spans nor a rendering region alone constitutes a claim. Distinct mapping-key creations SHALL compose at one gap and at either edge of a different key’s replacement or deletion. Place insertions after any write ending there and before any write starting there. Format writes alone SHALL reproduce the checked rendering and preserve unclaimed bytes.
 
 #### Scenario: Other edits between the parts of a deletion
 - **WHEN** `a.x = 1`, `other = 3` and `a.y = 2` are separate TOML lines and a batch deletes `a` and sets `other` to `4`
@@ -366,6 +396,9 @@ Each edit SHALL claim the spans and gaps it needs on the original. Neither a ref
 - **WHEN** a JSON object has `"a": 1,` and `"b": 2` on separate lines and the batch replaces member `a` with `10` and the line containing `b` with `"b": 20`
 - **THEN** either order keeps both changes even if the provider renders the whole object to check the member edit
 - **AND** a line replacement covering both members instead conflicts with the member edit
+
+### Requirement: Share missing mapping parents without reading pending writes
+A creation SHALL claim a missing key path under one original parent and a physical gap. Create each shared missing ancestor once. A duplicate leaf, a key needed as both a leaf and a parent, or replacing or deleting an ancestor SHALL reject the batch. Determine creation eligibility on the original even when the batch deletes a blocking declaration.
 
 #### Scenario: Insert a JSON member
 - **WHEN** the caller creates a missing key in a JSON object
@@ -378,15 +411,22 @@ Each edit SHALL claim the spans and gaps it needs on the original. Neither a ref
 #### Scenario: A creation and a sibling edit
 - **WHEN** a batch adds `c` to a JSON object whose members `a` and `b` occupy successive lines in that order
 - **THEN** a replacement of `a` by path or by line can coexist with the insertion
-- **AND** replacing the value of `b` conflicts even with an identical value because the insertion touches its end
+- **AND** replacing the value of `b` by path also succeeds, including an identical replacement, but replacing its entire line conflicts with the insertion
 
 #### Scenario: Distinct sites under one parent
 - **WHEN** `[a]` precedes `[b]` and a batch creates `a.x` and `a.sub.y`
 - **THEN** the direct assignment in `[a]` and the new `[a.sub]` section at EOF can coexist
-- **AND** creating `a.sub` and `a.sub.y` instead conflicts because both claim the missing key `sub`
+- **AND** creating `a.sub` and `a.sub.y` instead conflicts because `sub` cannot be both a supplied value and a new parent
+
+### Requirement: Attribute a conflict to its contributors
+An attributable conflict SHALL identify the responsible edits once each in input order. For an external write conflicting with configuration contributions, report that write and all contributions it touches under these rules.
+
+#### Scenario: One line touches several configuration writes
+- **WHEN** a line replacement covers a JSON value replacement and the gap where two keys would be added
+- **THEN** the conflict identifies those four edits, excluding a change to a different line
 
 ### Requirement: Preserve write claims before computing differences
-During request composition the planner SHALL reject conflicting writes even when one would leave the original value unchanged. Conflicts include overlapping nonempty replacements or deletions, multiple insertions at one gap, insertion inside or at either end of a replacement or deletion, and incompatible writes to a logical config value. An attributable conflict SHALL identify the original request positions responsible in input order.
+During request composition the planner SHALL reject conflicting writes even when one would leave the original value unchanged. Nonempty writes conflict on overlap. Two insertions at one gap or an insertion at either edge of a rewrite conflict unless the mapping-key rule above permits them. That exception SHALL NOT extend to append, line edits, raw insertions, moves or insertion inside a nonempty span. Incompatible writes to a logical setting always conflict.
 
 #### Scenario: Explicit existing value
 - **WHEN** the original is `x=1, y=2` and two requests set `x=3` and `y=4`
