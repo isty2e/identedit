@@ -97,11 +97,11 @@ mod tests {
     #[test]
     fn bundled_extensions_select_the_expected_provider() {
         for (provider, extensions) in [
-            ("tree-sitter-python", "py"),
+            ("tree-sitter-python", "py pyi pyw"),
             ("tree-sitter-c", "c"),
             ("tree-sitter-cpp", "cpp cc cxx hpp hh hxx"),
-            ("tree-sitter-javascript", "js jsx"),
-            ("tree-sitter-typescript", "ts"),
+            ("tree-sitter-javascript", "js jsx mjs cjs"),
+            ("tree-sitter-typescript", "ts mts cts"),
             ("tree-sitter-tsx", "tsx"),
             ("tree-sitter-rust", "rs"),
             ("tree-sitter-go", "go"),

@@ -22,7 +22,7 @@ Matching ignores case. A name in the last column matches the whole filename, wit
 | HCL / Terraform | `.hcl`, `.tf` | |
 | HTML | `.html`, `.htm` | |
 | Java | `.java` | |
-| JavaScript / JSX | `.js`, `.jsx` | |
+| JavaScript / JSX | `.js`, `.jsx`, `.mjs`, `.cjs` | |
 | JSON | `.json` | |
 | Kotlin | `.kt`, `.kts` | |
 | Lua | `.lua` | |
@@ -30,14 +30,14 @@ Matching ignores case. A name in the last column matches the whole filename, wit
 | Perl | `.pl`, `.pm` | |
 | PHP | `.php` | |
 | Protobuf | `.proto` | |
-| Python | `.py` | |
+| Python | `.py`, `.pyi`, `.pyw` | |
 | Ruby | `.rb` | |
 | Rust | `.rs` | |
 | SCSS | `.scss` | |
 | SQL | `.sql` | |
 | Swift | `.swift` | |
 | TOML | `.toml` | |
-| TypeScript | `.ts` | |
+| TypeScript | `.ts`, `.mts`, `.cts` | |
 | TSX | `.tsx` | |
 | XML | `.xml` | |
 | YAML | `.yaml`, `.yml` | |

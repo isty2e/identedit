@@ -37,6 +37,7 @@ fn replace(source: &str, file: &Value, node: &Value, replacement: &str) -> Value
         replacement,
     ));
     assert_eq!(receipt["status"], "committed");
+    assert_eq!(receipt["changed"], true, "{}", file["file"]);
     assert_eq!(
         receipt["locations"]["entries"][0]["span"],
         json!({"start":span.start, "end":span.end})
@@ -1092,9 +1093,51 @@ fn sql_statement_ranges_follow_the_tree_not_semicolons_or_display_columns() {
 }
 
 #[test]
-fn generic_jsx_and_literal_line_endings_survive_reference_replacement() {
+fn filtered_edits_preserve_module_syntax_and_literal_line_endings() {
     let dir = tempfile::tempdir().unwrap();
     for (suffix, kind, source, old, new) in [
+        (
+            "pyi",
+            "function_definition",
+            "from typing import overload\n@overload\ndef fetch(key: str) -> bytes: ...\n@overload\ndef fetch(key: int) -> str: ...\n",
+            "-> bytes",
+            "-> str",
+        ),
+        (
+            "pyw",
+            "function_definition",
+            "import tkinter as tk\ndef main():\n    tk.Tk().title('편집')\nmain()\n",
+            "'편집'",
+            "'설정'",
+        ),
+        (
+            "mjs",
+            "function_declaration",
+            "export async function load(path) { return import(path); }\n",
+            "import(path)",
+            "import(path.href)",
+        ),
+        (
+            "cjs",
+            "function_declaration",
+            "function load(path) { return require(path); }\nmodule.exports = load;\n",
+            "require(path)",
+            "require(path.name)",
+        ),
+        (
+            "mts",
+            "function_declaration",
+            "export function identity<T>(value: T): T { return value; }\n",
+            "return value",
+            "return (value)",
+        ),
+        (
+            "cts",
+            "function_declaration",
+            "function trim(s: string): string { return s; }\nexport = trim;\n",
+            "return s;",
+            "return s.trim();",
+        ),
         (
             "tsx",
             "function_declaration",
@@ -1143,7 +1186,9 @@ fn generic_jsx_and_literal_line_endings_survive_reference_replacement() {
             node,
             &syntax_text(source, node).replace(old, new),
         );
-        assert_eq!(receipt["file_effects"][0]["diagnostics"]["total"], 0);
+        let diagnostics = &receipt["file_effects"][0]["diagnostics"];
+        assert_eq!(diagnostics["status"], "checked", "{suffix}");
+        assert_eq!(diagnostics["total"], 0, "{suffix}: {diagnostics}");
         assert_eq!(fs::read_to_string(path).unwrap(), source.replace(old, new));
     }
 }
