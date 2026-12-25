@@ -106,6 +106,8 @@ Choose exactly one source for an operation that takes a body:
 - `--text-file PATH` for a nonempty UTF-8 file, or `--text-file -` for stdin. Spaces and trailing breaks count.
 - `--empty-text` for deliberate empty text. In JSON use `""`. This supplies one blank line for a line replacement or insertion, but zero bytes for a code replacement. It’s not a valid encoded setting or literal insertion.
 
+To remove lines, use `--delete`. To set an empty JSON or TOML string, pass `--text '""'`. A missing argument to `--text` and `--text ''` are distinct usage errors. If `--text-file` reads zero bytes, check the file or pipe and its producer before changing the edit.
+
 JSON uses `op.text` except for `scoped_regex`, which uses `pattern` and `replacement`. `delete` and `move` take no body. A move can have [literal affixes for code](structural-pipeline.md#moving-a-code-fragment).
 
 A failed generator can leave a nonempty prefix. Run it first and only pass the file on success. This Bash example generates a function without a trailing newline. It changes only the scratch file.
@@ -199,11 +201,22 @@ These rules cover `read`, `preview`, `write`, `plan` and `apply`. With `--json` 
 
 For example, a missing or malformed `apply --expect` is usage error 2. A well-formed but wrong digest is exit 1, as are an empty text file, malformed request or unknown capture. Don’t infer success or failure from the amount of output. See [recovery and lost receipts](transactions.md#when-a-save-or-commit-fails).
 
-In JSON, branch on `error.type`, not `error.message`. `error.origins` can give zero-based `input` and a JSON `pointer` within that request. Keep the pair together: two inputs can both point to `/files/0/edits/0`. A file error also gives `file` and `scope`: `entry` for that spelling or base, `source` for a whole-file problem such as contention or a stale plan, attributed to the first entry. A digest mismatch can have no file origin.
+In JSON, branch on `error.type`, not `error.message`. Each entry in `error.origins` pairs a zero-based `input` with a JSON `pointer` in that request. Two inputs can both point to `/files/0/edits/0`. Flag edits have equivalent JSON positions, but text errors name the actual options. A decoder can report coordinates relative to the indicated object. Saved plans and inverses retain their original positions.
 
-For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
+**Find the target.** Use `error.file` if present. Otherwise use the `file` in the origins only if they identify one file. Keep native path objects intact. A request, replacement, diff or plan input isn’t a target. A path gives neither permission to read nor a version. For an authorized read, `read FILE --base B` requires version B. Without a base you get a fresh observation.
 
-For `no_provider`, check the [supported filenames](languages.md). Read numbered lines and use `--base` with `--lines` rather than retrying a structural lookup.
+For example, entry 0 checks `./b.py`, and entry 1 moves a function from `a.py` before another function in entry 2, `b.py`:
+
+- If the destination function is missing, `error.file` is `./b.py` and the pointer is `/files/1/edits/0/op/gap/before`. A missing source function points to `/files/1/edits/0/target` instead.
+- If the parser rejects `b.py`, the origin names `./b.py` at `/files/0` with `scope: "source"`, the first spelling of the shared file.
+- If the base on entry 2 is stale, the origin names `b.py` at `/files/2` with `scope: "entry"`. Neither file-level error repeats `error.file`.
+
+**Choose the next check.**
+
+- `precondition_failed`: read again and confirm the target. Reusing an old line number with a new base can change the wrong line. An `--expect` mismatch is `invalid_request`: check the trusted plan and reviewed digest. Review a replacement anew. Neither error returns the mismatched tokens.
+- `path_changed`: verify what the path names. For `resource_busy`, resolve contention first. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). A duplicate configuration ancestor can prevent a complete match.
+- `no_provider`: check the [supported filenames](languages.md). `parser_unavailable` means a required parser could not start or returned no tree. Check the build and bundled grammar.
+- `parse_failure`: the parser rejected the original, possibly because it doesn’t support the syntax. `error.line`, when present, is the one-based line of detection, not necessarily the cause. Inspect numbered lines with `read FILE --lines N-M`. For an explicit line edit, use that read’s base. No structural results are available. Proposal [diagnostics](#syntax-diagnostics) are separate.
 
 For either hard-link error, first check [what was saved or restored](transactions.md#when-a-save-or-commit-fails).
 
@@ -213,6 +226,8 @@ For either hard-link error, first check [what was saved or restored](transaction
 If you intend to separate one name, copy the contents to a **new** file. Writing over the shared file in place would change it under every name. Verify that the bytes match and the copy has exactly one link. On macOS and Linux, `cmp ./a.txt ./copy.txt` compares the bytes and `ls -li ./copy.txt` shows the link count after the permissions. Once you’ve ruled out concurrent changes, replace only the intended name with the verified copy and preview again.
 
 ## Migration and rollback
+
+If an earlier build emitted `error.stage`, switch to `error.type`. Check for `parser_unavailable` separately from `parse_failure`. Fresh lookup pointers now identify the failed address rather than just the edit.
 
 If your script parses output from an earlier source build, add `--json` before switching binaries. A successful write can be followed by a `jq` failure if it receives text. Inspect the targets and any saved plans instead of repeating the write. In v0.9.0, `edit --json`, `patch --json` and `apply --json` selected **input** from stdin. The current CLI takes requests via `--request PATH` or `--request -`; `apply` takes a saved plan.
 

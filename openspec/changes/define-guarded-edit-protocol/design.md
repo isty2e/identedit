@@ -700,11 +700,11 @@ On refusal, check each replacement or append separately. Look for a comment on t
 
 A parser error on a temporary assignment used to check a value is a request error, including when expanding an inline table for `[[items]]`. Name the failed check even when the parser supplies no explanation. Keep the temporary assignment and its coordinates out of diagnostics.
 
-Attach a representative only when the cause lacks attribution. Preserve an alias failure, a conflicting pair or an edit position through outer calls. Request shape and edit errors keep `{input, pointer}`. A digest mismatch before decoding has no file origin. Derive `error.request_pointers` from the same origins.
+Attach a representative only when the cause lacks attribution. Preserve an alias failure, a conflicting pair or an edit position through outer calls. Request shape and edit errors keep `{input, pointer}`. A digest mismatch before decoding has no file origin. The [current error format](../../specs/edit-execution/spec.md#requirement-identify-the-file-entry-behind-a-source-error) uses `error.origins` instead of `error.request_pointers`.
 
 In `guarded::error_response`, omit `error.publication` if the save never started. Otherwise include the requested output and map the [three installation outcomes](#publish-before-installing-targets) to `published` without dropping a `null`. A failed binding recheck during publication still identifies the target. If B fails after a successful save, keep B’s type, message, attribution and evidence alongside `published: true`.
 
-In `guarded::error_response`, preserve the cause and its stage. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change.
+In `guarded::error_response`, preserve the cause. The [current parser contract](../../specs/source-references/spec.md#requirement-distinguish-required-parser-failures-from-source-syntax-errors) distinguishes parser failures from rejected syntax by `error.type` rather than `error.stage`. Do not describe every I/O failure as a read, assume another apply holds a lock, or advise retrying a path change.
 
 #### Separate the outcome from delivery
 

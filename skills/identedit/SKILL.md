@@ -76,9 +76,9 @@ Batch known edits. For a later edit, each JSON `file_effects` row gives the file
 
 ## Handle failure
 
-Check the exit code before parsing. With `--json`, execution failures go to stdout. For [typed errors](references/protocol.md#errors-and-exit-codes), inspect `error.type` and `error.origins`, not message text. Usage errors go to stderr. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
+Check the exit code before parsing. Usage errors go to stderr. With `--json`, execution failures go to stdout. Branch on [`error.type`](references/protocol.md#errors-and-exit-codes), not message text. Look for the target in `error.file`, or in `error.origins` if those entries identify one file. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
 
-- `no_provider`: read numbered lines without structural options. Use the observed `--base` and `--lines` for the intended range.
+- `no_provider` or `parse_failure`: read numbered lines without structural options. For syntax errors, `error.line` can help locate the problem. Verify the intended range before editing with that read’s `--base` and `--lines`. For `parser_unavailable`, check the build and bundled parser.
 - Stale base or missing target: re-read and reconsider the edit. Don’t refresh the token under old coordinates. On a path change, verify the intended file first.
 - `rejected`, `rolled_back` or `rollback_failed`: inspect the cause, `restored`, `unresolved` and any `error.publication` [before retrying](references/transactions.md#when-a-save-or-commit-fails).
 - Exit 3, lost receipt or interrupted command: [inspect targets and artifacts](references/transactions.md#lost-receipt). Never auto-retry or auto-undo.

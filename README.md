@@ -80,6 +80,7 @@ If two names are hard links to one file, replacing just one would separate them.
 
 - **Exit code and status.** `preview` and `plan` don’t commit. A successful `write` or `apply` can report a no-op or [syntax findings](skills/identedit/references/protocol.md#syntax-diagnostics). Findings don’t block commits. Check the diff and run the project’s tests. Line edits alone don’t request syntax checks.
 - **Failures.** If a later replacement fails, Identedit tries to restore the files it already changed. Inspect `restored` and `unresolved`. This isn’t crash recovery or protection against a writer that ignores locks.
+- **Failed lookup.** The error names the file and suggests what to inspect. For scripts, use [`error.type` and the target and request positions](skills/identedit/references/protocol.md#errors-and-exit-codes). If a file version changed, read again and confirm the target before rebuilding the edit.
 - **Missing receipt.** A broken pipe or a failed `jq` command doesn’t undo a write. [Inspect the files and any saved plans](skills/identedit/references/transactions.md#lost-receipt) before deciding what to do. Don’t repeat an append just because the response is missing.
 
 ## Guides
