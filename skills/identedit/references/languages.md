@@ -16,13 +16,16 @@ Matching ignores case. A name in the last column matches the whole filename, wit
 | C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` | |
 | C# | `.cs` | |
 | CSS | `.css` | |
+| Dart | `.dart` | |
 | Dockerfile | `.dockerfile`, `.containerfile` | `Dockerfile`, `Containerfile` |
+| Elixir | `.ex`, `.exs` | |
 | Fish | `.fish` | |
 | Go | `.go` | |
+| Haskell | `.hs` | |
 | HCL / Terraform | `.hcl`, `.tf` | |
 | HTML | `.html`, `.htm` | |
 | Java | `.java` | |
-| JavaScript / JSX | `.js`, `.jsx` | |
+| JavaScript / JSX | `.js`, `.jsx`, `.mjs`, `.cjs` | |
 | JSON | `.json` | |
 | Kotlin | `.kt`, `.kts` | |
 | Lua | `.lua` | |
@@ -30,25 +33,32 @@ Matching ignores case. A name in the last column matches the whole filename, wit
 | Perl | `.pl`, `.pm` | |
 | PHP | `.php` | |
 | Protobuf | `.proto` | |
-| Python | `.py` | |
+| Python | `.py`, `.pyi`, `.pyw` | |
 | Ruby | `.rb` | |
 | Rust | `.rs` | |
 | SCSS | `.scss` | |
 | SQL | `.sql` | |
 | Swift | `.swift` | |
 | TOML | `.toml` | |
-| TypeScript | `.ts` | |
+| TypeScript | `.ts`, `.mts`, `.cts` | |
 | TSX | `.tsx` | |
 | XML | `.xml` | |
 | YAML | `.yaml`, `.yml` | |
+| Zig | `.zig` | |
 | Zsh | `.zsh` | `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout` |
 
 For `.h` files, Identedit tries both C++ and C and uses the C++ tree if both accept the original. Only JSON and TOML support [configuration paths](config-path-patching.md). For YAML, use [syntax nodes](structural-pipeline.md) or lines.
+
+In Dart, `--name bump` can match just `int bump(int n)` in `int bump(int n) => n + 1;`. To include the body, run `read FILE --list --lines N --json`. Choose `method_declaration` for a class method, `function_declaration` for a top-level function or `local_function_declaration` for a local function.
+
+The bundled Elixir grammar has no `name` fields, so `--list --name bump` returns no matches even if `bump` exists. For a `def`, use `read FILE --list --kind call --lines N --json`. Several calls can overlap that line. Choose the reference for the `def` itself, not the surrounding `defmodule` or a nested call.
+
+The bundled Haskell grammar doesn’t support the `Arrows` extension. If it rejects the original file, use [line edits](line-editing.md).
 
 ## Migrating from external grammars
 
 Remove `identedit grammar install` from setup scripts, including calls with `--repo`. The current CLI neither reads nor removes old manifests and libraries. An older binary can still load them if you switch back.
 
-Elixir, Zig and Dart were available through the installer. They aren’t bundled in this checkout. Use lines for those languages and for private formats.
+Elixir, Zig, Dart and Haskell are now bundled. If you used an external grammar, check the node kinds and ranges again before editing. For private formats, use line edits.
 
-An existing guarded plan or inverse keeps its recorded edits. An `installed` check reports `checker_unavailable` even if a bundled parser has the same name. Review the [diagnostics](protocol.md#syntax-diagnostics) separately from the edit. [v0.9.0 changesets](protocol.md#migration-and-rollback) need the old CLI.
+An existing guarded plan or inverse keeps its edits and its original parser policy. Even for a newly supported file, `installed` reports `checker_unavailable` and `no_parser` reports `unsupported_provider`. Review the [diagnostics](protocol.md#syntax-diagnostics) separately from the edit. [v0.9.0 changesets](protocol.md#migration-and-rollback) need the old CLI.

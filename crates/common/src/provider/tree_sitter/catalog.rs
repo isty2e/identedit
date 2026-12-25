@@ -44,7 +44,7 @@ pub(super) const CPP: LanguageSpec = LanguageSpec {
 pub(super) const LANGUAGES: &[LanguageSpec] = &[
     LanguageSpec {
         name: "tree-sitter-python",
-        extensions: &["py"],
+        extensions: &["py", "pyi", "pyw"],
         basenames: &[],
         load: || tree_sitter_python::LANGUAGE.into(),
         syntax_error_message: "Syntax errors detected in Python source",
@@ -53,14 +53,14 @@ pub(super) const LANGUAGES: &[LanguageSpec] = &[
     CPP,
     LanguageSpec {
         name: "tree-sitter-javascript",
-        extensions: &["js", "jsx"],
+        extensions: &["js", "jsx", "mjs", "cjs"],
         basenames: &[],
         load: || tree_sitter_javascript::LANGUAGE.into(),
         syntax_error_message: "Syntax errors detected in JavaScript source",
     },
     LanguageSpec {
         name: "tree-sitter-typescript",
-        extensions: &["ts"],
+        extensions: &["ts", "mts", "cts"],
         basenames: &[],
         load: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         syntax_error_message: "Syntax errors detected in TypeScript source",
@@ -85,6 +85,34 @@ pub(super) const LANGUAGES: &[LanguageSpec] = &[
         basenames: &[],
         load: || tree_sitter_go::LANGUAGE.into(),
         syntax_error_message: "Syntax errors detected in Go source",
+    },
+    LanguageSpec {
+        name: "tree-sitter-dart",
+        extensions: &["dart"],
+        basenames: &[],
+        load: || tree_sitter_dart::LANGUAGE.into(),
+        syntax_error_message: "Syntax errors detected in Dart source",
+    },
+    LanguageSpec {
+        name: "tree-sitter-elixir",
+        extensions: &["ex", "exs"],
+        basenames: &[],
+        load: || tree_sitter_elixir::LANGUAGE.into(),
+        syntax_error_message: "Syntax errors detected in Elixir source",
+    },
+    LanguageSpec {
+        name: "tree-sitter-haskell",
+        extensions: &["hs"],
+        basenames: &[],
+        load: || tree_sitter_haskell::LANGUAGE.into(),
+        syntax_error_message: "Syntax errors detected in Haskell source",
+    },
+    LanguageSpec {
+        name: "tree-sitter-zig",
+        extensions: &["zig"],
+        basenames: &[],
+        load: || tree_sitter_zig::LANGUAGE.into(),
+        syntax_error_message: "Syntax errors detected in Zig source",
     },
     LanguageSpec {
         name: "tree-sitter-dockerfile",

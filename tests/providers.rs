@@ -37,6 +37,7 @@ fn replace(source: &str, file: &Value, node: &Value, replacement: &str) -> Value
         replacement,
     ));
     assert_eq!(receipt["status"], "committed");
+    assert_eq!(receipt["changed"], true, "{}", file["file"]);
     assert_eq!(
         receipt["locations"]["entries"][0]["span"],
         json!({"start":span.start, "end":span.end})
@@ -82,14 +83,16 @@ fn check_fixture(
         source.replacen(old, new, 1),
         "{name}"
     );
+    let diagnostics = bundled_diagnostics(&receipt, provider);
+    assert_eq!(diagnostics["total"], 0, "{name}: {diagnostics}");
+}
+
+fn bundled_diagnostics<'a>(receipt: &'a Value, provider: &str) -> &'a Value {
     let effect = &receipt["file_effects"][0];
-    assert_eq!(
-        effect["provider"],
-        format!("tree-sitter-{provider}"),
-        "{name}"
-    );
+    assert_eq!(effect["provider"], format!("tree-sitter-{provider}"));
     assert_eq!(effect["grammar"], "bundled");
-    assert_eq!(effect["diagnostics"]["total"], 0, "{name}: {effect}");
+    assert_eq!(effect["diagnostics"]["status"], "checked", "{effect}");
+    &effect["diagnostics"]
 }
 
 #[test]
@@ -520,6 +523,60 @@ fn xml_inventory_and_edit() {
 }
 
 #[test]
+fn filtered_references_replace_one_definition_and_report_invalid_results() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, provider, kind, definition) in [
+        (
+            "example.dart",
+            "dart",
+            "method_declaration",
+            "int bump(int n) => n + 1;",
+        ),
+        (
+            "example.ex",
+            "elixir",
+            "call",
+            "def bump(n) when is_integer(n), do: n + 1",
+        ),
+        ("example.hs", "haskell", "function", "bump n = n + 1"),
+        (
+            "example.zig",
+            "zig",
+            "function_declaration",
+            "pub fn bump(n: i32) i32 {\n    return n + 1;\n}",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        let source = fixture(name).replace("\r\n", "\n");
+        for (expression, broken) in [("1 + n", false), ("(", true)] {
+            fs::write(&path, &source).unwrap();
+            let file = read_file(path.to_str().unwrap(), &["--list", "--kind", kind]);
+            let node = file["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| syntax_text(&source, node) == definition)
+                .unwrap_or_else(|| panic!("{name}: expected {kind} spanning {definition}"));
+            assert_eq!(node["subject"]["kind"], kind);
+
+            let updated = definition.replace("n + 1", expression);
+            let receipt = replace(&source, &file, node, &updated);
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                source.replace("n + 1", expression),
+                "{name}"
+            );
+            let diagnostics = bundled_diagnostics(&receipt, provider);
+            if broken {
+                assert_eq!(diagnostics["entries"][0]["kind"], "syntax_error", "{name}");
+            } else {
+                assert_eq!(diagnostics["total"], 0, "{name}: {diagnostics}");
+            }
+        }
+    }
+}
+
+#[test]
 fn both_yaml_extensions_support_syntax_references() {
     check_fixture(
         "example.yaml",
@@ -716,12 +773,23 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
             "public class Broken {\n    public int Run() {\n        return 1\n}\n",
         ),
         ("css", "tree-sitter-css", "body { color: red;\n"),
+        ("dart", "tree-sitter-dart", "void main( {\n"),
         (
             "dockerfile",
             "tree-sitter-dockerfile",
             "FROM alpine:3.20\nRUN [\"echo\", \"hello\"\n",
         ),
+        (
+            "ex",
+            "tree-sitter-elixir",
+            "defmodule Counter do\n  def broken( do\n",
+        ),
         ("fish", "tree-sitter-fish", "function broken\n  echo oops\n"),
+        (
+            "hs",
+            "tree-sitter-haskell",
+            "module Counter where\nbump n = (\n",
+        ),
         (
             "hcl",
             "tree-sitter-hcl",
@@ -804,6 +872,7 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
             "tree-sitter-yaml",
             "service:\n  name: identedit\n  retries: [1,2\n",
         ),
+        ("zig", "tree-sitter-zig", "pub fn broken( { return 1;\n"),
         (
             "zsh",
             "tree-sitter-zsh",
@@ -1092,9 +1161,58 @@ fn sql_statement_ranges_follow_the_tree_not_semicolons_or_display_columns() {
 }
 
 #[test]
-fn generic_jsx_and_literal_line_endings_survive_reference_replacement() {
+fn filtered_edits_preserve_module_syntax_and_literal_line_endings() {
     let dir = tempfile::tempdir().unwrap();
     for (suffix, kind, source, old, new) in [
+        (
+            "pyi",
+            "function_definition",
+            "from typing import overload\n@overload\ndef fetch(key: str) -> bytes: ...\n@overload\ndef fetch(key: int) -> str: ...\n",
+            "-> bytes",
+            "-> str",
+        ),
+        (
+            "pyw",
+            "function_definition",
+            "import tkinter as tk\ndef main():\n    tk.Tk().title('편집')\nmain()\n",
+            "'편집'",
+            "'설정'",
+        ),
+        (
+            "mjs",
+            "function_declaration",
+            "export async function load(path) { return import(path); }\n",
+            "import(path)",
+            "import(path.href)",
+        ),
+        (
+            "cjs",
+            "function_declaration",
+            "function load(path) { return require(path); }\nmodule.exports = load;\n",
+            "require(path)",
+            "require(path.name)",
+        ),
+        (
+            "mts",
+            "function_declaration",
+            "export function identity<T>(value: T): T { return value; }\n",
+            "return value",
+            "return (value)",
+        ),
+        (
+            "cts",
+            "function_declaration",
+            "function trim(s: string): string { return s; }\nexport = trim;\n",
+            "return s;",
+            "return s.trim();",
+        ),
+        (
+            "exs",
+            "call",
+            "fun.(a) do\n  a\nend\n",
+            "fun.(a)",
+            "fun.(b)",
+        ),
         (
             "tsx",
             "function_declaration",
@@ -1143,7 +1261,9 @@ fn generic_jsx_and_literal_line_endings_survive_reference_replacement() {
             node,
             &syntax_text(source, node).replace(old, new),
         );
-        assert_eq!(receipt["file_effects"][0]["diagnostics"]["total"], 0);
+        let diagnostics = &receipt["file_effects"][0]["diagnostics"];
+        assert_eq!(diagnostics["status"], "checked", "{suffix}");
+        assert_eq!(diagnostics["total"], 0, "{suffix}: {diagnostics}");
         assert_eq!(fs::read_to_string(path).unwrap(), source.replace(old, new));
     }
 }
@@ -1263,9 +1383,10 @@ fn nested_rules_and_web_landmarks_are_syntax_not_substrings_of_a_parent() {
 }
 
 #[test]
-fn nameless_rules_and_arrows_do_not_borrow_a_binding_name() {
+fn nameless_nodes_do_not_borrow_a_name_from_another_node() {
     let dir = tempfile::tempdir().unwrap();
     for (name, kind) in [
+        ("example.dart", "method_declaration"),
         ("example.js", "arrow_function"),
         ("example.tsx", "arrow_function"),
         ("example.css", "rule_set"),
