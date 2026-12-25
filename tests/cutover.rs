@@ -24,6 +24,7 @@ fn missing_operands_survive_the_io_error_without_lossy_conversion() {
             &["read", "--json"][..],
             &[
                 "preview",
+                "--json",
                 "--current",
                 "--boundary",
                 "end",
@@ -67,6 +68,7 @@ fn publication_error_preserves_the_requested_native_name() {
         .current_dir(dir.path())
         .args([
             "write",
+            "--json",
             "f",
             "--current",
             "--boundary",
@@ -256,6 +258,19 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
             "f",
         ],
         &["preview", "--plan", "-", "--no-diff", "--color", "always"],
+        &["preview", "--request", "-", "--json", "--color", "never"],
+        &["preview", "--request", "-", "--json", "--diff"],
+        &["preview", "--plan", "-", "--diff", "--no-diff"],
+        &[
+            "plan",
+            "--request",
+            "-",
+            "-o",
+            "plan",
+            "--json",
+            "--no-diff",
+        ],
+        &["write", "--request", "-", "--json", "--diff"],
         &["preview", "--request", "-", "--expect", &digest],
         &["preview", f],
         &["apply", "-"],
@@ -285,7 +300,7 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
     assert_eq!(selected["windows"][0]["lines"], json!(["replicas = 2"]));
     success(stdin(
         &[
-            &["write", f, "--base", base][..],
+            &["write", "--json", f, "--base", base][..],
             &path,
             &["--replace", "--text-file", "-"],
         ]
@@ -402,6 +417,7 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         ],
         &[
             "write",
+            "--json",
             file,
             "--current",
             "--kind",
@@ -412,6 +428,7 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         ],
         &[
             "preview",
+            "--json",
             file,
             "--current",
             "--kind",
@@ -428,7 +445,24 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         assert_eq!(error["base"], base);
         assert_eq!(error["candidate_summary"], json!({"total":18,"omitted":2}));
         assert_eq!(error["candidates"], json!(expected));
+        let text_args = args
+            .iter()
+            .copied()
+            .filter(|arg| *arg != "--json")
+            .collect::<Vec<_>>();
+        let text = common::text_failure(run(&text_args));
+        assert!(
+            text.contains("ambiguous_target") && text.contains(&json!(file).to_string()),
+            "{text}"
+        );
+        assert_eq!(text.matches(base).count(), 1);
+        assert!(text.contains("2 omitted"));
+        assert_eq!(text.matches(" function_definition \"f\"").count(), 16);
+        assert!(text.contains("16:0..16:13"));
+        assert!(!text.contains(expected[0]["reference"].as_str().unwrap()));
     }
+    let listed = read_file(file, &[&["--base", base, "--list"][..], &query].concat());
+    assert_eq!(listed, all);
     let one = read_file(
         file,
         &[
@@ -456,6 +490,7 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     let reference = &all["nodes"][17]["reference"];
     success(run(&[
         "write",
+        "--json",
         file,
         "--base",
         base,
@@ -484,10 +519,27 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         "--name",
         "g",
     ]);
-    assert_eq!(missing.status.code(), Some(1));
-    assert!(missing.stdout.is_empty());
-    let cause: Value = serde_json::from_slice(&missing.stderr).unwrap();
-    assert_eq!(cause["error"]["type"], "target_missing");
+    let cause = common::text_failure(missing);
+    assert!(cause.starts_with("failed: target_missing"), "{cause}");
+    let injected = common::text_failure(run(&[
+        "read",
+        file,
+        "--kind",
+        "missing\nrolled_back:\t\u{1b}",
+        "--name",
+        "*",
+    ]));
+    assert_eq!(injected.lines().count(), 1);
+    assert!(
+        injected.contains("missing\\nrolled_back:\\t") && !injected.contains('\u{1b}'),
+        "{injected}"
+    );
+    let missing = "missing\u{85}file\u{2028}name.py";
+    let cause = common::text_failure(run(&["read", missing]));
+    assert!(
+        cause.contains(r#""missing\u0085file\u2028name.py""#),
+        "{cause}"
+    );
 }
 
 #[test]
@@ -502,7 +554,7 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
     let base = page["base"].as_str().unwrap();
     assert_eq!(
         failure(run(&[
-            "write", file, "--base", base, "--lines", "1-5", "--delete"
+            "write", "--json", file, "--base", base, "--lines", "1-5", "--delete"
         ]))["status"],
         "rejected"
     );
@@ -534,10 +586,10 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
             ),
         ),
     ] {
-        let flag_preview = success(run(&[&["preview", file][..], flags].concat()));
+        let flag_preview = success(run(&[&["preview", "--json", file][..], flags].concat()));
         assert_eq!(
             flag_preview,
-            success(stdin(&["preview", "--request", "-"], &request))
+            success(stdin(&["preview", "--json", "--request", "-"], &request))
         );
     }
     let plan = dir.path().join("rejected.plan");
@@ -549,6 +601,7 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
     ] {
         let flags = run(&[
             "preview",
+            "--json",
             file,
             "--current",
             "--anchors",
@@ -563,7 +616,14 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
             json!({"after":{"anchors":[destination,destination]}}),
         );
         let rejected = failure(stdin(
-            &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+            &[
+                "plan",
+                "--json",
+                "--request",
+                "-",
+                "-o",
+                plan.to_str().unwrap(),
+            ],
             &request,
         ));
         assert_eq!(rejected["error"]["type"], "invalid_request");
@@ -646,12 +706,15 @@ fn explicit_empty_text_uses_the_same_operation_rules_as_json() {
           {"target":target,"op":{"type":op,"text":""}}
         ]}]});
         let direct = run(&[
-            &["preview", file.to_str().unwrap()][..],
+            &["preview", "--json", file.to_str().unwrap()][..],
             flags,
             &["--empty-text"],
         ]
         .concat());
-        let batch = stdin(&["preview", "--request", "-"], &request.to_string());
+        let batch = stdin(
+            &["preview", "--json", "--request", "-"],
+            &request.to_string(),
+        );
         if valid {
             assert_eq!(success(direct), success(batch));
         } else {
@@ -682,9 +745,9 @@ fn a_zero_byte_stream_is_not_an_instruction_to_erase_source() {
         "--replace",
     ];
     for command in [
-        &["write", "--save-inverse", path][..],
-        &["plan", "-o", path],
-        &["preview"],
+        &["write", "--json", "--save-inverse", path][..],
+        &["plan", "--json", "-o", path],
+        &["preview", "--json"],
     ] {
         let args = [command, &edit].concat();
         for source in ["-", body.to_str().unwrap()] {
@@ -702,7 +765,7 @@ fn a_zero_byte_stream_is_not_an_instruction_to_erase_source() {
     }
     for value in ["-", "- [x] item\n", "--no-diff", " \t\n"] {
         let via_file = success(stdin(
-            &[&["preview"][..], &edit, &["--text-file", "-"]].concat(),
+            &[&["preview", "--json"][..], &edit, &["--text-file", "-"]].concat(),
             value,
         ));
         let flag = format!("--text={value}");
@@ -711,10 +774,12 @@ fn a_zero_byte_stream_is_not_an_instruction_to_erase_source() {
         } else {
             &[flag.as_str()]
         };
-        let direct = success(run(&[&["preview"][..], &edit, body].concat()));
+        let direct = success(run(&[&["preview", "--json"][..], &edit, body].concat()));
         assert_eq!(via_file, direct);
     }
-    let explicit = success(run(&[&["write"][..], &edit, &["--empty-text"]].concat()));
+    let explicit = success(run(
+        &[&["write", "--json"][..], &edit, &["--empty-text"]].concat()
+    ));
     assert_eq!(explicit["changed"], true);
     assert_eq!(fs::read(file).unwrap(), b"");
 }
@@ -756,13 +821,17 @@ fn validate_capture_declarations_before_any_sibling_effect_or_artifact() {
     )
     .unwrap();
     for bad in ["$1_new", "$3", "$missing"] {
-        let rejected = failure(run(
-            &[&["plan", "-o", saved][..], &flags, &["--text", bad]].concat()
-        ));
+        let rejected = failure(run(&[
+            &["plan", "--json", "-o", saved][..],
+            &flags,
+            &["--text", bad],
+        ]
+        .concat()));
         assert_eq!(rejected["error"]["type"], "invalid_request");
         let rejected = failure(stdin(
             &[
                 "write",
+                "--json",
                 "--request",
                 valid.to_str().unwrap(),
                 "--request",
@@ -783,12 +852,18 @@ fn validate_capture_declarations_before_any_sibling_effect_or_artifact() {
         } else {
             &["--text", replacement]
         };
-        let direct = success(run(&[&["preview"][..], &flags, body].concat()));
+        let direct = success(run(&[&["preview", "--json"][..], &flags, body].concat()));
         assert_eq!(
             direct,
-            success(stdin(&["preview", "--request", "-"], &request(replacement)))
+            success(stdin(
+                &["preview", "--json", "--request", "-"],
+                &request(replacement)
+            ))
         );
-        success(stdin(&["write", "--request", "-"], &request(replacement)));
+        success(stdin(
+            &["write", "--json", "--request", "-"],
+            &request(replacement),
+        ));
         assert_eq!(
             fs::read_to_string(path).unwrap(),
             original.replace("abc", expected)
@@ -798,52 +873,81 @@ fn validate_capture_declarations_before_any_sibling_effect_or_artifact() {
 }
 
 #[test]
-fn lost_output_does_not_undo_or_repeat_a_commit() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("source");
-    let path = file.to_str().unwrap();
-    let inverse = dir.path().join("inverse");
-    let saved = inverse.to_str().unwrap();
-    fs::write(path, "abc").unwrap();
-    let lose_output = |args: &[&str]| {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
-            .args(args)
-            .stdout(Stdio::from(writer))
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        String::from_utf8(output.stderr).unwrap()
-    };
-    let notice = lose_output(&["read", path]);
-    assert!(!notice.contains("retry"));
-    let notice = lose_output(&[
-        "write",
-        path,
-        "--current",
-        "--boundary",
-        "end",
-        "--insert",
-        "--text",
-        "!",
-        "--save-inverse",
-        saved,
-    ]);
-    assert!(
-        notice.contains("committed") && notice.contains("inspect"),
-        "{notice}"
-    );
-    assert_eq!(fs::read(path).unwrap(), b"abc!");
-    let check = success(run(&["preview", "--plan", saved]));
-    assert_eq!(check["would_change"], true);
-    success(run(&[
-        "apply",
-        saved,
-        "--expect",
-        check["plan_digest"].as_str().unwrap(),
-    ]));
-    assert_eq!(fs::read(path).unwrap(), b"abc");
+fn lost_output_preserves_the_outcome_without_repeating_effects() {
+    for view in [&[][..], &["--json"]] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["source", "inverse", "forward"].map(|name| dir.path().join(name));
+        let [path, inverse, plan] = paths.each_ref().map(|p| p.to_str().unwrap());
+        fs::write(path, "abc").unwrap();
+
+        let lose_output = |args: &[&str], status: &str, effectful: bool| {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
+                .args(args)
+                .args(view)
+                .stdout(Stdio::from(writer))
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "{args:?} {view:?}: {output:?}"
+            );
+            let notice = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                notice.contains(&format!("status={status}")),
+                "{args:?} {view:?}: {notice}"
+            );
+            if effectful {
+                assert!(notice.contains("inspect"), "{notice}");
+            } else {
+                assert!(!notice.contains("retry"), "{notice}");
+            }
+        };
+        let append = [
+            path,
+            "--current",
+            "--boundary",
+            "end",
+            "--insert",
+            "--text",
+            "!",
+        ];
+        lose_output(&["read", path], "read", false);
+        lose_output(
+            &[&["write"][..], &append, &["--save-inverse", inverse]].concat(),
+            "committed",
+            true,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc!");
+        let check = success(run(&["preview", "--json", "--plan", inverse]));
+        assert_eq!(check["would_change"], true);
+        success(run(&[
+            "apply",
+            "--json",
+            inverse,
+            "--expect",
+            check["plan_digest"].as_str().unwrap(),
+        ]));
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+
+        lose_output(
+            &[&["plan", "-o", plan][..], &append].concat(),
+            "planned",
+            true,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+        let digest = blake3::hash(&fs::read(plan).unwrap()).to_hex();
+        lose_output(
+            &["preview", "--plan", plan, "--expect", &digest],
+            "preview",
+            false,
+        );
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+        lose_output(&["apply", plan, "--expect", &digest], "committed", true);
+        assert_eq!(fs::read(path).unwrap(), b"abc!");
+    }
 }
 
 #[test]
@@ -860,17 +964,33 @@ fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
         {"file":c,"base":"current","edits":[{"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}]}
     ]}).to_string();
     let path = saved.to_str().unwrap();
-    let planned = success(stdin(&["plan", "--request", "-", "-o", path], &request));
+    let planned = success(stdin(
+        &["plan", "--json", "--request", "-", "-o", path],
+        &request,
+    ));
     let digest = planned["plan_digest"].as_str().unwrap();
     let saved_args = ["preview", "--plan", path, "--expect", digest];
     let fresh = ["preview", "--request", "-"];
-    let json = success(stdin(&fresh, &request));
-    let checked = success(run(&saved_args));
+    let json = success(stdin(&[&fresh[..], &["--json"]].concat(), &request));
+    let checked = success(run(&[&saved_args[..], &["--json"]].concat()));
     assert_eq!(json["file_effects"], checked["file_effects"]);
     for (args, expected) in [(&fresh[..], &json), (&saved_args[..], &checked)] {
-        let suppressed = success(stdin(&[args, &["--no-diff"]].concat(), &request));
+        let suppressed = success(stdin(&[args, &["--json", "--no-diff"]].concat(), &request));
         assert!(suppressed.get("diff").is_none());
         assert_eq!(suppressed["file_effects"], expected["file_effects"]);
+        let summary = common::text_success(stdin(&[args, &["--no-diff"]].concat(), &request));
+        assert!(
+            summary.starts_with("preview: 3 of 3 files would change\n"),
+            "{summary}"
+        );
+        assert!(summary.contains("empty_block at proposed bytes 0..8"));
+        assert!(summary.contains("syntax unavailable: unsupported_provider"));
+        assert_eq!(
+            summary.contains(&format!("reviewed plan_digest={digest}")),
+            expected.get("plan_digest").is_some()
+        );
+        let full = common::text_success(stdin(args, &request));
+        assert_eq!(full, summary + expected["diff"]["text"].as_str().unwrap());
     }
     let plain = |args: &[&str]| stdin(&[args, &["--diff", "--color", "never"]].concat(), &request);
     let warnings = format!(
@@ -891,13 +1011,15 @@ fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
         assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     }
     fs::write(&c, "changed").unwrap();
-    let stale = plain(&saved_args);
-    assert_eq!(stale.status.code(), Some(1));
-    assert!(stale.stdout.is_empty());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&stale.stderr).unwrap(),
-        failure(run(&saved_args))
+    let stale = common::text_failure(plain(&saved_args));
+    assert_eq!(stale, common::text_failure(run(&saved_args)));
+    let rejected = failure(run(&[&saved_args[..], &["--json"]].concat()));
+    assert!(stale.contains(rejected["error"]["message"].as_str().unwrap()));
+    assert!(
+        stale.contains("precondition_failed") && stale.contains("matches_proposed=false"),
+        "{stale}"
     );
+    assert!(!stale.contains("diagnostic:") && !stale.contains("plan_digest="));
     assert_eq!(
         fs::read_to_string(&a).unwrap(),
         "class C:\n    def f(self): pass\n"
@@ -929,8 +1051,8 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
         "--text-file",
         body.to_str().unwrap(),
     ];
-    let preview = || success(run(&[&["preview"][..], &edit].concat()));
-    let save = |path: &str| success(run(&[&["plan", "-o", path][..], &edit].concat()));
+    let preview = || success(run(&[&["preview", "--json"][..], &edit].concat()));
+    let save = |path: &str| success(run(&[&["plan", "--json", "-o", path][..], &edit].concat()));
     fs::write(&body, "${1}1").unwrap();
     let original = preview();
     let published = save(saved);
@@ -947,14 +1069,22 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
     let digest = stderr.trim().strip_prefix("plan_digest=").unwrap();
     assert_eq!(published["plan_digest"], digest);
     let expected = "def f(): return 'v2'";
-    success(run(&[&["write"][..], &edit].concat()));
+    success(run(&[&["write", "--json"][..], &edit].concat()));
     assert_eq!(fs::read_to_string(file).unwrap(), expected);
     fs::write(file, initial).unwrap();
     fs::remove_file(&body).unwrap();
     fs::copy(&other, &first).unwrap();
     for args in [
-        &["preview", "--plan", saved, "--expect", digest][..],
-        &["apply", saved, "--expect", digest, "--save-inverse", undo],
+        &["preview", "--json", "--plan", saved, "--expect", digest][..],
+        &[
+            "apply",
+            "--json",
+            saved,
+            "--expect",
+            digest,
+            "--save-inverse",
+            undo,
+        ],
     ] {
         assert_eq!(failure(run(args))["status"], "rejected");
         assert!(!inverse.exists());
@@ -963,6 +1093,7 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
     let accepted = second["plan_digest"].as_str().unwrap();
     let commit = success(run(&[
         "apply",
+        "--json",
         saved,
         "--expect",
         accepted,
@@ -1003,16 +1134,31 @@ fn file_moves_never_partially_commit_or_publish_a_mixed_request() {
         }]}
     ],"transaction":{"mode":"all_or_nothing"}}).to_string();
     for args in [
-        &["preview", "--request", "-"][..],
-        &["plan", "--request", "-", "-o", output],
-        &["write", "--request", "-", "--save-inverse", output],
+        &["preview", "--json", "--request", "-"][..],
+        &["plan", "--json", "--request", "-", "-o", output],
+        &[
+            "write",
+            "--json",
+            "--request",
+            "-",
+            "--save-inverse",
+            output,
+        ],
     ] {
         assert_eq!(failure(stdin(args, &request))["status"], "rejected");
     }
     let digest = blake3::hash(legacy.as_bytes()).to_string();
     for args in [
-        &["preview", "--plan", "-"][..],
-        &["apply", "-", "--expect", &digest, "--save-inverse", output],
+        &["preview", "--json", "--plan", "-"][..],
+        &[
+            "apply",
+            "--json",
+            "-",
+            "--expect",
+            &digest,
+            "--save-inverse",
+            output,
+        ],
     ] {
         assert_eq!(failure(stdin(args, &legacy))["status"], "rejected");
     }

@@ -7,7 +7,15 @@ use common::{failure, read_file, run_identedit, run_identedit_with_stdin, succes
 use serde_json::json;
 
 fn edit(path: &str, key: &str, verb: &str, text: &str) -> Output {
-    let args = ["write", path, "--current", "--config-path", key, verb];
+    let args = [
+        "write",
+        "--json",
+        path,
+        "--current",
+        "--config-path",
+        key,
+        verb,
+    ];
     if verb == "--delete" {
         assert!(text.is_empty());
         run_identedit(&args)
@@ -297,6 +305,7 @@ fn setting_values_take_their_type_from_the_encoded_text() {
         fs::write(path, source).unwrap();
         let edit = [
             "write",
+            "--json",
             path,
             "--current",
             "--config-path",
@@ -430,6 +439,7 @@ fn config_refusals_keep_the_actual_address_and_skip_unrelated_inputs() {
         let response = failure(run_identedit_with_stdin(
             &[
                 "write",
+                "--json",
                 "--request",
                 check.to_str().unwrap(),
                 "--request",
@@ -666,6 +676,7 @@ fn repeated_entries_and_table_arrays_select_by_reference_not_value() {
         assert_ne!(page["nodes"][0]["reference"], *reference);
         success(run_identedit(&[
             "write",
+            "--json",
             path,
             "--base",
             page["base"].as_str().unwrap(),

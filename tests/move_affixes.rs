@@ -6,7 +6,7 @@ use std::fs;
 
 fn submit(command: &str, request: &Value) -> Value {
     success(run_identedit_with_stdin(
-        &[command, "--request", "-"],
+        &[command, "--json", "--request", "-"],
         &request.to_string(),
     ))
 }
@@ -126,12 +126,13 @@ fn both_halves_of_a_saved_move_are_guarded_even_outside_the_selected_nodes() {
     ]});
     let plan = plan.to_str().unwrap();
     let saved = success(run_identedit_with_stdin(
-        &["plan", "--request", "-", "-o", plan],
+        &["plan", "--json", "--request", "-", "-o", plan],
         &request.to_string(),
     ));
     let apply = || {
         run_identedit(&[
             "apply",
+            "--json",
             plan,
             "--expect",
             saved["plan_digest"].as_str().unwrap(),

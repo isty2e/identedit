@@ -40,6 +40,14 @@ fn publication_error(
 }
 
 impl PublishedPlan<'_> {
+    pub(crate) fn text(&self, label: &str) -> serde_json::Result<String> {
+        Ok(format!(
+            "{label}: {} plan_digest={}\n",
+            serde_json::to_string(&self.output)?,
+            self.plan_digest
+        ))
+    }
+
     pub(crate) fn with_cause(&self, cause: IdenteditError) -> IdenteditError {
         publication_error(self.output.0, PlanInstallation::Installed, cause)
     }

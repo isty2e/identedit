@@ -21,6 +21,7 @@ fn set(file: &Path, path: &str, value: &str, create: bool) -> Output {
         &[
             &[
                 "write",
+                "--json",
                 file.to_str().unwrap(),
                 "--current",
                 "--config-path",
@@ -237,8 +238,10 @@ fn json_request_path_preserves_source_and_payload_without_shell_encoding() {
         "target": {"config_path": {"path":["added"]}},
         "op": {"type": "replace_or_create", "text": r#"{"x":1,"x":2}"#}
     }]}]});
-    let output =
-        common::run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
+    let output = common::run_identedit_with_stdin(
+        &["write", "--json", "--request", "-"],
+        &request.to_string(),
+    );
     assert!(
         output.status.success(),
         "{}",
@@ -279,16 +282,19 @@ fn plan_freezes_the_raw_value_file_and_rechecks_the_whole_container() {
         "--text-file",
         payload.to_str().unwrap(),
     ];
-    let preview = common::success(common::run_identedit(&[&["preview"][..], &args].concat()));
+    let preview = common::success(common::run_identedit(
+        &[&["preview", "--json"][..], &args].concat(),
+    ));
     let path = plan.to_str().unwrap();
     let saved = common::success(common::run_identedit(
-        &[&["plan", "-o", path][..], &args].concat(),
+        &[&["plan", "--json", "-o", path][..], &args].concat(),
     ));
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
     fs::remove_file(payload).unwrap();
     let apply = || {
         common::run_identedit(&[
             "apply",
+            "--json",
             path,
             "--expect",
             saved["plan_digest"].as_str().unwrap(),
@@ -343,8 +349,10 @@ fn numeric_values_are_not_limited_by_f64_or_u64_materialization() {
             "target":{"config_path":{"path":["new"]}},
             "op":{"type":"replace_or_create","text":value}
         }]}]});
-        let output =
-            common::run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
+        let output = common::run_identedit_with_stdin(
+            &["write", "--json", "--request", "-"],
+            &request.to_string(),
+        );
         assert!(
             output.status.success(),
             "{}",

@@ -111,12 +111,17 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 - **THEN** the command rejects it without writing and directs the caller to plan supported edits from a request
 
 ### Requirement: Return the identity of the artifact in hand
-`plan`, JSON preview of a saved plan and a successful `apply` SHALL return `plan_digest` for the exact artifact saved or read. `preview --plan PATH --diff` SHALL report that digest on stderr on success, without modifying the diff. A requested inverse SHALL have its own digest under `inverse`. A digest identifies bytes, not approval or a past transaction.
+Successful `plan`, `preview --plan` and `apply` SHALL give the full `plan_digest` of the exact bytes saved or read. Label the saved path or reviewed or applied digest in text. Distinguish any inverse path and digest (`inverse` in JSON), even for a no-op or suppressed diff. `preview --plan PATH --diff` SHALL put the digest on stderr without modifying the diff. A digest identifies bytes, not approval or a past transaction.
 
 #### Scenario: The review and its digest come from one read
 - **WHEN** a caller reviews plan A via `preview --plan change.plan --diff` and plan B replaces it at that path
 - **THEN** the diff and reported digest both describe A, even if B would also apply
 - **AND** the caller can use the digest from that review without reopening the path to obtain it
+
+#### Scenario: Apply from stdin and save an inverse
+- **WHEN** a caller runs `apply - --expect DIGEST --save-inverse undo.plan` successfully
+- **THEN** the text receipt identifies the applied digest and separately gives `undo.plan` with its own full digest before the diff
+- **AND** it does not invent an input path
 
 ### Requirement: Preserve the order of fixed text edits
 Each text effect SHALL retain a nonempty sequence of literal edits with their origins, roles and half-open input byte spans. Each span SHALL be in bounds and end at or before the next start. Preview and apply SHALL reconstruct the file in stored order, preserving untouched bytes. Loading SHALL NOT regroup edits by origin, reorder or collapse ties, or reapply request conflict rules.
@@ -164,7 +169,7 @@ Every fixed plan on verified inputs SHALL have an inverse in the same format. It
 - **THEN** the inverse can restore the original bytes without requiring a successful parse of either version
 
 ### Requirement: Keep inverse storage optional
-Only `write` and `apply` accept an inverse path. Without it they SHALL NOT save an inverse. With it they SHALL publish privately at that non-target path without replacing any entry, after preparing all replacements and before writing targets. Save errors SHALL stop the edit. Commits SHALL return `inverse: { output, plan_digest }` for the exact saved bytes if and only if requested. Failures during or after saving SHALL report cause and publication status. Publication SHALL NOT imply success.
+Only `write` and `apply` accept an inverse path. Without it they SHALL NOT save an inverse. With it they SHALL publish privately at that non-target path without replacing any entry, after preparing all replacements and before writing targets. Save errors SHALL stop the edit. JSON commits SHALL return `inverse: { output, plan_digest }` for the exact saved bytes if and only if requested. Failures during or after saving SHALL report cause and publication status. Publication SHALL NOT imply success.
 
 #### Scenario: Preparation fails before publication
 - **WHEN** the caller requests an inverse but the executor cannot prepare a replacement

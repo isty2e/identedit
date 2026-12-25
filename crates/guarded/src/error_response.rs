@@ -1,4 +1,7 @@
-use crate::error::IdenteditError;
+use std::fmt::Write;
+
+use crate::error::{GuardedFailure, IdenteditError};
+use crate::request::FileScope;
 use identedit_common::Error;
 use identedit_common::path::PathValue;
 use serde::Serialize;
@@ -6,7 +9,7 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorResponse<'a> {
     #[serde(flatten)]
-    outcome: Option<&'a crate::error::GuardedFailure>,
+    outcome: Option<&'a GuardedFailure>,
     error: ErrorBody<'a>,
 }
 
@@ -30,6 +33,93 @@ struct ErrorBody<'a> {
     matches_proposed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<&'static str>,
+}
+
+impl ErrorResponse<'_> {
+    pub(crate) fn status(&self) -> &'static str {
+        match self.outcome {
+            Some(GuardedFailure::Rejected) => "rejected",
+            Some(GuardedFailure::RolledBack { .. }) => "rolled_back",
+            Some(GuardedFailure::RollbackFailed { .. }) => "rollback_failed",
+            None => "failed",
+        }
+    }
+
+    pub(crate) fn text(&self) -> serde_json::Result<String> {
+        let mut text = self.status().to_owned();
+        let (unresolved, restored): (&[PathValue], &[PathValue]) = match self.outcome {
+            Some(GuardedFailure::RollbackFailed {
+                unresolved,
+                restored,
+            }) => (unresolved, restored),
+            Some(GuardedFailure::RolledBack { restored }) => (&[], restored),
+            _ => (&[], &[]),
+        };
+        for (label, paths) in [("unresolved", unresolved), ("restored", restored)] {
+            for path in paths {
+                write!(text, "\n{label}: {}", serde_json::to_string(path)?).unwrap();
+            }
+        }
+        let error = &self.error;
+        if let Some(publication) = &error.publication {
+            let state = match publication.published {
+                Some(false) => "installation not attempted",
+                Some(true) => "installed",
+                None => "installation uncertain",
+            };
+            write!(
+                text,
+                "\nplan {state}: {}",
+                serde_json::to_string(&publication.output)?
+            )
+            .unwrap();
+        }
+        if unresolved.is_empty() && restored.is_empty() && error.publication.is_none() {
+            text.push_str(": ");
+        } else {
+            text.push('\n');
+        }
+        text.push_str(error.r#type);
+        if let Some(stage) = error.stage {
+            write!(text, " (stage={stage})").unwrap();
+        }
+        text.push_str(": ");
+        for ch in error.message.chars() {
+            match ch {
+                '\n' | '\r' | '\t' => text.extend(ch.escape_default()),
+                // The message can already contain JSON-quoted paths. Keep escapes valid there.
+                ch if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') => {
+                    write!(text, "\\u{:04x}", ch as u32).unwrap();
+                }
+                _ => text.push(ch),
+            }
+        }
+        text.push('\n');
+        if let Some(matches) = error.matches_proposed {
+            writeln!(text, "matches_proposed={matches}").unwrap();
+        }
+        for origin in error.origins {
+            write!(
+                text,
+                "input={} pointer={}",
+                origin.input,
+                serde_json::to_string(&origin.pointer)?
+            )
+            .unwrap();
+            if let Some((file, scope)) = origin.target() {
+                let scope = match scope {
+                    FileScope::Entry => "entry",
+                    FileScope::Source => "source",
+                };
+                write!(text, " file={} scope={scope}", serde_json::to_string(file)?).unwrap();
+            }
+            text.push('\n');
+        }
+        if let Some(candidates) = error.candidates {
+            candidates.write_text(&mut text)?;
+        }
+        Ok(text)
+    }
 }
 
 pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
@@ -165,6 +255,14 @@ mod tests {
             },
         };
         let result = serde_json::to_value(error_response(&error)).unwrap();
+        let text = error_response(&error).text().unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "rollback_failed\nunresolved: {}\nrestored: {}\nio_error:",
+                result["unresolved"][0], result["restored"][0]
+            )),
+            "{text}"
+        );
         assert_eq!(result["status"], "rollback_failed");
         assert_eq!(
             result["restored"][0]["Unix"],

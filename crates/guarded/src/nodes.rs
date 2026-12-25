@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::fmt::Write;
 
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
@@ -16,14 +17,14 @@ use identedit_common::provider::Provider;
 #[derive(Debug, Serialize)]
 pub(crate) struct Header {
     pub(crate) reference: String,
-    pub(crate) subject: Subject,
+    subject: Subject,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) name: Option<String>,
+    name: Option<String>,
     #[serde(flatten)]
     ranges: ReportedRanges,
     #[serde(flatten)]
-    pub(crate) setting: Option<SettingInfo>,
-    pub(crate) first_range: [Position; 2],
+    setting: Option<SettingInfo>,
+    first_range: [Position; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     covering_lines: Option<[usize; 2]>,
 }
@@ -36,26 +37,67 @@ enum ReportedRanges {
 }
 
 impl Header {
-    pub(crate) fn span_count(&self) -> usize {
+    fn span_count(&self) -> usize {
         match &self.ranges {
             ReportedRanges::Summary { span_count } => *span_count,
             ReportedRanges::Full { spans } => spans.len(),
         }
     }
+
+    pub(crate) fn write_text(&self, output: &mut String, marker: &str) -> serde_json::Result<()> {
+        let span_count = self.span_count();
+        let [start, end] = &self.first_range;
+        write!(
+            output,
+            "{}:{}..{}:{}",
+            start.line, start.byte, end.line, end.byte
+        )
+        .unwrap();
+        if span_count > 1 {
+            write!(output, " +{} more", span_count - 1).unwrap();
+        }
+        output.push_str(marker);
+        write!(output, " {}", self.subject.kind()).unwrap();
+        match &self.subject {
+            Subject::Syntax { .. } => {
+                if let Some(name) = &self.name {
+                    write!(output, " {}", serde_json::to_string(name)?).unwrap();
+                }
+            }
+            Subject::Config { shape, .. } => {
+                let setting = self.setting.as_ref().unwrap();
+                let shape = match shape {
+                    Shape::Mapping => "mapping",
+                    Shape::Sequence => "sequence",
+                    Shape::Scalar => "scalar",
+                };
+                write!(output, " {shape}").unwrap();
+                if let Some(n) = setting.child_count {
+                    write!(output, "[{n}]").unwrap();
+                }
+                write!(output, " {}", path_tokens_display(&setting.path)).unwrap();
+                if setting.path_ambiguous {
+                    output.push_str(" (ambiguous path)");
+                }
+            }
+        }
+        writeln!(output).unwrap();
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct SettingInfo {
-    pub(crate) path: Vec<PathToken>,
-    pub(crate) path_ambiguous: bool,
+struct SettingInfo {
+    path: Vec<PathToken>,
+    path_ambiguous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) child_count: Option<usize>,
+    child_count: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct Position {
-    pub(crate) line: usize,
-    pub(crate) byte: usize,
+struct Position {
+    line: usize,
+    byte: usize,
 }
 
 pub(crate) fn touched_lines(lines: &[Span], span: &Span) -> std::ops::Range<usize> {
@@ -92,6 +134,20 @@ pub(crate) struct Candidates {
 struct CandidateSummary {
     total: usize,
     omitted: usize,
+}
+
+impl Candidates {
+    pub(crate) fn write_text(&self, output: &mut String) -> serde_json::Result<()> {
+        write!(output, "base={}", self.base).unwrap();
+        if self.candidate_summary.omitted > 0 {
+            write!(output, " ({} omitted)", self.candidate_summary.omitted).unwrap();
+        }
+        output.push('\n');
+        for candidate in &self.candidates {
+            candidate.write_text(output, "")?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) enum Selection {

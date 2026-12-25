@@ -1,5 +1,7 @@
 # Design
 
+> Section 7 describes the original output format. The CLI now defaults to text. See [how to request JSON](../../specs/edit-execution/spec.md#requirement-select-the-output-on-each-command) and [where errors go](../../specs/edit-execution/spec.md#requirement-route-command-results-by-the-chosen-view).
+
 > The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
 
 ## Context

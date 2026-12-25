@@ -24,6 +24,7 @@ fn replace(file: &Value, node: &Value, replacement: &str) -> Value {
     let receipt = success(run_identedit_with_stdin(
         &[
             "write",
+            "--json",
             file["file"].as_str().unwrap(),
             "--base",
             file["base"].as_str().unwrap(),
@@ -908,7 +909,12 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
         } else {
             &["--kind", "function_definition", "--name", "broken"]
         };
-        let edit = [&["write", path, "--current"][..], targets, &["--delete"]].concat();
+        let edit = [
+            &["write", "--json", path, "--current"][..],
+            targets,
+            &["--delete"],
+        ]
+        .concat();
         for args in [
             &["read", path, "--json", "--list", "--lines", "1-"][..],
             &edit,
@@ -962,6 +968,7 @@ fn malformed_text_is_not_a_missing_match_and_binary_reads_need_no_parser() {
             &["read", path, "--list", "--lines", "1-", "--json"][..],
             &[
                 "write",
+                "--json",
                 path,
                 "--current",
                 "--kind",

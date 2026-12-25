@@ -41,6 +41,7 @@ fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
         let preview = success(run_identedit_with_stdin(
             &[
                 "preview",
+                "--json",
                 file,
                 "--base",
                 read["base"].as_str().unwrap(),
@@ -55,6 +56,7 @@ fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
         assert_eq!(fs::read_to_string(file).unwrap(), source);
         let write = success(run_identedit(&[
             "write",
+            "--json",
             file,
             "--current",
             "--kind",
@@ -121,6 +123,7 @@ fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() 
             &["read", file, "--json", "--kind", kind, "--name", query][..],
             &[
                 "preview",
+                "--json",
                 file,
                 "--current",
                 "--kind",
@@ -131,6 +134,7 @@ fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() 
             ],
             &[
                 "write",
+                "--json",
                 file,
                 "--current",
                 "--kind",
@@ -207,7 +211,7 @@ fn a_displayed_name_can_match_another_method_as_a_glob() {
         {"target":{"selector":{"kind":kind,"name":name}},"op":{"type":"delete"}}
     ]}]});
     let preview = success(run_identedit_with_stdin(
-        &["preview", "--request", "-"],
+        &["preview", "--json", "--request", "-"],
         &request.to_string(),
     ));
     assert!(
@@ -219,6 +223,7 @@ fn a_displayed_name_can_match_another_method_as_a_glob() {
 
     success(run_identedit(&[
         "write",
+        "--json",
         path,
         "--base",
         base,
@@ -269,8 +274,8 @@ fn retired_addresses_cannot_edit_or_publish_including_both_ends_of_moves() {
         ]}]})
         .to_string();
         for args in [
-            ["plan", "-o", saved, "--request", "-"],
-            ["write", "--save-inverse", saved, "--request", "-"],
+            ["plan", "--json", "-o", saved, "--request", "-"],
+            ["write", "--json", "--save-inverse", saved, "--request", "-"],
         ] {
             let response = failure(run_identedit_with_stdin(&args, &request));
             assert_eq!(response["error"]["type"], "invalid_request");
@@ -311,7 +316,7 @@ fn a_partial_second_method_can_be_replaced_by_flags_or_json_without_replaying_th
         "-",
     ];
     let preview = success(run_identedit_with_stdin(
-        &[&["preview"][..], &flags].concat(),
+        &[&["preview", "--json"][..], &flags].concat(),
         body,
     ));
     assert_eq!(fs::read_to_string(path).unwrap(), source);
@@ -320,8 +325,8 @@ fn a_partial_second_method_can_be_replaced_by_flags_or_json_without_replaying_th
     ]}]})
     .to_string();
     for (args, input) in [
-        ([&["write"][..], &flags].concat(), body),
-        (vec!["write", "--request", "-"], request.as_str()),
+        ([&["write", "--json"][..], &flags].concat(), body),
+        (vec!["write", "--json", "--request", "-"], request.as_str()),
     ] {
         fs::write(path, source).unwrap();
         let commit = success(run_identedit_with_stdin(&args, input));
@@ -363,6 +368,7 @@ fn unnamed_c_and_cpp_definitions_can_be_inspected_then_edited_individually() {
         assert!(nearby["nodes"].as_array().unwrap().contains(hit));
         success(run_identedit(&[
             "write",
+            "--json",
             path,
             "--base",
             page["base"].as_str().unwrap(),
@@ -394,6 +400,7 @@ fn syntax_edits_do_not_absorb_export_or_neighboring_methods() {
     assert_eq!(&source[..start], "export ");
     let args = [
         "write",
+        "--json",
         path,
         "--base",
         page["base"].as_str().unwrap(),
@@ -417,6 +424,7 @@ fn syntax_edits_do_not_absorb_export_or_neighboring_methods() {
     fs::write(path, "class Remote { fetch() {} reset() {} }").unwrap();
     success(run_identedit(&[
         "write",
+        "--json",
         path,
         "--current",
         "--kind",
@@ -449,7 +457,7 @@ fn a_move_binds_the_gap_to_its_own_entry_before_parsing_or_publishing() {
         {"file":to,"base":guard,"edits":[]}
     ]}).to_string()
     };
-    let args = ["plan", "--request", "-", "-o", plan];
+    let args = ["plan", "--json", "--request", "-", "-o", plan];
     for (bytes, guard, cause) in [
         (second, json!("current"), "invalid_request"),
         ("def broken(:", g["base"].clone(), "precondition_failed"),
@@ -465,6 +473,7 @@ fn a_move_binds_the_gap_to_its_own_entry_before_parsing_or_publishing() {
     let receipt = success(run_identedit_with_stdin(&args, &request(&g["base"])));
     success(run_identedit(&[
         "apply",
+        "--json",
         plan,
         "--expect",
         receipt["plan_digest"].as_str().unwrap(),
@@ -492,6 +501,7 @@ fn decorated_syntax_starts_at_the_at_sign_while_a_line_move_keeps_indentation() 
     let base = page["base"].as_str().unwrap();
     let preview = success(run_identedit(&[
         "preview",
+        "--json",
         path,
         "--base",
         base,
@@ -508,6 +518,7 @@ fn decorated_syntax_starts_at_the_at_sign_while_a_line_move_keeps_indentation() 
     );
     success(run_identedit(&[
         "write",
+        "--json",
         path,
         "--base",
         base,

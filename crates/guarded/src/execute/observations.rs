@@ -50,7 +50,7 @@ pub(super) enum Finding {
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Findings {
     pub(super) total: usize,
-    omitted: usize,
+    pub(super) omitted: usize,
     pub(super) entries: Vec<Finding>,
 }
 

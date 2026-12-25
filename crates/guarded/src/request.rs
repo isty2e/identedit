@@ -32,6 +32,12 @@ pub(super) enum FileScope {
 }
 
 impl Origin {
+    pub(crate) fn target(&self) -> Option<(&PathValue, FileScope)> {
+        self.target
+            .as_ref()
+            .map(|target| (&target.file, target.scope))
+    }
+
     pub(crate) fn new(input: usize, pointer: impl Into<String>) -> Self {
         Self {
             input,

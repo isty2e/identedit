@@ -9,6 +9,8 @@ Check `identedit preview --help` first if unsure which binary is installed. Use 
 
 ## Choose the operation
 
+All five commands default to text, even in a pipe. Add `--json` to the command for structured output, including execution errors. Use it **before** a write if you’ll need file versions. Never repeat a write to get JSON.
+
 - **Inspect** with `read`. To require what you saw, reuse that file’s `base`. It covers the resolved path and every byte, including line endings and undisplayed content. Never invent a token or silently replace a failed guard with `--current`.
 - **Try an edit** with `preview`. **Commit a fresh request** with `write`. Each call rereads its inputs. Use `--current` only when you want a fresh lookup, not proof that your earlier observation still holds.
 - **Commit exactly what you reviewed:** `plan -o` saves a new file. Review with `preview --plan` and commit with `apply`. Supply the saved `--expect` digest to both. Only `write` and `apply` accept `--save-inverse`.
@@ -55,15 +57,15 @@ printf '{"port":8000}\n' > settings.json &&
 printf '%s\n' '{"version":1,"files":[{"file":"settings.json","base":"current","edits":[
   {"target":{"config_path":{"path":["port"]}},"op":{"type":"replace","text":"8080"}}
 ]}]}' > request.json &&
-identedit plan --request request.json -o edit.plan > saved.json &&
+identedit plan --json --request request.json -o edit.plan > saved.json &&
 digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
 identedit preview --plan edit.plan --expect "$digest"
 ```
 
-Check `file_effects`, diagnostics and `diff.text` against the surrounding source. Successful edits don’t list individual input ranges or regex match counts. Use `--no-diff` only for changes you’ve reviewed or checked separately. `preview --diff --color never` prints just the patch on stdout, with warnings and any plan digest on stderr. Preview doesn’t reserve a write. If you accept the changes:
+Check which files would change, the diagnostics and the diff against the surrounding source. Successful edits don’t list individual input ranges or regex match counts. Use `--no-diff` only for changes you’ve reviewed or checked separately. `preview --diff --color never` prints just the patch on stdout, with warnings and any plan digest on stderr. Preview doesn’t reserve a write. If you accept the changes:
 
 ```bash
-identedit apply edit.plan --expect "$digest" --save-inverse undo.plan > result.json &&
+identedit apply --json edit.plan --expect "$digest" --save-inverse undo.plan > result.json &&
 jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result.json
 ```
 
@@ -73,7 +75,7 @@ Batch known edits. For a later edit, each JSON `file_effects` row gives the file
 
 ## Handle failure
 
-Check the exit code before parsing. For [typed errors](references/protocol.md#errors-and-exit-codes), inspect `error.type` and `error.origins`, not message text. Usage errors go to stderr. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
+Check the exit code before parsing. With `--json`, execution failures go to stdout. For [typed errors](references/protocol.md#errors-and-exit-codes), inspect `error.type` and `error.origins`, not message text. Usage errors go to stderr. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
 
 - `no_provider`: read numbered lines without structural options. Use the observed `--base` and `--lines` for the intended range.
 - Stale base or missing target: re-read and reconsider the edit. Don’t refresh the token under old coordinates. On a path change, verify the intended file first.

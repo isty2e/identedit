@@ -38,7 +38,7 @@ fn valid_requests_consume_large_input_and_keep_literal_paths() {
     ]}]});
     let input = format!("\t\n{request}{}", " ".repeat(2 * 1024 * 1024));
     let receipt = success(run_identedit_with_stdin(
-        &["write", "--request", "-"],
+        &["write", "--json", "--request", "-"],
         &input,
     ));
     assert_eq!(receipt["status"], "committed");
@@ -54,6 +54,7 @@ fn invalid_text_files_are_not_silently_decoded_or_treated_as_empty() {
     let write = || {
         run_identedit(&[
             "write",
+            "--json",
             file.to_str().unwrap(),
             "--current",
             "--boundary",

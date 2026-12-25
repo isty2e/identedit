@@ -1,12 +1,9 @@
-use std::fmt::Write;
 use std::ops::Range;
 
 use super::{LineWindow, View};
-use crate::config::path::path_tokens_display;
 use crate::error::IdenteditError;
 use crate::nodes::{Header, ParsedSource, Selection, touched_lines};
 use crate::source::SourceSnapshot;
-use crate::structure::{Shape, Subject};
 use identedit_common::{Span, source_line_spans};
 use serde::Serialize;
 
@@ -132,48 +129,11 @@ fn context_ranges(
 
 impl Hit {
     pub(super) fn write_text(self, output: &mut String) -> serde_json::Result<()> {
-        let node = self.header;
-        let span_count = node.span_count();
-        let [start, end] = node.first_range;
-        write!(
-            output,
-            "{}:{}..{}:{}",
-            start.line, start.byte, end.line, end.byte
-        )
-        .unwrap();
-        if span_count > 1 {
-            write!(output, " +{} more", span_count - 1).unwrap();
-        }
-        match self.visibility {
-            Visibility::Full => {}
-            Visibility::Partial => output.push_str(" partial"),
-            Visibility::OffPage => output.push_str(" off_page"),
-        }
-        write!(output, " {}", node.subject.kind()).unwrap();
-        match node.subject {
-            Subject::Syntax { .. } => {
-                if let Some(name) = node.name {
-                    write!(output, " {}", serde_json::to_string(&name)?).unwrap();
-                }
-            }
-            Subject::Config { shape, .. } => {
-                let setting = node.setting.unwrap();
-                let shape = match shape {
-                    Shape::Mapping => "mapping",
-                    Shape::Sequence => "sequence",
-                    Shape::Scalar => "scalar",
-                };
-                write!(output, " {shape}").unwrap();
-                if let Some(n) = setting.child_count {
-                    write!(output, "[{n}]").unwrap();
-                }
-                write!(output, " {}", path_tokens_display(&setting.path)).unwrap();
-                if setting.path_ambiguous {
-                    output.push_str(" (ambiguous path)");
-                }
-            }
-        }
-        writeln!(output).unwrap();
-        Ok(())
+        let marker = match self.visibility {
+            Visibility::Full => "",
+            Visibility::Partial => " partial",
+            Visibility::OffPage => " off_page",
+        };
+        self.header.write_text(output, marker)
     }
 }

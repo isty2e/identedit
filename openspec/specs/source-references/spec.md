@@ -105,7 +105,11 @@ Lists SHALL omit source and configuration values by default. Single lookups SHAL
 - **AND** a page touching only the second method reports two matches, one displayed, and cannot make the query unique
 
 ### Requirement: Offer bounded recovery for ambiguous names
-For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguous_target`. The error SHALL contain `file`, `base`, `candidates` (the first 16 hits in inventory order or all if fewer, with their references) and `candidate_summary: {total, omitted}`. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery. No candidate SHALL be selected automatically.
+For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguous_target`. JSON SHALL give `file`, `base`, `candidates` (first 16 in inventory order or all if fewer, with references) and `candidate_summary: {total, omitted}`. Text SHALL give the same file, base, total, omissions and list rows without references or page markers. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery. Never select a candidate automatically.
+
+#### Scenario: Duplicate ancestors
+- **WHEN** a configuration path matches duplicate ancestors before reaching the requested key
+- **THEN** the ambiguity supplies neither candidates nor a candidate base in either format
 
 #### Scenario: A page hides a duplicate
 - **WHEN** 17 functions match a kind/name pair and only one intersects the requested page

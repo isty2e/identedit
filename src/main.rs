@@ -13,7 +13,8 @@ use identedit_guarded::{Command, Output};
     about = "Read and edit files with explicit version checks"
 )]
 #[command(
-    after_help = "Preview and write accept the same edits. For review across commands, save a plan,
+    after_help = "Each command prints text by default. Use --json on the command for machine-readable output.
+Preview and write accept the same edits. For review across commands, save a plan,
 preview --plan PATH, then apply PATH --expect DIGEST. Exit 3 means output failed;
 inspect targets and saved artifacts before retrying an edit."
 )]

@@ -24,6 +24,8 @@ For a published version, choose a matching archive and `.sha256` file from [GitH
 
 ## Try an edit
 
+All five commands print text by default, even through a pipe. Add `--json` to the command when a script needs the result. For a patch alone, use `preview --diff --color never`.
+
 Run these examples in the same Bash session. Start with two files in a new directory:
 
 ```bash
@@ -37,7 +39,7 @@ identedit read client.py settings.json --lines 1-2
 
 ```bash
 identedit preview client.py --current --kind function_definition --name timeout \
-  --scoped-regex 'return 10' --text 'return 30' --diff --color never
+  --scoped-regex 'return 10' --text 'return 30'
 ```
 
 If that’s the change you want and a fresh lookup is appropriate:
@@ -48,7 +50,7 @@ identedit write client.py --current --kind function_definition --name timeout \
 identedit write settings.json --current --config-path server.port --replace --text 8080
 ```
 
-Success has `status: "committed"`. Repeating the **port assignment** succeeds with `changed: false` because the bytes already match. Repeating the regex fails because `return 10` no longer occurs.
+A successful write reports `committed` before the diff. Repeating the **port assignment** reports `unchanged` because the bytes already match. Repeating the regex fails because `return 10` no longer occurs.
 
 ## Apply exactly what you reviewed
 
@@ -57,19 +59,19 @@ A direct preview doesn’t reserve the files or freeze the replacement text. To 
 ```bash
 identedit read client.py --lines 2 --json > page.json &&
 base=$(jq -er '.files[0].base' page.json) &&
-identedit plan client.py --base "$base" --lines 2 \
+identedit plan --json client.py --base "$base" --lines 2 \
   --replace --text '    return 45' -o timeout.plan > saved.json &&
 digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
 identedit preview --plan timeout.plan --expect "$digest"
 ```
 
-Review the paths and `diff.text`. The `base` covers the resolved path and **all** file bytes, even outside line 2. The digest identifies the exact plan bytes. To commit and save an undo plan:
+Review the paths and the diff. The `base` covers the resolved path and **all** file bytes, even outside line 2. The digest identifies the exact plan bytes. To commit and save an undo plan:
 
 ```bash
 identedit apply timeout.plan --expect "$digest" --save-inverse undo.plan
 ```
 
-Keep `inverse.plan_digest` from the commit for undo. Choose new paths for both plans. Identedit won’t overwrite an existing plan. See the [multi-file walkthrough](skills/identedit/references/transactions.md#review-a-batch) to edit a line and a function, check a binary dependency, undo both edits and test a stale refusal.
+For undo, keep the digest on the `inverse:` line (`inverse.plan_digest` in JSON). Choose new paths for both plans. Identedit won’t overwrite an existing plan. See the [multi-file walkthrough](skills/identedit/references/transactions.md#review-a-batch) to edit a line and a function, check a binary dependency, undo both edits and test a stale refusal.
 
 [Copy `file` and `base` from `read --json`](skills/identedit/references/protocol.md#file-names) without converting the path to a string. [Diff headers](skills/identedit/references/protocol.md#diff-output) use the first path you supply for each changed file.
 
@@ -81,7 +83,7 @@ If two names are hard links to one file, replacing just one would separate them.
 
 - **Exit code and status.** `preview` and `plan` don’t commit. A successful `write` or `apply` can report a no-op or [syntax findings](skills/identedit/references/protocol.md#syntax-diagnostics). Findings don’t block commits. Check the diff and run the project’s tests. Line edits alone don’t request syntax checks.
 - **Failures.** If a later replacement fails, Identedit tries to restore the files it already changed. Inspect `restored` and `unresolved`. This isn’t crash recovery or protection against a writer that ignores locks.
-- **Missing receipt.** A broken pipe doesn’t undo a write. [Inspect the files and any saved plans](skills/identedit/references/transactions.md#lost-receipt) before deciding what to do. Don’t repeat an append just because the response is missing.
+- **Missing receipt.** A broken pipe or a failed `jq` command doesn’t undo a write. [Inspect the files and any saved plans](skills/identedit/references/transactions.md#lost-receipt) before deciding what to do. Don’t repeat an append just because the response is missing.
 
 ## Guides
 

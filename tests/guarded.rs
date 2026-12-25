@@ -99,7 +99,8 @@ fn base_only_does_not_decode_binary_input() {
 }
 
 fn write_json(request: &Value) -> Value {
-    let output = run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
+    let output =
+        run_identedit_with_stdin(&["write", "--json", "--request", "-"], &request.to_string());
     assert!(output.status.success(), "{output:?}");
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["status"], "committed");
@@ -107,7 +108,8 @@ fn write_json(request: &Value) -> Value {
 }
 
 fn rejected(request: Value) -> Value {
-    let output = run_identedit_with_stdin(&["write", "--request", "-"], &request.to_string());
+    let output =
+        run_identedit_with_stdin(&["write", "--json", "--request", "-"], &request.to_string());
     assert!(!output.status.success(), "{output:?}");
     let mut failure: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(failure["status"], "rejected", "{failure}");
@@ -144,6 +146,7 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         let run = |command, options: &[&str]| {
             let args = [
                 command,
+                "--json",
                 "--request",
                 request.to_str().unwrap(),
                 "--request",
@@ -161,7 +164,7 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
             assert_eq!(fresh["source"], "request");
             assert!(fresh.get("plan_digest").is_none());
             let saved = run("plan", &["-o", path]);
-            let checked = plan::receipt(run_identedit(&["preview", "--plan", path]));
+            let checked = plan::receipt(run_identedit(&["preview", "--json", "--plan", path]));
             assert_eq!(checked["source"], "plan");
             fresh["source"] = json!("plan");
             fresh["plan_digest"] = saved["plan_digest"].clone();
@@ -195,7 +198,9 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
                 fs::write(file, "one\ntwo\nthree\n").unwrap();
             }
             let digest = preview["plan_digest"].as_str().unwrap();
-            let mut applied = plan::receipt(run_identedit(&["apply", path, "--expect", digest]));
+            let mut applied = plan::receipt(run_identedit(&[
+                "apply", "--json", path, "--expect", digest,
+            ]));
             assert_eq!(
                 applied.as_object_mut().unwrap().remove("plan_digest"),
                 Some(json!(digest))
@@ -244,7 +249,7 @@ fn large_batches_return_a_version_for_every_no_op_and_check() {
         requests.push(json!({"file":file,"base":base,"edits":edits}));
     }
     let receipt = plan::receipt(run_identedit_with_stdin(
-        &["write", "--request", "-", "--no-diff"],
+        &["write", "--json", "--request", "-", "--no-diff"],
         &json!({"version":1,"files":requests}).to_string(),
     ));
     assert_eq!(receipt["file_effects"], json!(effects));
@@ -294,6 +299,7 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
         let output = run_identedit_with_stdin(
             &[
                 "write",
+                "--json",
                 "--request",
                 request.to_str().unwrap(),
                 "--request",

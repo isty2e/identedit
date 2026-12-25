@@ -17,6 +17,7 @@ fn equal_json_values_can_still_change_bytes() {
     let name = plan.to_str().unwrap();
     let saved = super::plan::receipt(run_identedit(&[
         "plan",
+        "--json",
         file.to_str().unwrap(),
         "--current",
         "--config-path",
@@ -28,10 +29,11 @@ fn equal_json_values_can_still_change_bytes() {
         name,
     ]));
     for (args, flag) in [
-        (&["preview", "--plan", name][..], "would_change"),
+        (&["preview", "--json", "--plan", name][..], "would_change"),
         (
             &[
                 "apply",
+                "--json",
                 name,
                 "--expect",
                 saved["plan_digest"].as_str().unwrap(),
@@ -230,9 +232,17 @@ fn requests_validate_each_encoded_value_before_publishing_or_writing() {
             let mut bad = request.clone();
             bad["files"][1]["edits"][index]["op"]["text"] = json!(value);
             for args in [
-                ["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+                [
+                    "plan",
+                    "--json",
+                    "--request",
+                    "-",
+                    "-o",
+                    plan.to_str().unwrap(),
+                ],
                 [
                     "write",
+                    "--json",
                     "--request",
                     "-",
                     "--save-inverse",
@@ -279,9 +289,16 @@ fn yaml_path_rejection_does_not_publish_or_commit_a_mixed_batch() {
         ]}
     ]});
     for args in [
-        &["preview", "--request", "-"][..],
-        &["plan", "--request", "-", "-o", plan.to_str().unwrap()],
-        &["write", "--request", "-"],
+        &["preview", "--json", "--request", "-"][..],
+        &[
+            "plan",
+            "--json",
+            "--request",
+            "-",
+            "-o",
+            plan.to_str().unwrap(),
+        ],
+        &["write", "--json", "--request", "-"],
     ] {
         let output = run_identedit_with_stdin(args, &batch.to_string());
         let response = super::common::failure(output);
