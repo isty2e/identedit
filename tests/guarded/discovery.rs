@@ -450,7 +450,7 @@ fn invalid_options_and_failed_file_reads_leave_stdin_untouched() {
     check("--from-diff=-/", &["input"]);
     for args in [
         &["--list"][..],
-        &["--base", token, "--reference", "-"],
+        &["--base", token, "--ref", "bad"],
         &["--kind", "function_definition"],
         &["--lines", "1-2"],
         &["--lines", "1-"],

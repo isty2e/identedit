@@ -80,7 +80,9 @@ model {
 
         For each structural file, return `diagnostics.status` with the matching fields. Count all findings and keep the first 16 in tree preorder for that file. Checks and plain edits alone are `out_of_scope`.
 
-        The fallback provider has no parser. Otherwise one accepting grammar suffices. If all reject, return one syntax error. If none accepts and a tree is missing, the check is unavailable. Only the bundled Python checker looks for empty blocks on an accepted tree.
+        Resolve the saved name and policy together. A `no_parser` policy reports `unsupported_provider`. A legacy `installed` policy reports `checker_unavailable`, even with a bundled namesake. Never match the filename again.
+
+        For bundled parsers one accepting grammar suffices. If all reject, return one syntax error. If none accepts and a tree is missing, the check is unavailable. Only the bundled Python checker looks for empty blocks on an accepted tree.
       """
     }
 
@@ -103,7 +105,7 @@ model {
         - `type: ErrorKind`
         - `origins: ErrorOrigin[]`
         - `ErrorOrigin = RequestPosition(Origin) | FileOrigin(Origin, Operand, scope: entry | source)`
-        - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | AmbiguousName(file, base, Bounded<HitHeader>) | OtherDetail`
+        - `evidence: SourceSyntax(provider) | StaleText(matches_proposed) | AmbiguousName(file, base, Bounded<HitHeader + span_count>) | OtherDetail`
         - `publication: { output, published: false | null | true }?`
 
         Report the original position and spelling from [[plans.operand]]. Distinguish an individual binding or base check (`entry`) from a whole source represented by its first entry (`source`). Use both representatives in input order for duplicate files. Never overwrite a more specific attribution.
@@ -112,7 +114,7 @@ model {
 
         Keep the typed cause and recovery outcome. A saved inverse can pass preview after `rollback_failed` if the replacements remain in place. Neither the plan nor the preview establishes a commit.
 
-        For ambiguous symbols and kind/name pairs, show up to 16 matching headers with references in inventory order. Count all matches and omissions independently of the page. A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
+        For ambiguous kind/name pairs, return up to 16 matches in inventory order. Use the list fields from [[source.file]], including the reference, but omit `visibility`. Count all matches and omissions independently of the page. A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """
     }
 

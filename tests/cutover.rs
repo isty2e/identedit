@@ -115,7 +115,18 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
     };
     for flags in [
         &["--config-path", "replicas", "--document-index", "0"][..],
-        &["--reference", "-", "--base", base, "--symbol", "x"],
+        &[
+            "--ref",
+            "r",
+            "--base",
+            base,
+            "--kind",
+            "function_definition",
+            "--name",
+            "x",
+        ],
+        &["--ref", "r"],
+        &["--list", "--config-path", "user", "--kind", "member"],
         &["--base-only", "--lines", "1-"],
         &["--base-only", "--from-diff", "-"],
         &["--context", "0"],
@@ -140,29 +151,24 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
             "0",
         ],
         &["--current", "--config-path", "["],
-        &["--base", base, "--reference", "-"],
+        &["--current", "--ref", "r"],
     ] {
         write(&[target, &["--replace", "--text-file", "-"]].concat());
     }
     for flags in [
-        &["--base", base, "--lines", "1", "--symbol", "x", "--delete"][..],
         &[
             "--base",
             base,
-            "--reference",
-            "-",
-            "--replace",
-            "--text",
-            "",
-        ],
-        &[
-            "--base",
-            base,
-            "--reference",
-            "-",
+            "--lines",
+            "1",
+            "--kind",
+            "function_definition",
+            "--name",
+            "x",
             "--delete",
-            "--empty-text",
-        ],
+        ][..],
+        &["--base", base, "--ref", "r", "--replace", "--text", ""],
+        &["--base", base, "--ref", "r", "--delete", "--empty-text"],
     ] {
         write(flags);
     }
@@ -170,9 +176,33 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
         &["--anchors", "1:01234567|abc", "--delete"][..],
         &["--anchors", "2:12345678-1:12345678", "--delete"],
         &["--anchors", "1:12345678", "--move-before", "2"],
-        &["--symbol", "f", "--move-before", "1"],
-        &["--symbol", "f", "--scoped-regex", "(", "--text-file", "-"],
-        &["--symbol", "x", "--append", "--text-file", "-"],
+        &[
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--move-before",
+            "1",
+        ],
+        &[
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--scoped-regex",
+            "(",
+            "--text-file",
+            "-",
+        ],
+        &[
+            "--kind",
+            "member",
+            "--name",
+            "x",
+            "--replace-or-create",
+            "--text-file",
+            "-",
+        ],
         &[
             "--boundary",
             "end",
@@ -216,7 +246,15 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
         &["write", "--request", "-", "--dry-run"],
         &["plan", "--request", "-", "-o", "plan", "--text", "x"],
         &["preview", "--request", "-", "--plan", "saved"],
-        &["preview", "--plan", "-", "--symbol", "f"],
+        &[
+            "preview",
+            "--plan",
+            "-",
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+        ],
         &["preview", "--plan", "-", "--no-diff", "--color", "always"],
         &["preview", "--request", "-", "--expect", &digest],
         &["preview", f],
@@ -244,10 +282,7 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
     let path = ["--config-path", "replicas"];
     let selected = read_file(f, &path);
-    assert_eq!(
-        selected["nodes"][0]["windows"][0]["lines"],
-        json!(["replicas = 2"])
-    );
+    assert_eq!(selected["windows"][0]["lines"], json!(["replicas = 2"]));
     success(stdin(
         &[
             &["write", f, "--base", base][..],
@@ -320,7 +355,7 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     assert!(
         String::from_utf8(text.stdout)
             .unwrap()
-            .ends_with("total=19 match_count=18\n")
+            .ends_with("total=19 view=syntax match_count=18 displayed_count=0\n")
     );
     let all = read_file(file, &[&["--list"][..], &query].concat());
     let excluded = read_file(
@@ -339,10 +374,23 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     let base = all["base"].as_str().unwrap();
     let mut expected = all["nodes"].as_array().unwrap()[..16].to_vec();
     for header in &mut expected {
-        header.as_object_mut().unwrap().remove("windows");
+        assert_eq!(header["span_count"], 1);
+        assert!(header.get("spans").is_none());
+        assert!(header.get("selection").is_none());
+        header.as_object_mut().unwrap().remove("visibility");
     }
     for args in [
-        &["read", file, "--json", "--symbol", "f", "--lines", "2"][..],
+        &[
+            "read",
+            file,
+            "--json",
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--lines",
+            "2",
+        ][..],
         &[
             "read",
             file,
@@ -352,7 +400,16 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
             "--name",
             "f",
         ],
-        &["write", file, "--current", "--symbol", "f", "--delete"],
+        &[
+            "write",
+            file,
+            "--current",
+            "--kind",
+            "function_definition",
+            "--name",
+            "f",
+            "--delete",
+        ],
         &[
             "preview",
             file,
@@ -384,25 +441,30 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         ],
     );
     assert_eq!(one["nodes"][0]["covering_lines"], json!([19, 19]));
-    assert_eq!(one["nodes"][0]["windows"], json!([]));
-    assert!(one.get("match_count").is_none());
+    assert!(one["nodes"][0].get("selection").is_none());
+    assert!(one["nodes"][0].get("span_count").is_none());
+    let start = original.find("def g").unwrap();
+    assert_eq!(
+        one["nodes"][0]["spans"],
+        json!([{"start":start,"end":original.len()-1}])
+    );
+    assert_eq!(one["windows"], json!([]));
+    assert_eq!(one["match_count"], 1);
+    assert_eq!(one["nodes"][0]["visibility"], "off_page");
     let version = read_file(file, &["--base", base, "--lines", "18-"]);
     assert_eq!(version["lines"].as_array().unwrap().len(), 2);
     let reference = &all["nodes"][17]["reference"];
-    success(stdin(
-        &[
-            "write",
-            file,
-            "--base",
-            base,
-            "--reference",
-            "-",
-            "--replace",
-            "--text",
-            "def h(): pass",
-        ],
-        &reference.to_string(),
-    ));
+    success(run(&[
+        "write",
+        file,
+        "--base",
+        base,
+        "--ref",
+        reference.as_str().unwrap(),
+        "--replace",
+        "--text",
+        "def h(): pass",
+    ]));
     assert_eq!(
         fs::read_to_string(file).unwrap(),
         "def f(): pass\n".repeat(17) + "def h(): pass\ndef g(): pass\n"
@@ -413,7 +475,15 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     assert_eq!(stale["error"]["type"], "precondition_failed");
     let other = dir.path().join("y.py");
     fs::write(&other, "def different(): pass").unwrap();
-    let missing = run(&["read", file, other.to_str().unwrap(), "--symbol", "g"]);
+    let missing = run(&[
+        "read",
+        file,
+        other.to_str().unwrap(),
+        "--kind",
+        "function_definition",
+        "--name",
+        "g",
+    ]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(missing.stdout.is_empty());
     let cause: Value = serde_json::from_slice(&missing.stderr).unwrap();
@@ -527,17 +597,31 @@ fn explicit_empty_text_uses_the_same_operation_rules_as_json() {
         ),
         (
             &code,
-            &["--current", "--symbol", "f", "--replace"],
+            &[
+                "--current",
+                "--kind",
+                "function_definition",
+                "--name",
+                "f",
+                "--replace",
+            ],
             "current",
-            json!({"symbol":"f"}),
+            json!({"selector":{"kind":"function_definition","name":"f"}}),
             "replace",
             true,
         ),
         (
             &code,
-            &["--current", "--symbol", "f", "--insert-after"],
+            &[
+                "--current",
+                "--kind",
+                "function_definition",
+                "--name",
+                "f",
+                "--insert-after",
+            ],
             "current",
-            json!({"symbol":"f"}),
+            json!({"selector":{"kind":"function_definition","name":"f"}}),
             "insert_after",
             false,
         ),
@@ -591,7 +675,9 @@ fn a_zero_byte_stream_is_not_an_instruction_to_erase_source() {
     let edit = [
         file.to_str().unwrap(),
         "--current",
-        "--symbol",
+        "--kind",
+        "function_definition",
+        "--name",
         "f",
         "--replace",
     ];
@@ -645,13 +731,15 @@ fn validate_capture_declarations_before_any_sibling_effect_or_artifact() {
     let pattern = "(abc)|(x)";
     let request = |replacement: &str| {
         json!({"version":1,"files":[{"file":path,"base":"current","edits":[
-        {"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":pattern,"replacement":replacement}}
+        {"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"scoped_regex","pattern":pattern,"replacement":replacement}}
     ]}]}).to_string()
     };
     let flags = [
         path,
         "--current",
-        "--symbol",
+        "--kind",
+        "function_definition",
+        "--name",
         "f",
         "--scoped-regex",
         pattern,
@@ -766,8 +854,9 @@ fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
     fs::write(&b, "function first() { return 1; }\n").unwrap();
     fs::write(&c, "plain").unwrap();
     let request = json!({"version":1,"files":[
-        {"file":a,"base":"current","edits":[{"target":{"symbol":"C.f"},"op":{"type":"delete"}}]},
-        {"file":b,"base":"current","edits":[{"target":{"symbol":"first"},"op":{"type":"delete"}}]},
+        {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},
+            "op":{"type":"move","destination":1,"gap":{"boundary":"end"}}}]},
+        {"file":b,"base":"current","edits":[]},
         {"file":c,"base":"current","edits":[{"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}]}
     ]}).to_string();
     let path = saved.to_str().unwrap();
@@ -831,7 +920,9 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
         file,
         "--base",
         base,
-        "--symbol",
+        "--kind",
+        "function_definition",
+        "--name",
         "f",
         "--scoped-regex",
         "(v)",
@@ -928,4 +1019,50 @@ fn file_moves_never_partially_commit_or_publish_a_mixed_request() {
     assert_eq!(fs::read(&a).unwrap(), b"A");
     assert_eq!(fs::read(&b).unwrap(), b"B");
     assert!(!c.exists() && !new.exists());
+}
+
+#[test]
+fn old_grammar_commands_and_installations_are_inert() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let grammars = home.join("grammars");
+    fs::create_dir(&grammars).unwrap();
+    let library = grammars.join("custom");
+    fs::write(&library, b"not a library").unwrap();
+    let manifest = grammars.join("manifest.json");
+    let contents = json!({"grammars":[{
+        "lang":"custom", "repo":"local", "symbol":"tree_sitter_custom",
+        "extensions":["custom"], "library_path":library
+    }]})
+    .to_string();
+    fs::write(&manifest, &contents).unwrap();
+    fs::write(home.join("a.custom"), "function first() {}").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_identedit"))
+            .env("IDENTEDIT_HOME", home)
+            .current_dir(home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    for args in [
+        &["grammar", "--help"][..],
+        &["grammar", "install", "elixir", "--help"],
+        &["grammar", "install", "custom", "--repo", "./local"],
+    ] {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8(result.stderr)
+                .unwrap()
+                .contains("grammar")
+        );
+    }
+    let error = failure(run(&["read", "--json", "--list", "a.custom"]));
+    assert_eq!(error["error"]["type"], "no_provider");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), contents);
+    assert_eq!(fs::read(&library).unwrap(), b"not a library");
+    assert_eq!(fs::read_dir(&grammars).unwrap().count(), 2);
 }

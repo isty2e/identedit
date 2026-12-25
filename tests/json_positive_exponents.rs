@@ -20,7 +20,7 @@ fn positive_exponents_keep_exact_entry_and_value_spans_without_materializing_num
         let start = prefix.len() + "\"value\":".len();
         let end = start + number.len();
         assert_eq!(
-            reference["spans"],
+            page["nodes"][0]["spans"],
             json!([{"start":prefix.len(),"end":end}])
         );
         let replacement = format!(" \t{number} \r\n ");

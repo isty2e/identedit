@@ -14,7 +14,7 @@ model {
 
         Only write and apply accept an inverse output path. The caller supplies it for this invocation. Never read it from a request or plan.
 
-        Parse each plan, request, diff, reference or `--text-file` argument as `InputSource = Stdin | File(native path)`. Only the exact argument `-` selects stdin. Reject multiple stdin sources before reading from these parsed inputs. Target operands always name files.
+        Parse each plan, request, diff or `--text-file` argument as `InputSource = Stdin | File(native path)`. Only the exact argument `-` selects stdin. Reject multiple stdin sources before reading from these parsed inputs. Target operands always name files.
 
         Map one operation flag and its parameters to the same operation as JSON. For an edit body, choose one source: `--text`, `--text-file` or `--empty-text`. Reject an empty argument before reading inputs and a zero-byte file or stream before binding. Only `--empty-text` produces an empty string from flags. Pass only the resulting string to the same operation checks as JSON.
 
@@ -53,7 +53,7 @@ model {
 
         `identedit_common::path::PathValue` keeps the supplied OS string. Decode a JSON string or a single native object (`Unix` bytes or `Windows` 16-bit units) directly from the input. Reject duplicate members, foreign tags, invalid units, NUL and empty names before binding. A flag edit uses the same value.
 
-        An empty list contributes a check but permits an incoming text move. Reject bare line numbers and [[source.node]] with `current` before grouping. Document and sequence indices are valid query steps under `current`. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
+        An empty list contributes a check but permits an incoming text move. Reject bare line numbers and [[source.node]] with `current` before grouping. Mapping keys and sequence indices are valid query steps under `current`. An observed sibling cannot lend a base to another entry. Preserve every explicit condition.
       """
     }
 
@@ -93,10 +93,10 @@ model {
     structural = local "Structural edit" {
       summary "Resolve an occurrence or creation site. Check the operation on that target."
       description """
-        - `StructuralAddress = NodeRef | Symbol(Name) | ConfigPath | Selector(kind, name)`
+        - `StructuralAddress = NodeRef | ConfigPath | Selector(kind, nameGlob)`
         - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(text) | ReplaceOrCreate(text)`
 
-        A reference requires the observed base. Resolve queries uniquely on the full original. In JSON and TOML, selectors match roles exactly and member names by glob. Use lines or file boundaries for raw edits to those formats. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings. Validate capture names and indices against the pattern before expanding matches. Unknown groups fail; declared groups absent in a match expand to empty.
+        `--ref` and `target.reference` take a string, never a file or stream. Require the observed base on that entry, including at a move destination. A selector must match once in the full original. Match the kind or configuration role exactly. The glob matches only a grammar name field or a decoded member key. Unnamed nodes never match a name glob. A displayed name can match another occurrence as a glob. Use lines or file boundaries for raw edits to JSON and TOML. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings. Validate capture names and indices against the pattern before expanding matches. Unknown groups fail; declared groups absent in a match expand to empty.
       """
     }
 

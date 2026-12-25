@@ -10,7 +10,11 @@ identedit write "$work/app.json" --current --config-path 'services[0]["sidecar.p
   --replace --text 9090
 ```
 
-`--current` deliberately looks up the path again. Use `--base TOKEN` from the read if you require that version. A unique `--kind member --name GLOB` or a [reference with its observed base](structural-pipeline.md#reuse-a-reference) selects the same existing entry. Only a path permits creation.
+`--current` deliberately looks up the path again. Use `--base TOKEN` from the read if you require that version. Use a [reference with its observed base](structural-pipeline.md#reuse-a-reference) to reuse a specific entry. `--kind member --name GLOB` matches a pattern against decoded keys. Shell quotes don’t make the pattern literal. Only a path permits creation.
+
+`read FILE --list` shows the top level, with child counts for mappings and sequences. `--list --config-path P` lists direct children. For a root array use `--list --config-path '[]'`. A kind or name filter searches every depth instead.
+
+If a search led you to line 8, `read FILE --list --lines 8` still shows only top-level entries touching that line. Use `read FILE --list --kind member --lines 8` to see nested keys and their paths, or `--kind element` for array items.
 
 ## Path syntax
 
@@ -25,7 +29,7 @@ identedit write "$work/app.json" --current --config-path 'services[0]["sidecar.p
 
 Bare keys use ASCII letters, digits, `_` and `-`. For other characters use a bracketed JSON string, e.g. `root["quote\"key"]`. Quote the whole path in the shell. A missing or blank expression doesn’t select the root.
 
-Each step must be unique. In `{"a":{"x":1},"a":{"y":2}}`, `a.y` fails even though only one `a` has a `y`. List the entries and choose a reference. A member reference identifies the entry, not its key or just its value. Use a raw line edit to rename a key.
+Each step must be unique. In `{"a":{"x":1},"a":{"y":2}}`, `a.y` fails even though only one `a` has a `y`. Run `read FILE --list --name y --context 0 --json`. Check the full `path`, `path_ambiguous` and source before choosing a reference. An ambiguous path can still have a unique reference. A member reference identifies the entry, not its key or just its value. Use a raw line edit to rename a key.
 
 ## Rules
 

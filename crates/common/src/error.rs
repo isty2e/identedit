@@ -20,12 +20,6 @@ pub enum IdenteditError {
     #[error("Path or file changed: {}", PathValue(.path))]
     PathChanged { path: PathBuf },
 
-    #[error("No structure provider available for extension '{extension}'")]
-    NoProvider {
-        extension: String,
-        supported_extensions: Vec<String>,
-    },
-
     #[error("Tree-sitter language initialization failed: {message}")]
     LanguageSetup { message: String },
 

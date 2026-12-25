@@ -51,7 +51,7 @@ model {
 
         Check uniqueness at each step. Only a missing key under a supported mapping or empty JSON input can supply a creation site. An out-of-range index or blocked descent rules out a match but cannot authorize creation. Ambiguity or failed evaluation invalidates lookup.
 
-        Reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. Its `Resolver` looks up references, symbols and kind/name queries before any changes. Only a syntax occurrence can supply a code span.
+        Reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. `Catalog::index` binds a reference, configuration path or unique kind/name pair before composing any changes. Only a syntax occurrence can supply a code span. The span never expands to a declaration or adjacent material.
 
         For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `crates/guarded/src/config/settings.rs`, creation uses the selected parent’s syntax. `config/layout/json.rs` and `config/layout/toml.rs` return the insertion offset and fragment, not a rewritten buffer. TOML uses declaration lines or EOF, without inferring key groups or comment ownership. Never retry a configuration edit as Syntax.
       """

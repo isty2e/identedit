@@ -33,7 +33,7 @@ fn observations_use_the_entire_composed_file_even_when_the_structural_edit_is_a_
         fs::write(&file, &source).unwrap();
         let base = read_file(file.to_str().unwrap(), &["--base-only"]);
         let request = json!({"version":1,"files":[{"file":file,"base":base["base"],"edits":[
-            {"target":{"symbol":"target"},"op":{"type":"replace","text":replacement}},raw
+            {"target":{"selector":{"kind":"function_declaration","name":"target"}},"op":{"type":"replace","text":replacement}},raw
         ]}]})
         .to_string();
         let submit =

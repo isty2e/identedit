@@ -3,10 +3,10 @@ use std::borrow::Cow;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 use crate::error::IdenteditError;
-use crate::provider::{JsonProvider, StructureProvider, node_text, normalize_bare_cr_for_parser};
+use crate::provider::{node_text, normalize_bare_cr_for_parser};
 
-use super::catalog::{LanguageSpec, bundled_language_specs};
-use super::{INSTALLED_PREFIX, TreeSitterProvider};
+use super::Provider;
+use super::catalog::LanguageSpec;
 
 pub struct Grammar {
     language: Language,
@@ -17,40 +17,26 @@ pub struct Grammar {
 impl Grammar {
     pub(super) fn load(spec: &LanguageSpec) -> Result<Self, IdenteditError> {
         Ok(Self {
-            language: spec.source.load()?,
+            language: spec.language()?,
             name: spec.name,
-            normalize_bare_cr: spec.normalize_bare_cr,
+            normalize_bare_cr: true,
         })
     }
 
-    pub(in crate::provider) fn json() -> Self {
+    pub(super) fn json() -> Self {
         Self {
             language: tree_sitter_json::LANGUAGE.into(),
-            name: JsonProvider.name(),
+            name: Provider::Json.name(),
             normalize_bare_cr: false,
         }
     }
 
     pub fn bundled(name: &str) -> Option<Self> {
-        if name == JsonProvider.name() {
-            return Some(Self::json());
+        match Provider::named(name)? {
+            Provider::Language(spec) => Self::load(spec).ok(),
+            Provider::Json => Some(Self::json()),
+            Provider::COrCpp => None,
         }
-        let spec = bundled_language_specs().iter().find(|s| s.name == name)?;
-        Self::load(spec).ok()
-    }
-
-    /// Resolve one installed provider by name, without extension matching or fallback.
-    pub fn installed(name: &str) -> Option<Self> {
-        let lang = name.strip_prefix(INSTALLED_PREFIX)?;
-        let mut matches = crate::grammar::installed_grammars_for_runtime()
-            .into_iter()
-            .filter(|g| g.lang == lang);
-        let found = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        let provider = TreeSitterProvider::from_installed_grammar(&found).ok()?;
-        Self::load(provider.spec).ok()
     }
 
     /// Retain error trees so callers can distinguish syntax errors from missing results.
@@ -77,20 +63,6 @@ impl Grammar {
                 message: "Tree-sitter returned no syntax tree".to_string(),
             })
     }
-}
-
-pub(super) fn parse_with_spec(
-    spec: &'static LanguageSpec,
-    source: &[u8],
-) -> Result<Tree, IdenteditError> {
-    let tree = Grammar::load(spec)?.parse_tree(source)?;
-    if tree.root_node().has_error() {
-        return Err(IdenteditError::ParseFailure {
-            provider: spec.name,
-            message: spec.syntax_error_message.to_string(),
-        });
-    }
-    Ok(tree)
 }
 
 /// Visit the entire subtree, including anonymous tokens and missing nodes.

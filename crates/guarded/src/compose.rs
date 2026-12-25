@@ -1,16 +1,16 @@
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::invalid;
 use super::lines::Lines;
-use super::nodes::Catalog;
-use super::plan::{ReportScope, Role, Splice};
+use super::nodes::ParsedSource;
+use super::plan::{Role, Splice};
+use super::provider::ReportScope;
 use super::request::{Content, EditPosition, LineGap, NodeOp, TextEdit};
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
 use identedit_common::Span;
-use identedit_common::provider::ProviderRegistry;
+use identedit_common::provider::Provider;
 
 pub(super) struct ResolvedWrite<T = Content> {
     pub position: EditPosition,
@@ -85,7 +85,6 @@ impl<'a> BoundEdits<'a> {
     pub(super) fn resolve(
         source: &'a SourceSnapshot,
         edits: Vec<(EditPosition, TextEdit)>,
-        registry: &OnceCell<ProviderRegistry>,
         fragments: &mut Fragments<'a>,
     ) -> Result<Option<Self>, IdenteditError> {
         if edits.is_empty() {
@@ -95,7 +94,7 @@ impl<'a> BoundEdits<'a> {
         let mut lines = None;
         let mut nodes = Vec::new();
         let mut literal = Vec::new();
-        let mut structural = false;
+        let mut receives_code = false;
         for (position, edit) in edits {
             let locate = |e: IdenteditError| e.with_origins([position.origin()]);
             match edit {
@@ -106,11 +105,10 @@ impl<'a> BoundEdits<'a> {
                         .map_err(locate)?;
                 }
                 TextEdit::Node(address, op) => {
-                    structural = true;
                     nodes.push((position, address, op));
                 }
                 TextEdit::Literal(gap, content) => {
-                    structural |= matches!(content, Content::Paste { .. });
+                    receives_code |= matches!(content, Content::Paste { .. });
                     let offset = match gap {
                         LineGap::Boundary(edge) => edge.offset(0, text.len()),
                         LineGap::At(..) => lines
@@ -123,41 +121,32 @@ impl<'a> BoundEdits<'a> {
             }
         }
 
-        let reporting = if structural {
-            let provider = crate::provider::occurrence_provider(
-                registry.get_or_init(ProviderRegistry::default),
-                &source.binding.resolved,
-            )?;
-            let grammar = crate::provider::GrammarPolicy::from(provider.parser_kind());
-            grammar.validate(provider.name())?;
-            if !nodes.is_empty() {
-                let parsed = provider.parse_source(&source.binding.resolved, &source.bytes)?;
-                let catalog = Catalog::new(source, provider.name(), &parsed)?;
-                if let Some((format, tree)) = catalog.occurrences.config {
-                    literal.extend(super::config::resolve(text, &catalog, format, tree, nodes)?);
-                } else {
-                    let resolver = catalog.resolver();
-                    for (position, address, op) in nodes {
-                        resolver
-                            .index(&address)
-                            .and_then(|id| {
-                                expand(
-                                    text,
-                                    position,
-                                    catalog.occurrences.nodes[id].spans[0],
-                                    op,
-                                    &mut literal,
-                                    fragments,
-                                )
-                            })
-                            .map_err(|e| e.with_origins([position.origin()]))?;
-                    }
+        let reporting = if !nodes.is_empty() {
+            let parsed = ParsedSource::parse(source)?;
+            let catalog = parsed.catalog()?;
+            if let Some((format, tree)) = catalog.occurrences.config {
+                literal.extend(super::config::resolve(text, &catalog, format, tree, nodes)?);
+            } else {
+                for (position, address, op) in nodes {
+                    catalog
+                        .index(&address)
+                        .and_then(|id| {
+                            expand(
+                                text,
+                                position,
+                                catalog.occurrences.nodes[id].spans[0],
+                                op,
+                                &mut literal,
+                                fragments,
+                            )
+                        })
+                        .map_err(|e| e.with_origins([position.origin()]))?;
                 }
             }
-            ReportScope::Structural {
-                provider: provider.name().to_owned(),
-                grammar,
-            }
+            ReportScope::structural(Some(parsed.provider))
+        } else if receives_code {
+            // A line gap or file edge needs no syntax tree for the original destination.
+            ReportScope::structural(Provider::for_path(&source.binding.resolved))
         } else {
             ReportScope::Plain
         };

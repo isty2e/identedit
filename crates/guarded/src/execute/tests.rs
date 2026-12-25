@@ -638,7 +638,7 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
     fs::write(&a, "def f(): pass\n").unwrap();
     fs::write(&b, "x").unwrap();
     fs::write(&check, [0xff]).unwrap();
-    let edits = json!([{"target":{"symbol":"f"}, "op":{"type":"move", "destination":1,
+    let edits = json!([{"target":{"selector":{"kind":"function_definition","name":"f"}}, "op":{"type":"move", "destination":1,
         "gap":{"boundary":"end"}, "prefix":"α", "suffix":"!"}}]);
     let plan = batch(json!([
         entry(&a, edits),

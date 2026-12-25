@@ -1,5 +1,7 @@
 # Tasks
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 Follow the order below rather than sorting by task number. Tasks 1.3 and 4.4 keep their original IDs for existing references. As you go, [keep tests for distinct failures](design.md#keep-tests-for-distinct-failures) and remove the code used only by discarded cases. Switch the public commands, help and repository skill together in [one cutover](design.md#migration-plan). As each caller switches, [remove its old path](design.md#replace-each-path-at-its-last-caller) in the same change.
 
 ## 1. Take two original lines through preview and commit
@@ -31,6 +33,8 @@ Check each operation against expected bytes and paths before testing its inverse
 - [x] 2.3c Return [covering lines](specs/source-references/spec.md#requirement-reuse-the-lines-of-a-code-match) in text and JSON. Reuse the range and base from a partial page and a compact hit without source. Contrast two nodes on one line, a gap and a config hit. Feed [line moves](design.md#move-lines-or-code) through the same binding and ordinary line composition. Compare both source units at the same destination via flags and JSON, including anchors under `current`. Check one blank row at unterminated EOF and in an empty file, mixed endings, suffix conflicts and refusal of node gaps and affixes on line moves. Update line and request examples.
 
 ### Configuration and fallback selection
+
+The later [bundled-only change](../../specs/source-references/spec.md#requirement-require-a-bundled-parser-for-fresh-structural-selection) supersedes the fallback selection work in 2.4b and its test cases below.
 
 Use the [path lookup rules](specs/source-references/spec.md#requirement-look-up-a-configuration-path-on-the-original) for both reads and [edits](specs/edit-composition/spec.md#requirement-use-the-same-configuration-queries-and-operations-in-flags-and-requests).
 

@@ -1377,7 +1377,9 @@ mod native_names {
             .arg(&file)
             .args([
                 "--current",
-                "--symbol",
+                "--kind",
+                "function_definition",
+                "--name",
                 "ok",
                 "--replace",
                 "--text",
@@ -1511,7 +1513,7 @@ mod native_names {
         fs::write(root.join(&file), "def f(): pass\ndef f(): pass\n").unwrap();
         let lookup = cli(root, "read")
             .arg(&file)
-            .args(["--json", "--symbol", "f"])
+            .args(["--json", "--kind", "function_definition", "--name", "f"])
             .output()
             .unwrap();
         let error = &crate::common::failure(lookup)["error"];
@@ -1566,4 +1568,83 @@ fn alternate_streams_are_neither_targets_nor_plan_outputs() {
     assert_eq!(error["publication"]["published"], false);
     assert!(fs::read(stream).is_err());
     assert_eq!(fs::read(file).unwrap(), b"original");
+}
+
+#[test]
+fn an_unsupported_node_rejects_every_target_and_artifact() {
+    let dir = tempfile::tempdir().unwrap();
+    let [src, dst, artifact] = ["z.py", "a.txt", "plan"].map(|name| dir.path().join(name));
+    let source = "def f(): pass";
+    let receiver = "// old\nfunction first() {}\n";
+    fs::write(&src, source).unwrap();
+    fs::write(&dst, receiver).unwrap();
+    let saved = artifact.to_str().unwrap();
+    let base = &super::read(&["--base-only", dst.to_str().unwrap()])["files"][0]["base"];
+    let line = json!({"target":{"lines":[1,1]},"op":{"type":"replace","text":"// new"}});
+    let deletion = json!({"target":{"selector":{"kind":"function_definition","name":"first"}},"op":{"type":"delete"}});
+    let movement = |gap: Value| {
+        json!({"target":{"selector":{"kind":"function_definition","name":"f"}},
+        "op":{"type":"move","destination":1,"gap":gap}})
+    };
+    for (outgoing, local) in [
+        (
+            json!({"target":{"boundary":"start"},"op":{"type":"insert","text":"!"}}),
+            vec![deletion.clone()],
+        ),
+        (
+            movement(json!({"before":deletion["target"]})),
+            vec![line.clone()],
+        ),
+        (movement(json!({"boundary":"end"})), vec![deletion]),
+    ] {
+        let request = json!({"version":1,"files":[
+            {"file":src,"base":"current","edits":[outgoing]},
+            {"file":dst,"base":base,"edits":local},
+        ]})
+        .to_string();
+        for args in [
+            &["plan", "--request", "-", "-o", saved][..],
+            &["write", "--request", "-", "--save-inverse", saved],
+            &["preview", "--request", "-"],
+        ] {
+            let error = rejected(run_identedit_with_stdin(args, &request));
+            assert_eq!(error["type"], "no_provider", "{error}");
+            assert_eq!(error["origins"][0]["file"], json!(dst));
+            assert!(error.get("publication").is_none());
+            assert!(!artifact.exists());
+            assert_eq!(fs::read_to_string(&src).unwrap(), source);
+            assert_eq!(fs::read_to_string(&dst).unwrap(), receiver);
+        }
+    }
+
+    let request = json!({"version":1,"files":[
+        {"file":src,"base":"current","edits":[movement(json!({"after":{"lines":[2,2]}}))]},
+        {"file":dst,"base":base,"edits":[line]},
+    ]});
+    let committed = receipt(run_identedit_with_stdin(
+        &["write", "--request", "-", "--save-inverse", saved],
+        &request.to_string(),
+    ));
+    assert_eq!(committed["status"], "committed");
+    let row = &committed["file_effects"][0];
+    assert_eq!(row["file"], json!(dst));
+    assert_eq!(row["diagnostics"]["reason"], "unsupported_provider");
+    assert_eq!(fs::read(&src).unwrap(), b"");
+    assert_eq!(
+        fs::read_to_string(&dst).unwrap(),
+        format!("// new\nfunction first() {{}}\n{source}")
+    );
+
+    let restored = receipt(run_identedit(&[
+        "apply",
+        saved,
+        "--expect",
+        committed["inverse"]["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(
+        restored["file_effects"][0]["diagnostics"],
+        row["diagnostics"]
+    );
+    assert_eq!(fs::read_to_string(src).unwrap(), source);
+    assert_eq!(fs::read_to_string(dst).unwrap(), receiver);
 }

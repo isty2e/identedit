@@ -27,7 +27,7 @@ jq -es '.[0].files as $text | .[1].files[0] as $guard |
       {target:{lines:[1,1]}, op:{type:"replace", text:"timeout: 30"}}
     ]}),
     ($text[1] | {file, base, edits:[
-      {target:{symbol:"timeout"}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
+      {target:{selector:{kind:"function_definition",name:"timeout"}}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
     ]}),
     ($guard | {file, base, edits:[]})
   ]}' page.json guard.json > request.json &&
@@ -44,7 +44,7 @@ jq -e 'select(.status == "preview" and .source == "plan") |
   {plan_digest, would_change, file_effects, diff}' review.json
 ```
 
-Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`, `check_only` for `dependency.bin`, and both changes from 10 to 30 in `diff.text`. Inspect the [diagnostics](protocol.md#syntax-diagnostics) on `client.py`. Findings and unavailable checks don’t block writes. A plan fixes the checker policy, not the installed grammar version or findings.
+Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`, `check_only` for `dependency.bin`, and both changes from 10 to 30 in `diff.text`. Inspect the [diagnostics](protocol.md#syntax-diagnostics) on `client.py`. Findings and unavailable checks don’t block writes. A plan fixes which checker to use, not its version or findings. An older plan that requests an external grammar still applies its fixed edits, but that check is unavailable.
 
 ## Apply a saved plan
 

@@ -4,6 +4,8 @@
 
 Find where each change in a failed patch could go in the current file. Let the caller inspect those locations and decide what to edit.
 
+> This delta records the original proposal. See the [current specification](../../../../specs/failed-diff-discovery/spec.md) for options that conflict with failed-diff discovery.
+
 ## ADDED Requirements
 
 ### Requirement: Read a diff without executing it

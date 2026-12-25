@@ -1,36 +1,23 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tree_sitter::{Node, Tree};
 
 use crate::error::IdenteditError;
 use identedit_common::Span;
-use identedit_common::provider::{ConfigFormat, ParsedSource, Syntax, fallback_nodes, visit_nodes};
+use identedit_common::provider::{ConfigFormat, visit_nodes};
 
 mod json;
 mod toml;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Subject {
-    Syntax {
-        kind: String,
-    },
-    Config {
-        #[serde(deserialize_with = "label")]
-        role: Role,
-        #[serde(deserialize_with = "label")]
-        shape: Shape,
-    },
+    Syntax { kind: String },
+    Config { role: Role, shape: Shape },
 }
 
-// Serde also accepts a map for a unit variant. Wire labels must be strings.
-fn label<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
-    use serde::de::IntoDeserializer;
-    T::deserialize(String::deserialize(d)?.into_deserializer())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Role {
     Root,
@@ -38,7 +25,7 @@ pub(crate) enum Role {
     Element,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Shape {
     Mapping,
@@ -59,7 +46,7 @@ impl Subject {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct Occurrence {
     pub(crate) subject: Subject,
     pub(crate) name: Option<String>,
@@ -164,18 +151,6 @@ impl<'tree> Occurrences<'tree> {
 
     pub(crate) fn ancestors(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.settings[id].parent, |&id| self.settings[id].parent)
-    }
-}
-
-pub(crate) fn occurrences<'a>(
-    parsed: &'a ParsedSource<'_>,
-) -> Result<Occurrences<'a>, IdenteditError> {
-    match parsed.syntax() {
-        Syntax::Tree(tree, source) | Syntax::Json(tree, source) => from_tree(tree, source),
-        Syntax::Fallback(source) => Ok(Occurrences::code(fallback_nodes(
-            source,
-            |span, kind, name, _| Occurrence::syntax(kind.into(), Some(name), span),
-        ))),
     }
 }
 

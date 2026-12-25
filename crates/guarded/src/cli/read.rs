@@ -6,7 +6,7 @@ use identedit_common::path::PathValue;
 use identedit_common::{Span, source_line_spans};
 use serde::Serialize;
 
-use super::address::{self, Addresses, Query};
+use super::address::{self, Addresses};
 use super::{InputSource, Output};
 use crate::anchor::{compute_line_hash, line_number};
 use crate::discovery::{Change, Diff};
@@ -37,7 +37,7 @@ pub struct Args {
     /// Add LINE:HASH anchors; also show source for lists.
     #[arg(long)]
     show_anchors: bool,
-    /// List all matches, optionally filtered by kind or name.
+    /// List syntax (--kind, --name or --lines) or JSON/TOML children. Use --json for references.
     #[arg(long)]
     list: bool,
     /// Exclude an exact kind from --list (repeatable).
@@ -75,8 +75,7 @@ enum Read {
 
 enum SourceView {
     Lines,
-    Inventory(Selection, Option<usize>),
-    One(Query, Option<usize>),
+    Nodes(nodes::Reader),
 }
 
 impl Args {
@@ -110,13 +109,18 @@ impl Args {
             return Err("--base requires exactly one file".into());
         }
         let view = if list {
-            SourceView::Inventory(address.inventory(exclude_kind)?, context)
+            SourceView::Nodes(nodes::Reader::new(
+                address.inventory(exclude_kind, lines.is_some())?,
+                context,
+            ))
         } else {
             if !exclude_kind.is_empty() {
                 return Err("--exclude-kind requires --list".into());
             }
             match address.single(base.is_some())? {
-                Some(query) => SourceView::One(query, context),
+                Some(query) => {
+                    SourceView::Nodes(nodes::Reader::new(Selection::One(query), context))
+                }
                 None if context.is_some() => {
                     return Err("--context requires a structural address or --list".into());
                 }
@@ -175,9 +179,11 @@ enum View<'a> {
     },
     Nodes {
         total: usize,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        match_count: Option<usize>,
+        view: &'static str,
+        match_count: usize,
+        displayed_count: usize,
         nodes: Vec<nodes::Hit>,
+        windows: Vec<LineWindow>,
     },
     Changes {
         changes: Vec<Change<'a>>,
@@ -221,36 +227,24 @@ impl Read {
                 page,
                 anchors,
                 view,
-            } => {
-                let reader = match view {
-                    SourceView::Lines => None,
-                    SourceView::Inventory(selection, context) => {
-                        Some(nodes::Reader::new(selection, context))
+            } => read_files(files, json, |source| {
+                if let Some(base) = base {
+                    source.check(base)?;
+                }
+                if let SourceView::Nodes(reader) = &view {
+                    return reader.read(source, &page, anchors);
+                }
+                let text = source.text()?;
+                let mut window = LineWindow::new(anchors);
+                let mut total = 0;
+                for (index, span) in source_line_spans(text).enumerate() {
+                    total += 1;
+                    if page.contains(&index) {
+                        window.push(text, span, index);
                     }
-                    SourceView::One(query, context) => Some(nodes::Reader::new(
-                        Selection::One(query.resolve()?),
-                        context,
-                    )),
-                };
-                read_files(files, json, |source| {
-                    if let Some(reader) = &reader {
-                        return reader.read(source, &page, anchors, base);
-                    }
-                    if let Some(base) = base {
-                        source.check(base)?;
-                    }
-                    let text = source.text()?;
-                    let mut window = LineWindow::new(anchors);
-                    let mut total = 0;
-                    for (index, span) in source_line_spans(text).enumerate() {
-                        total += 1;
-                        if page.contains(&index) {
-                            window.push(text, span, index);
-                        }
-                    }
-                    Ok(View::Lines { total, window })
-                })
-            }
+                }
+                Ok(View::Lines { total, window })
+            }),
         }
     }
 }
@@ -304,16 +298,18 @@ impl Response<'_> {
                 }
                 View::Nodes {
                     total,
+                    view,
                     match_count,
+                    displayed_count,
                     nodes,
+                    windows,
                 } => {
-                    write!(output, " total={total}").unwrap();
-                    if let Some(n) = match_count {
-                        write!(output, " match_count={n}").unwrap();
-                    }
-                    output.push('\n');
+                    writeln!(output, " total={total} view={view} match_count={match_count} displayed_count={displayed_count}").unwrap();
                     for hit in nodes {
                         hit.write_text(&mut output)?;
+                    }
+                    for window in windows {
+                        window.write_text(&mut output);
                     }
                 }
             }

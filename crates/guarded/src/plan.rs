@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ pub(crate) use super::request::Origin;
 use super::request::{Base, EditPosition, FilePosition, FileScope, Input, InputSummary, TextEdit};
 use super::source::{BaseToken, Binding, DuplicateKey, SourceSnapshot};
 use crate::error::IdenteditError;
-use crate::provider::GrammarPolicy;
+use crate::provider::ReportScope;
 use identedit_common::Span;
 
 mod artifact;
@@ -51,16 +50,6 @@ impl Splice {
     pub(crate) fn origin(&self) -> Origin {
         self.position.origin()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum ReportScope {
-    Plain,
-    Structural {
-        provider: String,
-        grammar: GrammarPolicy,
-    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -227,7 +216,6 @@ impl FixedPlan {
         }
 
         // A destination can sort before its source or send another fragment back.
-        let registry = OnceCell::new();
         let mut fragments = Fragments::new();
         let mut bound = Vec::with_capacity(groups.len());
         for group in groups.values_mut() {
@@ -236,7 +224,6 @@ impl FixedPlan {
             let edits = BoundEdits::resolve(
                 &group.original,
                 std::mem::take(&mut group.edits),
-                &registry,
                 &mut fragments,
             )
             .map_err(|e| first.source_error(e))?;

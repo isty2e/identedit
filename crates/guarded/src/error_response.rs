@@ -86,7 +86,7 @@ fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
             stage = Some("source");
             "parse_failure"
         }
-        IdenteditError::Common(Error::NoProvider { .. }) => "no_provider",
+        IdenteditError::NoProvider { .. } => "no_provider",
         IdenteditError::Common(Error::LanguageSetup { .. }) => "parse_failure",
         IdenteditError::InvalidRequest { .. }
         | IdenteditError::Common(Error::InvalidRequest { .. }) => "invalid_request",

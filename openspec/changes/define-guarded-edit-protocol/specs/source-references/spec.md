@@ -4,6 +4,8 @@
 
 Let a caller reuse a source observation for editing without copying file names, hashes and anchors for every line.
 
+> This delta records the original proposal. See the [current specification](../../../../specs/source-references/spec.md) for read views, filters and references.
+
 ## ADDED Requirements
 
 ### Requirement: Choose a read view explicitly

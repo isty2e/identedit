@@ -15,7 +15,7 @@ Give scripts one way to decide what happened after an immediate edit or a saved 
 - **AND** a saved preview with the same valid digest, or a numeric replacement with the matching base, can consume its input
 
 #### Scenario: Two arguments claim the same stream
-- **WHEN** the caller supplies `--request -` twice or combines `--reference -` with `--text-file -`
+- **WHEN** the caller supplies `--request -` twice
 - **THEN** the command fails as usage without reading either input
 
 ### Requirement: Resolve file entries without changing the selected name
@@ -186,6 +186,31 @@ Each `file_effects` row SHALL include either `scope: "out_of_scope"` without che
 - **WHEN** a plan requests an installed grammar and only a bundled grammar of the same name is available
 - **THEN** diagnostics are unavailable with `checker_unavailable`, even if a new extension lookup could select the bundled grammar
 - **AND** a structural plan recorded with no parser instead reports `unsupported_provider`
+
+### Requirement: Run without external grammars
+The CLI SHALL reject `grammar` as a usage error. It SHALL NOT discover, load, install or remove external grammars, or consult their manifests, even for saved plans and inverses.
+
+#### Scenario: An earlier installation is present
+- **WHEN** the grammar directory contains a manifest and a library for a private language
+- **THEN** neither a fresh lookup nor a rejected `grammar install` uses or modifies that installation
+
+#### Scenario: A fixed edit used an installed grammar
+- **WHEN** a valid guarded plan records `installed` and a bundled parser has the same name
+- **THEN** preview, apply and inverse execution report `checker_unavailable` without substituting the bundled parser or repeating the lookup
+- **AND** a recorded `no_parser` policy still reports `unsupported_provider`, even for a now recognized extension
+
+### Requirement: Check incoming code independently of locating its destination
+Receiving a code move at a line gap or file edge SHALL NOT require parsing the original destination. The destination SHALL retain its guards and request diagnostics on the whole proposal using its own bundled parser, or record `fallback` with `no_parser` and report `unsupported_provider` if none exists.
+
+#### Scenario: Move to a broken file
+- **WHEN** the destination is the end of a Python file with a syntax error and the proposal still has the error
+- **THEN** the move can commit with a syntax finding
+- **AND** adding a lookup in that destination instead requires a successful original parse
+
+#### Scenario: Move to a text file
+- **WHEN** a caller moves a function after a numbered line in `notes.txt` with the observed destination base
+- **THEN** the destination reports `unsupported_provider` and a saved inverse can restore both files
+- **AND** a change to the guarded destination before execution prevents both writes
 
 ### Requirement: Diagnose the proposed file
 For a parser-backed policy, diagnostics SHALL inspect the entire proposal, including on inverse execution. Report one `syntax_error` when all candidates reject it. If none accepts and at least one returns no tree, report `checker_unavailable`. On an accepted bundled Python tree report each empty required block as `empty_block`. Each finding SHALL identify its `kind` and, when known, its half-open byte `span` in the proposal.
@@ -385,7 +410,7 @@ The five read and edit commands SHALL exit 0 on success, 1 on input or execution
 - **AND** both exit 1 with the same cause and no success warnings
 
 #### Scenario: Required selection versus optional diagnostics
-- **WHEN** a provider required to select a symbol cannot load
+- **WHEN** a provider required to select a syntax node cannot load
 - **THEN** preview fails with exit 1, unlike a missing result checker after successful selection
 
 ### Requirement: Keep delivery separate from the command outcome

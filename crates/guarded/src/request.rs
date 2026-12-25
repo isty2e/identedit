@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::invalid;
-use super::nodes::{Address, ConfigPath, NodeRef};
+use super::nodes::{Address, ConfigPath};
 use super::source::BaseToken;
 use crate::anchor::LineAnchor;
 use crate::error::IdenteditError;
@@ -159,8 +159,7 @@ pub(crate) enum Target {
     Lines([NonZeroUsize; 2]),
     Anchors([LineAnchor; 2]),
     Boundary(String),
-    Reference(#[serde(deserialize_with = "object_field")] NodeRef),
-    Symbol(String),
+    Reference(String),
     Selector(#[serde(deserialize_with = "object_field")] Selector),
     ConfigPath(#[serde(deserialize_with = "object_field")] ConfigPath),
 }
@@ -369,11 +368,6 @@ impl Target {
             }
             Self::Reference(reference) => return Ok(Site::Node(Address::Reference(reference))),
             Self::ConfigPath(path) => return Ok(Site::Node(Address::ConfigPath(path))),
-            Self::Symbol(symbol) => {
-                let address =
-                    Address::symbol(&symbol).map_err(|e| e.with_origins([position.origin()]))?;
-                return Ok(Site::Node(address));
-            }
             Self::Selector(Selector { kind, name }) => {
                 if kind.trim().is_empty() {
                     return Err(position
@@ -647,11 +641,11 @@ fn object<'a, T: Deserialize<'a>>(
     })
 }
 
-pub(super) fn object_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+fn object_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<T, D::Error> {
     // Internally tagged operations buffer nested values. Visit the map directly
-    // so reference fields reject positional arrays and duplicate keys there too.
+    // so nested selectors reject positional arrays and duplicate keys there too.
     struct Object<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
         type Value = T;
@@ -680,7 +674,7 @@ mod tests {
 
     #[test]
     fn moves_require_one_local_destination_and_an_unambiguous_gap() {
-        let valid = r#"{"version":1,"files":[{"file":"a","base":"current","edits":[{"target":{"symbol":"f"},"op":{"type":"move","destination":0,"gap":{"after":{"selector":{"kind":"function","name":"g"}}}}}]}]}"#;
+        let valid = r#"{"version":1,"files":[{"file":"a","base":"current","edits":[{"target":{"selector":{"kind":"function","name":"f"}},"op":{"type":"move","destination":0,"gap":{"after":{"selector":{"kind":"function","name":"g"}}}}}]}]}"#;
         Input::decode(0, valid.as_bytes()).unwrap();
         for (from, to) in [
             (r#""destination":0,"#, ""),
@@ -726,7 +720,7 @@ mod tests {
             ),
             (
                 r#"{"anchors":["1:12345678","1:12345678"]}"#,
-                r#"{"symbol":"f","symbol":"g"}"#,
+                r#"{"boundary":"start","boundary":"end"}"#,
             ),
             (
                 r#"{"type":"delete"}"#,

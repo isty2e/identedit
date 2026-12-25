@@ -60,8 +60,10 @@ fn node_preview_exposes_the_actual_indentation_not_just_the_node_span() {
     fs::write(root.path().join("sample.py"), source).unwrap();
     let args = [
         "sample.py",
-        "--symbol",
-        "Processor.run",
+        "--kind",
+        "function_definition",
+        "--name",
+        "run",
         "--replace",
         "--text",
         "    def run(self):\n            return 2",
@@ -321,7 +323,9 @@ fn large_node_preview_keeps_distant_changes_separate() {
         root.path(),
         &[
             "sample.py",
-            "--symbol",
+            "--kind",
+            "function_definition",
+            "--name",
             "sample",
             "--replace",
             "--text",
@@ -380,8 +384,10 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
         "sample.py",
         "class Processor:\n    def run(self):\n        return 1\n",
         &[
-            "--symbol",
-            "Processor.run",
+            "--kind",
+            "function_definition",
+            "--name",
+            "run",
             "--replace",
             "--text",
             "    def run(self):\n            return 2",
@@ -443,7 +449,9 @@ fn external_patch_replays_cli_previews_to_the_actual_apply_bytes() {
         "sample.py",
         &source,
         &[
-            "--symbol",
+            "--kind",
+            "function_definition",
+            "--name",
             "sample",
             "--replace",
             "--text",
@@ -536,7 +544,7 @@ fn external_patch_replays_apply_preview_and_committed_diff() {
         fs::write(root.path().join(name), source).unwrap();
     }
     let request = json!({"version":1,"files": originals.iter().map(|(name,_)| json!({
-        "file":name,"base":"current","edits":[{"target":{"symbol":"first"},
+        "file":name,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"first"}},
         "op":{"type":"replace","text":"def first():\n    return 9"}}]
     })).collect::<Vec<_>>()});
     fs::write(root.path().join("request.json"), request.to_string()).unwrap();

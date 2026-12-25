@@ -19,7 +19,7 @@ For one edit, use `FILE (--base TOKEN | --current) TARGET OPERATION`. For multip
 | --- | --- | --- |
 | Line or range | `read FILE --lines 8-15 --json`, then `--base TOKEN --lines 8-15` | [Lines and moves](references/line-editing.md) |
 | Literal file start or end | `--boundary end --insert --text-file body.txt` | [File boundaries](references/line-editing.md#insertions) |
-| Code | `--symbol Class.method`, `--kind function_definition --name 'process_*'` or `--base TOKEN --reference ref.json` | [Structural selection](references/structural-pipeline.md) |
+| Code | `--kind function_definition --name 'process_*'` or `--base TOKEN --ref REF` | [Structural selection](references/structural-pipeline.md) |
 | Settings | `--config-path 'services[0]["sidecar.port"]' --replace --text 8080` | [JSON and TOML](references/config-path-patching.md) |
 | Patch lost its context | `read --from-diff failed.diff FILE --json` | [Inspect candidates first](references/failed-diff-handoff.md) |
 
@@ -29,7 +29,11 @@ Copy [the JSON `file` value](references/protocol.md#file-names) with its `base` 
 
 `read FILE...` prints numbered lines. `--lines 8-` reads through EOF. In JSON, line `i` in a page is `.first + i` for a zero-based index. An empty page has `first: null`; check `total` before assuming the file is empty. Use `read --base-only` for a binary check without decoding text.
 
-`read FILE --list` discovers occurrences. Add kind/name filters or `--context 0` for source. Without `--list`, a symbol, kind/name pair or config path must resolve uniquely across the file before paging. Use `--context 3` for surrounding code. For an ambiguous symbol or kind/name pair, inspect `error.candidates` and `error.candidate_summary`; list under `error.base` for omitted matches. Choose by context, not position alone. Save the **whole** `.reference`, including `spans`, with the observed base.
+For [supported code](references/languages.md), use `read FILE --list --lines N` near the text or filter by `--kind` or `--name`. The grammar’s name field can be absent; it doesn’t establish a declaration. For JSON and TOML, `--list` shows the top level, `--list --config-path P` direct children, and kind/name filters search every depth.
+
+Without `--list`, a kind/name pair must match once in the whole file. Each step of a configuration path must be unique. Paging doesn’t resolve ambiguity. To see omitted kind/name candidates, repeat `--list --kind K --name GLOB --base TOKEN` without paging, using `error.base` as the token.
+
+**Don’t copy a displayed name into `--name` or JSON `selector.name`.** Both take globs. Even a quoted `[Symbol.iterator]` can select `t`. Add `--context 0 --json` to the list. Inspect `windows`, `first_range` and `span_count`, then edit with the chosen `reference` and its file’s `base`. If you need all byte ranges, use `read FILE --base B --ref R --json` and inspect `spans`.
 
 After a failed diff, inspect every block’s actual context, even for a single candidate. Pair the chosen candidate’s `target` with its **block’s** `op` under the same `file` and `base`. Never default to the first hit. Discovery doesn’t write.
 
@@ -39,7 +43,7 @@ Pick one of `--text TEXT`, `--text-file PATH` (`-` for stdin) or `--empty-text`.
 
 - **Lines:** `--replace` rewrites an inclusive range. `--insert-before` and `--insert-after` take one line as the target. Empty text supplies one blank line; a trailing break adds one. `--delete` removes the lines. Numeric addresses, including move destinations, need a base. With `--current`, anchors from `--show-anchors` check endpoints only, not earlier interior lines.
 - **Code:** only the node bytes change. Start a Python method replacement at `def` if the indentation precedes the node; include the full intended indentation on every following line. No indentation or separators are inferred. `--scoped-regex` matches raw text, including comments and strings. Quote captures literally, e.g. `--text '${1}_new'`. Inspect `covering_lines` for a [whole-line move](references/line-editing.md#moving-whole-lines) instead of a [literal fragment move](references/structural-pipeline.md#moving-a-code-fragment).
-- **Settings:** `--replace` changes one encoded value. Use `--append` for one new sequence item, `--replace-or-create` for a path with missing keys, `--delete` for a member or element. For YAML, use `read FILE --list --context 0 --json` and a syntax reference, or edit lines with the observed base.
+- **Settings:** `--replace` changes one encoded value. Use `--append` for one new sequence item, `--replace-or-create` for a path with missing keys, `--delete` for a member or element. For YAML, use `read FILE --list --lines N --context 0 --json` and a syntax reference, or edit lines with the observed base.
 
 ## Review and commit
 
@@ -69,8 +73,7 @@ jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result
 
 Check the exit code before parsing. For [typed errors](references/protocol.md#errors-and-exit-codes), inspect `error.type` and `error.origins`, not message text. Usage errors go to stderr. A failed command can still leave a plan or changed files. Once you know a retry is safe, make at most one corrected attempt per target. After a second failure, stop and report it.
 
+- `no_provider`: read numbered lines without structural options. Use the observed `--base` and `--lines` for the intended range.
 - Stale base or missing target: re-read and reconsider the edit. Don’t refresh the token under old coordinates. On a path change, verify the intended file first.
 - `rejected`, `rolled_back` or `rollback_failed`: inspect the cause, `restored`, `unresolved` and any `error.publication` [before retrying](references/transactions.md#when-a-save-or-commit-fails).
 - Exit 3, lost receipt or interrupted command: [inspect targets and artifacts](references/transactions.md#lost-receipt). Never auto-retry or auto-undo.
-
-See [language support](references/languages.md) for bundled grammars and trusted extensions.

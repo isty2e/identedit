@@ -1,5 +1,7 @@
 # Proposal
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 ## Why
 
 An agent can preview an edit in one checkout and apply it to another with identical files. Agents also have to copy per-line metadata to reuse a read, and saving a plan can erase distinctions needed to combine edits safely.
@@ -43,4 +45,4 @@ The source build uses one editing protocol. [Read a page](../../../skills/idente
 
 Use `preview` to check a request, `write` to commit it now, or `plan -o PATH` to save a private artifact for [review and application](../../../skills/identedit/references/transactions.md#review-a-batch). Both `write` and `apply` accept `--save-inverse PATH` for [undo](../../../skills/identedit/references/transactions.md#undo-and-redo). Inspect the [outcome and file effects](../../../skills/identedit/references/protocol.md#completion-and-file-effects) before deciding what to do next.
 
-The [0.10.0 cutover](design.md#migration-plan) replaces the 0.9.0 editing commands, changesets and agent guidance together. There is no compatibility mode. Keep requests to combine or replan work. Installation and release remain separate decisions. Grammar installation is unchanged.
+The [0.10.0 cutover](design.md#migration-plan) replaces the 0.9.0 editing commands, changesets and agent guidance together. There is no compatibility mode. Keep requests to combine or replan work. Installation and release remain separate decisions. [Bundled parsers only](../../specs/edit-execution/spec.md#requirement-run-without-external-grammars) supersedes the original decision to keep grammar installation.

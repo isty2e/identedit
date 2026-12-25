@@ -3,10 +3,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::error::{ContextKind, ContextValue};
-use clap::{CommandFactory, Parser, Subcommand};
-use identedit_guarded::Output;
-
-mod grammar;
+use clap::{CommandFactory, Parser};
+use identedit_guarded::{Command, Output};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,38 +19,16 @@ inspect targets and saved artifacts before retrying an edit."
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Debug, Subcommand)]
-enum Commands {
-    #[command(flatten)]
-    Edit(identedit_guarded::Command),
-    /// Install dynamic tree-sitter grammars.
-    Grammar(grammar::GrammarArgs),
+    command: Command,
 }
 
 fn main() -> ExitCode {
     let output = match parse_command() {
-        Ok(Commands::Edit(command)) => command.run().unwrap_or_else(|message| {
+        Ok(command) => command.run().unwrap_or_else(|message| {
             usage(format!(
                 "error: {message}\n\nRun identedit <COMMAND> --help for usage.\n"
             ))
         }),
-        Ok(Commands::Grammar(args)) => match grammar::run(args) {
-            Ok(json) => Output {
-                code: 0,
-                status: "installed",
-                effectful: true,
-                streams: Ok((json + "\n", String::new())),
-            },
-            Err(json) => Output {
-                code: 1,
-                status: "failed",
-                effectful: true,
-                streams: Ok((json + "\n", String::new())),
-            },
-        },
         Err(error) if error.use_stderr() => usage(error.to_string()),
         Err(help) => Output {
             code: 0,
@@ -64,7 +40,7 @@ fn main() -> ExitCode {
     ExitCode::from(deliver(output, io::stdout().lock(), io::stderr().lock()))
 }
 
-fn parse_command() -> Result<Commands, clap::Error> {
+fn parse_command() -> Result<Command, clap::Error> {
     let args = std::env::args_os().collect::<Vec<_>>();
     let suggest_equals = needs_text_hint(&args);
     let mut error = match Cli::try_parse_from(args) {

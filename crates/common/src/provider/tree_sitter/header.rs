@@ -3,10 +3,7 @@ use tree_sitter::Tree;
 use crate::error::IdenteditError;
 use crate::provider::normalize_bare_cr_for_parser;
 
-use super::catalog::{
-    C_CPP_HEADER_PROVIDER_NAME, C_CPP_HEADER_SYNTAX_ERROR_MESSAGE, c_language_spec,
-    cpp_language_spec,
-};
+use super::catalog::{C, C_CPP_HEADER_PROVIDER_NAME, C_CPP_HEADER_SYNTAX_ERROR_MESSAGE, CPP};
 use super::parser::Grammar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,8 +15,8 @@ pub enum HeaderDialect {
 impl HeaderDialect {
     pub fn grammar(self) -> Result<Grammar, IdenteditError> {
         Grammar::load(match self {
-            Self::C => c_language_spec(),
-            Self::Cpp => cpp_language_spec(),
+            Self::C => &C,
+            Self::Cpp => &CPP,
         })
     }
 }
@@ -41,12 +38,8 @@ pub(super) fn parse_c_cpp_header_with_dialect(
     let c_has_error = c_tree.root_node().has_error();
 
     let (selected_tree, dialect) = match (cpp_has_error, c_has_error) {
-        (false, true) => (cpp_tree, HeaderDialect::Cpp),
+        (false, _) => (cpp_tree, HeaderDialect::Cpp),
         (true, false) => (c_tree, HeaderDialect::C),
-        (false, false) => {
-            // TODO: Replace this with content-based heuristics for ambiguous headers.
-            (cpp_tree, HeaderDialect::Cpp)
-        }
         (true, true) => {
             return Err(IdenteditError::ParseFailure {
                 provider: C_CPP_HEADER_PROVIDER_NAME,

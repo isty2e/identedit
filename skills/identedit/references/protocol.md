@@ -1,6 +1,6 @@
 # CLI and protocol reference
 
-Use `read` to inspect files, `preview` to check an edit, `write` to commit a fresh request, `plan` to save fixed edits, and `apply` to commit a saved plan or inverse. `grammar` manages [language installation](languages.md#dynamic-grammar-install). For a complete example, see [review a batch](transactions.md#review-a-batch).
+Use `read` to inspect files, `preview` to check an edit, `write` to commit a fresh request, `plan` to save fixed edits, and `apply` to commit a saved plan or inverse. For a complete example, see [review a batch](transactions.md#review-a-batch).
 
 ## Command forms
 
@@ -18,15 +18,16 @@ identedit apply PATH --expect DIGEST [--save-inverse PATH] [--no-diff]
 
 `--json` selects read output only. Edit commands default to JSON. Don’t mix flags for a single target with `--request`, or either form with `--plan`. `-o` means `--output`.
 
-Only the exact token `-` selects stdin for a request, plan input, reference, diff or text file. Use stdin at most once. `./-` names a literal file. A target always names a file. Plan outputs must be new files, never `-`.
+Only the exact token `-` selects stdin for a request, plan input, diff or text file. Use stdin at most once. `./-` names a literal file. A target always names a file. Plan outputs must be new files, never `-`.
 
 ### Read views
 
 - Default: [numbered lines](line-editing.md). Add `--lines 8`, `--lines 8-15` or `--lines 8-` to page each file independently. `--show-anchors` adds line anchors.
-- `--list`: [structural inventory](structural-pipeline.md), optionally filtered by `--kind`, `--name` and repeatable `--exclude-kind`. Without `--list`, use `--symbol`, `--kind` together with `--name`, `--reference PATH`, or (for JSON and TOML) `--config-path` for one occurrence per file. Only structural views take `--context N`.
+- `--list`: [syntax nodes and configuration entries](structural-pipeline.md). For syntax, give `--kind`, `--name` or `--lines`. For JSON and TOML, list the top level, give `--config-path` for direct children or use kind/name filters at all depths. Repeat `--exclude-kind` to remove kinds from the list.
+- For one occurrence per file, omit `--list` and use `--kind` with `--name`, `--ref R`, or `--config-path` for JSON and TOML. Only structural views take `--context N`.
 - `--base-only`: paths and tokens without text decoding. `--from-diff`: [locations for one failed patch](failed-diff-handoff.md). Neither accepts paging, a base or other selectors.
 
-A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--reference` requires it. Reads don’t take `--current`.
+A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--ref` requires it. Reads don’t take `--current`.
 
 ## File names
 
@@ -68,7 +69,7 @@ printf '{"server":{"port":8000}}\n' > settings.json &&
 identedit preview --request - <<'JSON'
 {"version":1,"files":[
   {"file":"client.py","base":"current","edits":[
-    {"target":{"symbol":"timeout"},"op":{"type":"scoped_regex","pattern":"return 10","replacement":"return 30"}}
+    {"target":{"selector":{"kind":"function_definition","name":"timeout"}},"op":{"type":"scoped_regex","pattern":"return 10","replacement":"return 30"}}
   ]},
   {"file":"settings.json","base":"current","edits":[
     {"target":{"config_path":{"path":["server","port"]}},"op":{"type":"replace","text":"8080"}}
@@ -87,10 +88,10 @@ Use `--request first.json --request second.json` to combine requests. Keep reque
 | --- | --- |
 | `{"lines":[8,15]}` or `{"anchors":["8:0123abcd","15:4567efab"]}` | `replace`, `delete`, `move`; `insert_before` or `insert_after` at one line |
 | `{"boundary":"end"}` or `{"boundary":"start"}` | `insert` literal text |
-| `{"symbol":"Client.fetch"}` or `{"selector":{"kind":"function_definition","name":"fetch*"}}` | `replace`, `delete`, `insert_before`, `insert_after`, `scoped_regex`, `move` on code |
+| `{"selector":{"kind":"function_definition","name":"fetch*"}}` or `{"reference":"<string from read>"}` | `replace`, `delete`, `insert_before`, `insert_after`, `scoped_regex`, `move` on code |
 | `{"config_path":{"path":["servers",0,"port"]}}` | JSON and TOML only: `replace`, `delete`, `append`, `replace_or_create` subject to [configuration rules](config-path-patching.md#rules) |
 
-Copy real anchors from `read --show-anchors`. Repeat a single endpoint in JSON. `target.reference` takes a whole [observed reference](structural-pipeline.md#reuse-a-reference). It selects code or a configuration entry, as can `selector`. The subject determines the operations; only a path permits creation.
+Copy real anchors from `read --show-anchors`. Repeat a single endpoint in JSON. For `target.reference`, use the [observed string](structural-pipeline.md#reuse-a-reference) under the file’s `base`. Both `selector` and `reference` can select code or configuration entries. The subject determines the operations; only a path permits creation.
 
 All edits address the **same originals**. Overlapping rewrites conflict, even on a no-op. Two insertions at the same gap conflict, as does an insertion inside or at either edge of a rewrite. One conflict rejects the batch. Disjoint substitutions inside one node can compose. See [line boundaries](line-editing.md#insertions) and [configuration batches](config-path-patching.md#combining-edits) for what each edit reserves.
 
@@ -110,7 +111,7 @@ A failed generator can leave a nonempty prefix. Run it first and only pass the f
 work=$(mktemp -d) &&
 printf 'def answer(): return 0\n' > "$work/demo.py" &&
 printf '%s' 'def answer(): return 42' > "$work/body" &&
-identedit write "$work/demo.py" --current --symbol answer --replace --text-file "$work/body"
+identedit write "$work/demo.py" --current --kind function_definition --name answer --replace --text-file "$work/body"
 ```
 
 With an external generator, keep the `&&` after the generation step. Testing a pipeline’s status after `write` is too late. Check variables **before** constructing JSON if empty should mean “skip”. A target base doesn’t cover the payload file. To freeze it, [save a plan](transactions.md#review-a-batch).
@@ -146,14 +147,14 @@ jq -e '.status == "committed" and .changed == false and
 Inspect `scope` on each `file_effects` row. `out_of_scope` means checks, lines or file boundary edits only. `structural` means a code or configuration operation, including either end of a code move. Even on a no-op, the row gives `provider`, `grammar` and `diagnostics` for the **complete proposed file**, including any raw edits.
 
 - `status: "checked"`: `total`, `omitted` and the first 16 `entries` per file. `syntax_error` reports one finding when all candidate grammars reject the proposal. Either grammar can accept a C/C++ header. Bundled Python also reports `empty_block` for each empty required suite in an accepted tree, even pre-existing ones. A `span`, when available, uses zero-based bytes in the **proposal**, including a BOM, from `start` up to but excluding `end`.
-- `status: "unavailable"`: `reason` is `unsupported_provider` for a provider without a parser, or `checker_unavailable` when no grammar accepted and at least one checker couldn’t load or return a tree. This isn’t a clean result.
+- `status: "unavailable"`: `unsupported_provider` means the plan recorded `provider: "fallback"` and `grammar: "no_parser"`, for example when moving code to the end of `notes.txt`. `checker_unavailable` means no grammar accepted and at least one checker couldn’t load or return a tree. This includes every saved `installed` check. Neither reason means the file passed.
 
 **A finding doesn’t reject or undo a commit.** This deliberately leaves an empty class in a scratch file using bundled Python:
 
 ```bash
 work=$(mktemp -d) &&
 printf 'class A:\n    def f(self): pass\n' > "$work/example.py" &&
-identedit write "$work/example.py" --current --symbol A.f --delete > "$work/result.json" &&
+identedit write "$work/example.py" --current --kind function_definition --name f --delete > "$work/result.json" &&
 jq -e '.status == "committed" and .changed and
   .file_effects[0].diagnostics.entries[0].kind == "empty_block"' "$work/result.json"
 ```
@@ -185,6 +186,8 @@ Branch on `error.type`, not `error.message`. `error.origins` can give zero-based
 
 For `precondition_failed`, inspect the current file before rebuilding. For `path_changed`, verify the actual path. For `resource_busy`, resolve contention before reconsidering the command. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). `parse_failure` with `stage: "source"` concerns the original, unlike a diagnostic on the proposal. A missing stage doesn’t identify a source parse error.
 
+For `no_provider`, check the [supported filenames](languages.md). Read numbered lines and use `--base` with `--lines` rather than retrying a structural lookup.
+
 For either hard-link error, first check [what was saved or restored](transactions.md#when-a-save-or-commit-fails).
 
 - `hard_linked`: replacing this file would separate it from its other names. On macOS or with GNU `find`, `find . -samefile ./a.txt` lists matching names under the current directory. Other names may be outside the search or in inaccessible directories. On Windows (NTFS), use `fsutil hardlink list a.txt`.
@@ -194,16 +197,20 @@ If you intend to separate one name, copy the contents to a **new** file. Writing
 
 ## Migration and rollback
 
+If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Text rows no longer contain JSON references.
+
 Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) together until you switch. Finish old changesets with that CLI or rebuild supported edits from fresh reads. Don’t translate old handles, anchor metadata, hashes, handoffs or changesets into plans.
 
 | v0.9.0 caller | Current CLI |
 | --- | --- |
-| `read --mode line --offset 8 --limit 8` | `read --lines 8-15`; use `--show-anchors` if needed. Use `--list` for structural discovery. |
+| `read --mode line --offset 8 --limit 8` | `read --lines 8-15`; use `--show-anchors` if needed. For syntax near a line, use `--list --lines 8`. |
+| `--symbol` or JSON `symbol` | No qualified-name lookup. `--name` and `selector.name` take [glob patterns](structural-pipeline.md), so copying a name can select a different node. List by kind or line with `--json` and reuse the chosen `reference` with its `base`. |
 | `patch --dry-run` or JSON dry run | `preview` with new flags or `--request`. **Never just remove the dry-run option.** |
 | Immediate `patch` | `write` with an explicit base or current lookup and separate text source. |
 | `edit --json`, `merge`, `apply --dry-run` | Keep requests. Repeat `--request` on `plan -o`, review via `preview --plan`, commit via `apply` with the saved `--expect` digest. |
 | `patch --from-diff`, `edit --from-diff` | [Run discovery again](failed-diff-handoff.md) with `read --from-diff`. |
 | JSON and TOML: `--set-value`, creation, `--append-value` | `--replace`, `--replace-or-create`, `--append` plus `--text` or `--text-file`. In requests, use an array of path segments. TOML creation uses [fixed insertion points](config-path-patching.md#rules) instead of sorting keys or grouping them with comments. |
+| `grammar install` or inferred matches in unknown formats | Remove the installation step. Use [bundled parsers or lines](languages.md#migrating-from-external-grammars). |
 | YAML paths | Read the file again and use a [syntax reference](structural-pipeline.md#reuse-a-reference) or [line range](line-editing.md) with its base. `--document-index` and `document_index` are no longer accepted. |
 | `--scoped-replacement` | `--text`, `--text-file` or `--empty-text`. Unknown captures fail. |
 | Whole-file move | Rename separately, then read the new path. Undo won’t rename it back. File-start insertion now precedes any BOM. |

@@ -7,7 +7,7 @@ Let a caller reuse a source observation for editing without copying file names, 
 ## Requirements
 
 ### Requirement: Choose a read view explicitly
-`read FILE...` SHALL show numbered lines by default. `--list` SHALL list occurrences, with optional `--kind`, `--name` and repeatable `--exclude-kind` filters. A single lookup SHALL instead use `--symbol`, `--config-path`, `--reference` or the pair `--kind` and `--name`. `--base-only` SHALL return just paths and tokens, including for binary files. `--from-diff` SHALL select a separate discovery view. These views SHALL be exclusive. `--json` SHALL select output format only.
+`read FILE...` SHALL show numbered lines by default. `--list` SHALL discover occurrences. A single lookup SHALL instead use `--config-path`, `--ref` or the pair `--kind` and `--name`. Reject `--symbol` for all languages. `--base-only` SHALL return just paths and tokens, including for binary files. `--from-diff` SHALL select a separate discovery view. These views SHALL be exclusive. `--json` SHALL select output format only.
 
 #### Scenario: Filter a list or require a unique occurrence
 - **WHEN** two functions match `--kind function_definition --name 'get_*'` in a file
@@ -18,20 +18,45 @@ Let a caller reuse a source observation for editing without copying file names, 
 - **WHEN** a caller supplies `--document-index 1`, even with `--config-path`
 - **THEN** the command rejects the invocation before reading files or stdin
 
+### Requirement: Scope a list to the requested structure
+Raw syntax lists SHALL require `--kind K`, `--name GLOB` or explicit `--lines RANGE`. Reject missing scope, including `--exclude-kind` alone, with guidance naming all three. Match the exact grammar kind and apply the glob only to the grammar’s name field. Never infer declarations, qualify names or search source text. Use the same matching rule for lists and single lookups. Repeated `--exclude-kind` removes exact kinds or roles from a list.
+
+#### Scenario: A missing scope in one operand
+- **WHEN** `read settings.json client.py --list` reaches a supported syntax file without a filter or explicit page
+- **THEN** the command fails without returning the settings
+- **AND** adding `--lines 1-` lists all code nodes and the top level of the settings
+
+#### Scenario: A grammar does not name functions
+- **WHEN** a C function has kind `function_definition` but no name field
+- **THEN** listing that kind returns the function and listing by its spelling does not
+- **AND** a caller can select it by its observed reference
+
+### Requirement: List configuration children or search all depths
+For JSON and TOML, `--list` SHALL show direct members of a nonempty root mapping, otherwise the root itself if present. `--list --config-path P` SHALL list only the direct children of the uniquely resolved entry. `--kind` or `--name` SHALL instead search every depth and exclude `--config-path`.
+
+#### Scenario: Expand only the requested array
+- **WHEN** the JSON root is `[{"port":80},{"port":81}]`
+- **THEN** `--list` shows one sequence of length two and `--list --config-path "[]"` shows two elements
+- **AND** `--list --name port` returns the two members with paths `[0,"port"]` and `[1,"port"]`
+
+#### Scenario: An empty scope is not an empty value
+- **WHEN** the root is `{}`, `[]`, a scalar or absent
+- **THEN** the top view shows an empty mapping, an empty sequence, a scalar or no hits respectively
+
 ### Requirement: Bind a read to its inputs
-Line and structural reads SHALL accept `--base TOKEN` for one file only. `--reference PATH` SHALL require it. Other views SHALL reject it. `read` SHALL reject `--current`. A multi-file read SHALL use the same view independently on each operand and return results in operand order only if all succeed. An empty list or page SHALL count as success, not as a failed lookup.
+Line and structural reads SHALL accept `--base TOKEN` for one file only. `--ref R` SHALL require it. Other views SHALL reject it. `read` SHALL reject `--current`. A multi-file read SHALL use the same view independently on each operand and return results in operand order only if all succeed. An empty list or page SHALL count as success, not as a failed lookup.
 
 #### Scenario: Extend a page on a known version
 - **WHEN** a caller requests the next page with the first page’s base after another part of the file changes
 - **THEN** the read fails rather than mixing versions
 
-#### Scenario: One file lacks the requested symbol
-- **WHEN** `read a.py b.py --symbol f` finds `f` in a.py only
+#### Scenario: One file lacks the requested function
+- **WHEN** `read a.py b.py --kind function_definition --name f` finds `f` in a.py only
 - **THEN** the command fails without printing a successful read of a.py
 - **AND** `read a.py b.py --list --name f` can return both files with an empty list for b.py
 
 ### Requirement: Return a reusable file name
-In every read view the `file` value SHALL preserve the supplied operand in the public JSON path format. If a diff alone names the file, use the operand it supplies. In the same working directory callers SHALL be able to copy `file` and `base` unchanged into a request, subject to the same guards as an explicit argument. The same rule applies to `error.file` and `error.base` on ambiguous symbols and kind/name pairs.
+In every read view the `file` value SHALL preserve the supplied operand in the public JSON path format. If a diff alone names the file, use the operand it supplies. In the same working directory callers SHALL be able to copy `file` and `base` unchanged into a request, subject to the same guards as an explicit argument. The same rule applies to `error.file` and `error.base` on ambiguous kind/name pairs.
 
 #### Scenario: Reuse an operand without converting it to text
 - **WHEN** a Unix caller reads `a.py` and the name with bytes `FF 2E 70 79` (hex) together with `--json`
@@ -39,8 +64,8 @@ In every read view the `file` value SHALL preserve the supplied operand in the p
 - **AND** a caller in the same directory can copy the second `file` and `base` unchanged into a line edit with `--no-diff`
 - **AND** changing the second source before binding still invalidates the edit
 
-#### Scenario: An ambiguous symbol in a file with a non-Unicode name
-- **WHEN** a symbol matches twice in a file with a non-Unicode name
+#### Scenario: An ambiguous selector in a file with a non-Unicode name
+- **WHEN** a kind/name pair matches twice in a file with a non-Unicode name
 - **THEN** `read --json` returns `ambiguous_target` with the native `error.file`, base and both candidates
 - **AND** a request using that file and base can select either occurrence by its reference
 
@@ -50,20 +75,42 @@ Line and structural reads SHALL accept `--lines N`, `N-M` or `N-` for one line, 
 #### Scenario: An empty page is not an empty inventory
 - **WHEN** a 300-line file’s only matching member is on line 300 and a caller uses `--list --kind member --name replicas --lines 1-20`
 - **THEN** both output formats report 300 lines and one match, with no displayed hits
-- **AND** without `--list` the single lookup returns its full reference and no source windows
+- **AND** without `--list` the single JSON lookup returns its full reference and no source windows
 
 #### Scenario: Distinguish exclusion from display context
 - **WHEN** a list excludes comments and the caller requests `--context 1` around a function
 - **THEN** an adjacent comment can appear in the source but contributes neither an occurrence nor a match
-- **AND** the same list without `--context` or `--show-anchors` returns the hit with `windows: []` and displays no source
+- **AND** the same list without `--context` or `--show-anchors` returns the hit with `windows: []` on the file and displays no source
+
+### Requirement: Report the same structural selection in both formats
+Each structural file result SHALL give one base, `view` (`syntax`, `config_top`, `config_children`, `config_search` or `single`), `match_count` before paging and `displayed_count` for returned rows. Preserve traversal order, hits, subject, name when present and first range in both formats. Retain one row for an off-page single lookup. Mark partial and off-page hits (JSON `visibility`: `full`, `partial`, `off_page`). Do not cap or truncate lists.
+
+#### Scenario: A method outside the page
+- **WHEN** only the second of two matching methods touches the page
+- **THEN** a list reports two matches and one displayed hit without making the query unique
+
+### Requirement: Locate the first span without hiding gaps
+JSON `first_range` and text `line:byte..line:byte` SHALL locate the first span of the occurrence, even when the page shows only a later span. Count lines from one and bytes within the first and last touched lines from zero. End offsets are exclusive, counting any included line terminator. Show a gap as the same position twice. Text SHALL give the number of additional spans and omit reference strings.
+
+#### Scenario: A prefix before the selected function
+- **WHEN** a TSX function starts after `export ` on the first line
+- **THEN** the range starts at `1:7`, or `{"line":1,"byte":7}` in JSON
+
+### Requirement: Share displayed source across hits
+Lists SHALL omit source and configuration values by default. Single lookups SHALL show source by default. `--context N` or `--show-anchors` SHALL include source in a list. Expand context by up to N lines on each side, clip to the page and return each source line at most once per file in order, in file-level `windows` in JSON. Merging windows SHALL NOT merge occurrences.
+
+#### Scenario: Two methods share context
+- **WHEN** two methods match and the last line of the first context window is the first of the second
+- **THEN** the file has two hits and shows the shared line and any anchor once
+- **AND** a page touching only the second method reports two matches, one displayed, and cannot make the query unique
 
 ### Requirement: Offer bounded recovery for ambiguous names
-For an ambiguous symbol or kind/name pair, reads and request binding SHALL report `ambiguous_target`. The error SHALL contain `file`, `base`, `candidates` (the first 16 hits in inventory order or all if fewer, with their references) and `candidate_summary: {total, omitted}`. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery. No candidate SHALL be selected automatically.
+For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguous_target`. The error SHALL contain `file`, `base`, `candidates` (the first 16 hits in inventory order or all if fewer, with their references) and `candidate_summary: {total, omitted}`. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery. No candidate SHALL be selected automatically.
 
 #### Scenario: A page hides a duplicate
-- **WHEN** 17 functions match a symbol and only one intersects the requested page
+- **WHEN** 17 functions match a kind/name pair and only one intersects the requested page
 - **THEN** lookup still fails with 16 candidates, total 17 and one omitted
-- **AND** an unpaged list on that base includes the omitted occurrence
+- **AND** an unpaged `--list` using the same filters and `--base` includes the omitted occurrence
 
 ### Requirement: Compact source windows
 A line read SHALL return the file, one opaque base token, total line count, first returned line number and ordered line texts without terminators. JSON SHALL use an array of strings. Text output SHALL number the lines. Anchors SHALL be opt-in. A window and its token SHALL describe the same observation.
@@ -88,8 +135,24 @@ A base token SHALL bind the resolved path and all original file bytes, including
 - **WHEN** a caller supplies a token for a different resolved path containing identical bytes
 - **THEN** binding fails without changing either file
 
+### Requirement: Require a bundled parser for fresh structural selection
+A structural read or fresh edit address, including a move’s destination node, SHALL use the bundled parser for the file’s recognized extension or basename. If none matches, the command SHALL fail with `no_provider`, identify the file and suggest a line edit with an observed base. It SHALL NOT guess occurrences, return a partial read, write targets or publish a plan.
+
+#### Scenario: A function in an unsupported file
+- **WHEN** `read a.py notes.txt --list --name first` sees function-like text in `notes.txt`
+- **THEN** the read fails for `notes.txt` rather than returning guessed hits or an empty list
+- **AND** the caller can still read numbered lines and edit them with the returned base
+
+#### Scenario: An unsupported node determines the gap
+- **WHEN** a request moves a Python function before a node in an unsupported file
+- **THEN** planning rejects the whole request even if another edit names a line in that file
+
+#### Scenario: A recognized filename without an extension
+- **WHEN** a caller lists functions in `.bashrc`
+- **THEN** Identedit uses the Bash grammar, while an arbitrary extensionless `script` has no parser
+
 ### Requirement: Configuration references identify editable subjects
-A structural read of a JSON or TOML file SHALL expose one reference per displayed occurrence, with role `Member`, `Element` or `Root` and value shape `Scalar`, `Mapping` or `Sequence`. Only members can have key names. The reference SHALL identify the occurrence under its base, not a separate key or value token. Binding SHALL check the subject, identity and complete list of spans.
+JSON and TOML hits SHALL show the path, role (`member`, `element`, `root`), shape (`scalar`, `mapping`, `sequence`) and container `child_count`, including zero. Only members have key names. JSON `path` uses decoded keys and zero-based indices. Mark `path_ambiguous` if a path is not unique, including duplicate ancestors or off-page duplicates. A reference identifies the occurrence, not its key or value token.
 
 #### Scenario: An array held by a member
 - **WHEN** a caller reads the structure of `{"plugins":["a"]}`
@@ -97,7 +160,7 @@ A structural read of a JSON or TOML file SHALL expose one reference per displaye
 - **AND** neither the key token nor the literal `["a"]` supplies another reference for the member
 
 ### Requirement: Look up a configuration path on the original
-`read --config-path PATH` SHALL resolve one existing occurrence per file before paging and return its inventory reference and base. It SHALL reject a path combined with a symbol, reference or kind/name filter. Each step selects a direct child by literal decoded key or zero-based sequence index. A missing step fails the read. A repeated matching key at any step or a failed evaluation SHALL reject the lookup.
+For JSON and TOML, `read --config-path PATH` without `--list` SHALL resolve one existing occurrence per file before paging and return its base and, in JSON, its reference. It SHALL reject a path combined with a reference or kind/name filter. Each step selects a direct child by literal decoded key or zero-based sequence index. A missing step fails the read. A repeated matching key at any step or a failed evaluation SHALL reject the lookup.
 
 #### Scenario: A literal key below an element
 - **WHEN** the caller requests `services[0]["sidecar.port"]`
@@ -129,11 +192,11 @@ When listing nodes, the reader SHALL return each matching occurrence once on eve
 - **AND** earlier pages and pages starting past EOF return no root
 
 ### Requirement: Reuse the lines of a code match
-For each nonempty code span, both text and JSON reads SHALL give the first and last original lines containing its bytes, inclusive, alongside the reference. The range SHALL be independent of paging, context and whether source text is displayed. Gaps and configuration occurrences SHALL omit this range. Selecting the reference for an edit SHALL NOT select whole lines.
+For each nonempty code span, both text and JSON reads SHALL give the first and last original lines containing its bytes, inclusive. JSON SHALL also return this pair as `covering_lines`. The pair SHALL be independent of paging, context and whether source text is displayed. Gaps and configuration occurrences SHALL omit `covering_lines`. Selecting a reference for an edit SHALL NOT select whole lines.
 
 #### Scenario: A partial page through a method
 - **WHEN** the method spans lines 8–15 and the page shows only lines 10–12
-- **THEN** the hit gives `[8,15]` and the complete reference under the same file version
+- **THEN** the JSON hit gives `[8,15]` and the complete reference under the same file version
 - **AND** a line edit can use those numbers and that version without repeating the query
 
 #### Scenario: Two functions share a line
@@ -142,16 +205,45 @@ For each nonempty code span, both text and JSON reads SHALL give the first and l
 - **AND** deleting line 7 removes both functions, while deleting `f` by reference leaves `g`
 
 ### Requirement: One reference for all parts of an occurrence
-A `NodeRef` SHALL carry a nonempty list of distinct, non-overlapping half-open byte spans in source order. Code nodes have one span; a configuration occurrence can have several. The provider SHALL exclude unrelated entries between parts and keep the complete reference even in a partial view. Binding SHALL match the exact list, subject and identity to one occurrence under the observed base. Equal spans alone SHALL NOT establish identity.
+In JSON, each structural hit and each candidate for an ambiguous kind/name pair SHALL give `subject` and a shell-safe `reference` string. Use `subject.type` (`syntax` or `config`) and omit `selection`. The reference SHALL cover the entire occurrence: one or more distinct, non-overlapping half-open byte spans in source order. Syntax has one span. A setting can have several, excluding unrelated entries between parts.
 
 #### Scenario: One table in separate sections
 - **WHEN** a TOML document contains `[a]`, `[other]` and `[a.b]` in that order
 - **THEN** the reference for `a` covers its own section and the `a.b` section without covering `other`
-- **AND** binding rejects a shortened, reordered or enclosing range list even with the original base and identity
+- **AND** callers cannot submit a shortened, reordered or enclosing list of spans instead of the token
+
+### Requirement: Summarize discovery and expose exact ranges on a single lookup
+In JSON, `--list` hits and ambiguous kind/name candidates SHALL give `first_range` and the total `span_count`, omitting `spans`. Single lookups SHALL give `first_range` and all ordered `spans` as absolute, zero-based byte offsets, omitting `span_count`. The choice SHALL depend only on the view, never on the number of hits, span count, page or context. A TOML table can have hundreds of spans, but callers can edit it by reference without listing them all.
+
+#### Scenario: Only the last part of a table is visible
+- **WHEN** a page shows the fourth and last span of one table
+- **THEN** its list hit reports `span_count: 4` and the first range of the table
+- **AND** a lookup by its base and reference gives all four spans and the same first range even on that page
+
+#### Scenario: Two candidates share a name
+- **WHEN** `x = {a.b=1, other=2, a.c=3}` and `y.a.d=4` appear on consecutive lines and a member lookup for `a` is ambiguous
+- **THEN** the two candidates report span counts of two and one respectively
+- **AND** resolving the first reference returns the exact spans of `a.b=1` and `a.c=3`, excluding commas and `other=2`
+- **AND** deleting with the error’s `base` and the first candidate’s `reference` changes the first line to `x = {other=2}` without changing the second
+
+### Requirement: Verify one exact occurrence on the guarded original
+An untruncated verification value SHALL bind the base, provider, ordinal before filtering or paging, selection kind, subject and all ordered spans without session state. Check the base before parsing (`precondition_failed` on mismatch). Require exactly one recomputed match (`invalid_request` otherwise). Never retry by name, position or another selection kind. Failed binding SHALL NOT publish a plan or change targets.
+
+#### Scenario: A stale destination
+- **WHEN** a move uses a reference to a destination that has since changed into invalid syntax
+- **THEN** the old destination base fails before parsing, even if the source still matches
+- **AND** substituting a new base after repairing the file does not make the old reference valid for different bytes
+
+### Requirement: Pass a reference without a separate input stream
+`read`, `preview`, `write` and `plan` SHALL accept `--base B --ref R`. A request SHALL supply only the string in `target.reference` under its entry’s observed `base`. A gap reference SHALL use the destination entry’s base. Reject `current`, object-valued references and `--reference PATH`.
+
+#### Scenario: The reference and body use separate inputs
+- **WHEN** a caller selects the second of two methods with `--base B --ref R --replace --text-file -`
+- **THEN** only the body comes from stdin and the same `target.reference` and body in JSON select the same bytes
 
 #### Scenario: The same declaration contributes to two parents
 - **WHEN** `a.a.b = 1` supplies the same source range for the mappings `a` and `a.a`
-- **THEN** their identities distinguish them even though both are mapping members named `a`
+- **THEN** their references distinguish them even though both are mapping members named `a`
 - **AND** binding each reference in a fresh process on the same base selects the same occurrence as its own path without claiming the whole declaration for every edit
 
 ### Requirement: Keep TOML declaration boundaries in references
@@ -159,8 +251,8 @@ For a TOML table or array of tables spanning multiple declarations, the provider
 
 #### Scenario: Declaration boundaries survive a compact read
 - **WHEN** `a.x = 1` and `a.y = 2` are consecutive TOML assignments or separated by a blank line and a standalone comment
-- **THEN** the reference for `a` contains two spans, one per assignment, even when the display uses one window
-- **AND** binding rejects a single combined span in either case
+- **THEN** the list hit for `a` reports two spans and a single lookup gives both ranges, one per assignment, even when the display uses one window
+- **AND** its reference binds both original spans, never their enclosing range
 
 ### Requirement: Explicit binding time
 Each edit request’s source entry SHALL specify either an observed base or `current`. Only explicit `current` permits an edit lookup without a prior version. Queries SHALL resolve uniquely against the entire eligible source, not just a displayed page. A current anchored range SHALL check both supplied endpoints, not claim prior knowledge of the interior. Binding SHALL fix the complete version for subsequent use.

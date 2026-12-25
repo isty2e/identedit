@@ -4,6 +4,8 @@
 
 Let callers submit independent edits together and find out whether they can all hold on the same inputs before any target changes.
 
+Code edits target [syntax, not symbols](#requirement-select-raw-syntax-without-resolving-declarations). The Python grammar can name an import, while the C grammar can leave a function unnamed. Resolving declarations or qualified names would require rules for each language. A reference lets callers select either node.
+
 ## Requirements
 
 ### Requirement: Limit batches to existing files
@@ -19,7 +21,7 @@ A batch SHALL target existing files only. It SHALL check them or edit their cont
 #### Scenario: Rename a container and edit a member
 - **WHEN** one edit changes just the class name `A` to `B` and another edits the original `A.f` body
 - **THEN** either input order edits the original method and renames the class to `B`
-- **AND** a query for `B.f` cannot use the pending rename to find a target
+- **AND** a `class_definition` query for `B` cannot use the pending rename to find a target
 
 #### Scenario: One stale contributor
 - **WHEN** two requests for the same file supply incompatible versions, even if one only checks the file
@@ -34,7 +36,7 @@ Flag edits SHALL name one file, `--base TOKEN` or `--current`, one target and on
 - **AND** neither accepts a second operation, even one with identical arguments
 
 ### Requirement: Keep edit coordinates exact
-`--lines` SHALL take one number or an inclusive pair such as `8-15`. `--anchors` SHALL take one `LINE:HASH` or two joined by `-`. Line numbers SHALL be positive and ordered. A move destination in flags SHALL be one number or anchor. Bare line numbers anywhere in a flag edit and `--reference` SHALL require `--base`. `--boundary start|end` SHALL require `--insert` and vice versa. Edits SHALL NOT clip a range, accept an open end or mix targets.
+`--lines` SHALL take one number or an inclusive pair such as `8-15`. `--anchors` SHALL take one `LINE:HASH` or two joined by `-`. Line numbers SHALL be positive and ordered. A move destination in flags SHALL be one number or anchor. Bare line numbers anywhere in a flag edit and `--ref` SHALL require `--base`. `--boundary start|end` SHALL require `--insert` and vice versa. Edits SHALL NOT clip a range, accept an open end or mix targets.
 
 #### Scenario: Display is not edit authority
 - **WHEN** a caller reads `--lines 8-15` on a ten-line file and then tries to delete the same range under that base
@@ -109,6 +111,35 @@ Flags and JSON SHALL interpret scoped replacements with Rust regex capture synta
 - **WHEN** `(a)|(b)` matches `a` and the replacement is `$2`
 - **THEN** the replacement is empty because group 2 exists but did not participate in this match
 
+### Requirement: Select raw syntax without resolving declarations
+`preview`, `write` and `plan` SHALL use [read’s lookup rules](../source-references/spec.md#requirement-scope-a-list-to-the-requested-structure). Address code by `--kind K --name GLOB` (`target.selector`) or [reference](../source-references/spec.md#requirement-pass-a-reference-without-a-separate-input-stream). Reject `--symbol` and JSON `symbol`, including in move gaps. Rejection, missing and ambiguous matches SHALL leave targets unchanged and publish no plan.
+
+#### Scenario: A displayed name contains glob syntax
+- **WHEN** a JavaScript class contains `[Symbol.iterator]()` and `t()` and the caller uses `method_definition` with the pattern `[Symbol.iterator]`
+- **THEN** both `--name` and JSON `selector.name` match `t`
+- **AND** the observed reference for `[Symbol.iterator]` selects that method without interpreting its name
+
+#### Scenario: A retired selector at one end of a move
+- **WHEN** only the destination uses `gap.after.symbol`
+- **THEN** the entire request fails, including the cut
+
+### Requirement: Keep the exact syntax boundary
+
+The selected span SHALL NOT expand to a declaration, indentation, decorators, modifiers, attributes, documentation or other neighboring bytes. An outer node includes what is inside its own span. Scoped regex matches include comments and strings inside the span. Replacement is literal, including an identical copy or an explicitly empty replacement.
+
+#### Scenario: Keep a same-line neighbor
+- **WHEN** `reset` alone is selected in `class Remote { fetch() {} reset() {} }`
+- **THEN** deleting it leaves `class Remote { fetch() {}  }`
+
+#### Scenario: Keep the prefix outside a function
+- **WHEN** a TSX function starts just after `export ` and a caller copies the selected bytes back
+- **THEN** the file is unchanged, and clearing that same span by reference leaves `export ` in place
+
+#### Scenario: Move a decorated Python method
+- **WHEN** the outer node starts at `@cache` after four spaces
+- **THEN** a node move leaves those spaces behind and a move of the complete lines takes them along
+- **AND** zero parser findings do not establish correct placement
+
 ### Requirement: Keep code edits literal in mixed batches
 Code node replacements, deletions and insertions SHALL affect only the selected span or boundary. Direct code insertion SHALL require nonempty text. A scoped substitution SHALL replace each match in the original node with its expanded replacement. These edits SHALL NOT change which line breaks a line edit claims, even when they empty or fill a line. A code edit that targets a break consumed by a line deletion SHALL conflict with that deletion.
 
@@ -180,7 +211,7 @@ A structural address SHALL resolve to one occurrence, or a supported site for ex
 - **THEN** the replacement fails against the original in either order
 
 #### Scenario: Selection requires an unavailable provider
-- **WHEN** the planner cannot resolve a requested symbol because its provider is unavailable
+- **WHEN** the planner cannot resolve a requested syntax node because its provider is unavailable
 - **THEN** it rejects the batch without a plan or target writes; an unavailable result diagnostic cannot substitute for selection
 
 ### Requirement: Use the same configuration queries and operations in flags and requests

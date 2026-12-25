@@ -1,5 +1,4 @@
 use std::fs;
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -20,9 +19,9 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
     fs::write(&b, second).unwrap();
     let request = json!({"version":1,"files":[
         {"file":alias,"base":"current","edits":[]},
-        {"file":a,"base":"current","edits":[{"target":{"symbol":"Outer"},
+        {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"class_definition","name":"Outer"}},
             "op":{"type":"scoped_regex","pattern":"pass","replacement":""}}]},
-        {"file":b,"base":"current","edits":[{"target":{"symbol":"B.f"},"op":{"type":"delete"}}]}
+        {"file":b,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}}]}
     ]});
     let (plan, undo) = (plan.to_str().unwrap(), undo.to_str().unwrap());
     receipt(run_identedit_with_stdin(
@@ -80,59 +79,68 @@ fn diagnostics_are_per_file_even_when_locations_run_out() {
 }
 
 #[test]
-fn a_missing_installed_checker_cannot_borrow_its_bundled_namesake() {
+fn fixed_plans_keep_their_diagnostic_policy_even_for_matching_filenames_and_names() {
     let dir = tempfile::tempdir().unwrap();
-    let [source, plan, undo] = ["a.py", "change", "undo"].map(|name| dir.path().join(name));
-    let run = |args: &[&str]| {
-        receipt(
-            Command::new(env!("CARGO_BIN_EXE_identedit"))
-                .env("IDENTEDIT_HOME", dir.path())
-                .current_dir(dir.path())
-                .args(args)
-                .output()
-                .unwrap(),
-        )
-    };
-    fs::write(&source, "def f(): pass").unwrap();
-    run(&[
-        "plan",
-        "a.py",
-        "--current",
-        "--symbol",
-        "f",
-        "--delete",
-        "-o",
-        "change",
-    ]);
-    // Simulate the policy recorded when a dynamic Python provider was available.
-    let mut saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    let [plan, undo] = ["change", "undo"].map(|name| dir.path().join(name));
+    let files = ["a.py", "b.py", "c.py"].map(|name| dir.path().join(name));
+    let original = "def f(): pass";
+    let entries = files.each_ref().map(|file| {
+        fs::write(file, original).unwrap();
+        json!({"file":file,"base":"current","edits":[
+            {"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}}
+        ]})
+    });
+    let plan = plan.to_str().unwrap();
+    let undo = undo.to_str().unwrap();
+    receipt(run_identedit_with_stdin(
+        &["plan", "--request", "-", "-o", plan],
+        &json!({"version":1,"files":entries}).to_string(),
+    ));
+    // Simulate two v1 policies no longer produced for Python files.
+    let mut saved: Value = serde_json::from_slice(&fs::read(plan).unwrap()).unwrap();
     saved["sources"][0]["action"]["text"]["reporting"]["structural"]["grammar"] =
         json!("installed");
-    fs::write(&plan, saved.to_string()).unwrap();
-    let preview = run(&["preview", "--plan", "change"]);
-    let result = run(&[
+    saved["sources"][2]["action"]["text"]["reporting"]["structural"] =
+        json!({"provider":"fallback","grammar":"no_parser"});
+    fs::write(plan, saved.to_string()).unwrap();
+    let preview = receipt(run_identedit(&["preview", "--plan", plan]));
+    let result = receipt(run_identedit(&[
         "apply",
-        "change",
+        plan,
         "--expect",
         preview["plan_digest"].as_str().unwrap(),
         "--save-inverse",
-        undo.to_str().unwrap(),
-    ]);
-    assert_eq!(fs::read(&source).unwrap(), b"");
-    assert_eq!(result["file_effects"], preview["file_effects"]);
-    let restored = run(&[
+        undo,
+    ]));
+    for file in &files {
+        assert_eq!(fs::read(file).unwrap(), b"");
+    }
+    let restored = receipt(run_identedit(&[
         "apply",
-        "undo",
+        undo,
         "--expect",
         result["inverse"]["plan_digest"].as_str().unwrap(),
-    ]);
-    assert_eq!(fs::read(&source).unwrap(), b"def f(): pass");
-    assert_eq!(restored["file_effects"], preview["file_effects"]);
-    let row = &preview["file_effects"][0];
-    assert_eq!(row["provider"], "tree-sitter-python");
-    assert_eq!(row["grammar"], "installed");
+    ]));
+    for file in &files {
+        assert_eq!(fs::read_to_string(file).unwrap(), original);
+    }
+
+    let rows = &preview["file_effects"];
+    assert_eq!(result["file_effects"], *rows);
+    assert_eq!(restored["file_effects"], *rows);
+    assert_eq!(rows[0]["provider"], "tree-sitter-python");
+    assert_eq!(rows[0]["grammar"], "installed");
     assert_eq!(
-        row["diagnostics"],
+        rows[0]["diagnostics"],
         json!({"status":"unavailable","reason":"checker_unavailable"})
+    );
+    assert_eq!(rows[1]["provider"], "tree-sitter-python");
+    assert_eq!(rows[1]["grammar"], "bundled");
+    assert_eq!(rows[1]["diagnostics"]["status"], "checked");
+    assert_eq!(rows[2]["provider"], "fallback");
+    assert_eq!(rows[2]["grammar"], "no_parser");
+    assert_eq!(
+        rows[2]["diagnostics"],
+        json!({"status":"unavailable","reason":"unsupported_provider"})
     );
 }

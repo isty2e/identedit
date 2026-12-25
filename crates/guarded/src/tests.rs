@@ -3,12 +3,12 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, ReportScope, Role};
+use super::plan::{FixedPlan, InverseSources, LoadedPlan, Origin, Role};
 use super::request::Input;
 use super::source::SourceSnapshot;
 use crate::error::IdenteditError;
 use crate::execute::{Mode, Receipt};
-use crate::provider::GrammarPolicy;
+use crate::provider::{GrammarPolicy, ReportScope};
 use identedit_common::Span;
 
 mod artifact;
@@ -411,8 +411,25 @@ fn saved_round_trip(plan: &FixedPlan, original: &SourceSnapshot, expected: &str)
     inverse
 }
 
+fn reference_at(source: &SourceSnapshot, kind: &str, start: usize) -> String {
+    let parsed = super::nodes::ParsedSource::parse(source).unwrap();
+    let catalog = parsed.catalog().unwrap();
+    let index = catalog
+        .occurrences
+        .nodes
+        .iter()
+        .position(|node| node.subject.kind() == kind && node.spans[0].start == start)
+        .unwrap();
+    let lines = identedit_common::source_line_spans(source.text().unwrap()).collect::<Vec<_>>();
+    catalog.describe(index, &lines, true).reference
+}
+
 fn scoped(pattern: &str, replacement: &str) -> Value {
-    json!({"target":{"symbol":"f"},"op":{"type":"scoped_regex","pattern":pattern,"replacement":replacement}})
+    scoped_in("function_definition", pattern, replacement)
+}
+
+fn scoped_in(kind: &str, pattern: &str, replacement: &str) -> Value {
+    json!({"target":{"selector":{"kind":kind,"name":"f"}},"op":{"type":"scoped_regex","pattern":pattern,"replacement":replacement}})
 }
 
 fn plan_requests(original: &SourceSnapshot, edits: &[Value]) -> Result<FixedPlan, IdenteditError> {
@@ -459,7 +476,7 @@ fn incoming_only_file_keeps_its_guard_and_policy_through_inverse() {
     fs::write(&from, "def f(): pass\n").unwrap();
     fs::write(&to, "x").unwrap();
     let originals = [&from, &to].map(|p| SourceSnapshot::read(p).unwrap());
-    let edit = json!({"target":{"symbol":"f"}, "op":{"type":"move", "destination":0,
+    let edit = json!({"target":{"selector":{"kind":"function_definition","name":"f"}}, "op":{"type":"move", "destination":0,
         "gap":{"after":{"lines":[1,1]}}, "prefix":"α", "suffix":"\r\n"}});
     let plan = reload(batch(vec![entry(&to, vec![]), entry(&from, vec![edit])]).unwrap());
     reject_stale_input(&plan, &to);
@@ -601,8 +618,7 @@ fn opposite_moves_use_request_local_files_and_original_bytes() {
     fs::write(&a, "def f(): pass\n").unwrap();
     fs::write(&b, "def g(): pass\r\n").unwrap();
     let transfer = |from: &Path, name: &str, to: &Path, gap: Value| {
-        let edit =
-            json!({"target":{"symbol":name}, "op":{"type":"move", "destination":1, "gap":gap}});
+        let edit = json!({"target":{"selector":{"kind":"function_definition","name":name}}, "op":{"type":"move", "destination":1, "gap":gap}});
         json!([entry(from, vec![edit]), entry(to, vec![])])
     };
     let ab = transfer(&a, "f", &b, json!({"boundary":"end"}));
@@ -628,8 +644,18 @@ fn opposite_moves_use_request_local_files_and_original_bytes() {
             [Origin::new(i, "/files/0/edits/0/op/destination")]
         );
     }
-    let ab = transfer(&a, "f", &b, json!({"before":{"symbol":"g"}}));
-    let ba = transfer(&b, "g", &a, json!({"before":{"symbol":"f"}}));
+    let ab = transfer(
+        &a,
+        "f",
+        &b,
+        json!({"before":{"selector":{"kind":"function_definition","name":"g"}}}),
+    );
+    let ba = transfer(
+        &b,
+        "g",
+        &a,
+        json!({"before":{"selector":{"kind":"function_definition","name":"f"}}}),
+    );
     for files in both_orders(ab, ba) {
         assert_eq!(
             rejected_origins(requests(files)),
@@ -646,12 +672,12 @@ fn a_destination_claims_only_its_gap_even_through_an_alias() {
     fs::write(&to, "def f(): return 1\r\n").unwrap();
     let original = SourceSnapshot::read(&to).unwrap();
     let transfer = |gap: Value| {
-        let edit = json!({"target":{"symbol":"send"}, "op":{"type":"move", "destination":1, "gap":gap, "suffix":"\n"}});
+        let edit = json!({"target":{"selector":{"kind":"function_definition","name":"send"}}, "op":{"type":"move", "destination":1, "gap":gap, "suffix":"\n"}});
         json!([entry(&from,vec![edit]), {"file":alias,"base":"current","edits":[]}])
     };
     let change = json!([entry(&to, vec![scoped("1", "2")])]);
     let before = transfer(json!({"before":{"selector":{"kind":"function_definition","name":"f"}}}));
-    let after = transfer(json!({"after":{"symbol":"f"}}));
+    let after = transfer(json!({"after":{"selector":{"kind":"function_definition","name":"f"}}}));
     let end = transfer(json!({"boundary":"end"}));
     for (incoming, inside, expected) in [
         (
@@ -686,7 +712,7 @@ fn a_destination_claims_only_its_gap_even_through_an_alias() {
             [Origin::new(i, "/files/0/edits/0/op/gap/after")]
         );
     }
-    let whole = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+    let whole = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}});
     let boundary = json!({"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}});
     for (incoming, other) in [
         (before, whole),
@@ -709,23 +735,7 @@ fn identical_bytes_retain_both_claims_and_roles_on_undo() {
     let file = dir.path().join("calls.py");
     fs::write(&file, "f()()").unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let lists = super::nodes::Selection::Inventory {
-        exclude: vec![],
-        kind: Some("argument_list".into()),
-        name: None,
-    }
-    .read(
-        &original,
-        &identedit_common::provider::ProviderRegistry::default(),
-        None,
-    )
-    .unwrap();
-    let first = &lists
-        .nodes
-        .iter()
-        .find(|n| n.reference.spans[0].start == 1)
-        .unwrap()
-        .reference;
+    let first = reference_at(&original, "argument_list", 1);
     let edit = json!({"target":{"reference":first},"op":{"type":"move","destination":0,"gap":{"boundary":"end"}}});
     let plan = reload(plan(&file, vec![edit.clone()]).unwrap());
     let undo = saved_round_trip(&plan, &original, "f()()");
@@ -783,7 +793,7 @@ fn interleaved_matches_restore_in_byte_order_not_request_order() {
     let example = |s: &str| format!("package p\n\nfunc f() string {{ return \"{s}\" }}\n");
     fs::write(&file, example("abcde")).unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let whole = json!({"target":{"symbol":"f"},"op":{"type":"replace","text":"func f() string { return \"ae\" }"}});
+    let whole = json!({"target":{"selector":{"kind":"function_declaration","name":"f"}},"op":{"type":"replace","text":"func f() string { return \"ae\" }"}});
     round_trip(
         &plan(&file, vec![whole]).unwrap(),
         &original,
@@ -797,7 +807,10 @@ fn interleaved_matches_restore_in_byte_order_not_request_order() {
         let before = example(before);
         let after = example(after);
         let gap = before.find(removed[0]).unwrap();
-        let orders = both_orders(scoped(outer, ""), scoped(inner, ""));
+        let orders = both_orders(
+            scoped_in("function_declaration", outer, ""),
+            scoped_in("function_declaration", inner, ""),
+        );
         for (x, edits) in orders.iter().enumerate() {
             fs::write(&file, &before).unwrap();
             let original = SourceSnapshot::read(&file).unwrap();
@@ -856,8 +869,8 @@ fn node_edges_and_empty_matches_are_literal_gaps() {
     let file = dir.path().join("example.py");
     fs::write(&file, "# old\r\ndef f(): return 1\r\n").unwrap();
     let original = SourceSnapshot::read(&file).unwrap();
-    let before = json!({"target":{"symbol":"f"},"op":{"type":"insert_before","text":"# note\n"}});
-    let after = json!({"target":{"symbol":"f"},"op":{"type":"insert_after","text":"!"}});
+    let before = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"insert_before","text":"# note\n"}});
+    let after = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"insert_after","text":"!"}});
     for edits in [
         vec![before, after],
         vec![scoped("^", "# note\n"), scoped("$", "!")],
@@ -886,8 +899,8 @@ fn mixed_claims_reject_touching_gaps_and_overlaps_before_writes() {
     let file = dir.path().join("example.py");
     let source = "# old\r\ndef f(): return 1\r\n";
     fs::write(&file, source).unwrap();
-    let whole = json!({"target":{"symbol":"f"},"op":{"type":"replace","text":"def f(): return 1"}});
-    let after = json!({"target":{"symbol":"f"},"op":{"type":"insert_after","text":"!"}});
+    let whole = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"replace","text":"def f(): return 1"}});
+    let after = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"insert_after","text":"!"}});
     let before = json!({"target":{"lines":[2,2]},"op":{"type":"insert_before","text":"# note"}});
     for (a, b) in [
         (before, scoped("def", "DEF")),
@@ -962,7 +975,7 @@ fn only_line_edits_determine_the_separator_for_a_suffix_deletion() {
     let file = dir.path().join("example.py");
     let function = "def f(): pass\nf()";
     let blank = "def f():\r\n\r\n    return 1";
-    let delete_function = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+    let delete_function = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}});
 
     for (source, edit, last, expected) in [
         (function, replace(1, ""), 2, "\n"),
@@ -1047,12 +1060,15 @@ fn only_the_final_crlf_of_an_empty_line_range_is_independent() {
     let original = SourceSnapshot::read(&file).unwrap();
     let range = json!({"target":{"lines":[3,4]},"op":{"type":"replace","text":"// x"}});
     // Only the second CRLF is followed by a word boundary.
-    for conflict in [scoped(r"\r\n\B", "\n"), scoped(r"\b", "!")] {
+    for conflict in [
+        scoped_in("function_declaration", r"\r\n\B", "\n"),
+        scoped_in("function_declaration", r"\b", "!"),
+    ] {
         for edits in both_orders(range.clone(), conflict) {
             assert_eq!(conflict_inputs(&original, &edits), [0, 1]);
         }
     }
-    for edits in both_orders(range, scoped(r"\r\n\b", "\n")) {
+    for edits in both_orders(range, scoped_in("function_declaration", r"\r\n\b", "\n")) {
         round_trip(
             &plan_requests(&original, &edits).unwrap(),
             &original,
@@ -1118,7 +1134,7 @@ fn structural_noops_retain_the_provider() {
 fn saved_plans_can_repair_and_restore_invalid_python() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("example.py");
-    let deletion = json!({"target":{"symbol":"f"},"op":{"type":"delete"}});
+    let deletion = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{"type":"delete"}});
     for (valid, edit, invalid, finding) in [
         (
             "class A:\n    def f(self): pass\n",

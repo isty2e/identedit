@@ -1,5 +1,7 @@
 # Design
 
+> The [current source contract](../../specs/source-references/spec.md) supersedes the original symbol lookup, list defaults, per-hit windows and object references below. See [code addresses](../../specs/edit-composition/spec.md#requirement-select-raw-syntax-without-resolving-declarations) for edits and move destinations.
+
 ## Context
 
 This design covers the source checkout. Installed 0.9.0 binaries use the previous protocol. See [the proposal](proposal.md) for scope. Three observations drive the design:
@@ -447,7 +449,7 @@ A text effect contains a nonempty sequence of literal splices: `{span, replaceme
 
 The conflict rules in §3 govern independent requests. A fixed plan already orders its edits, including several insertions at one gap or an insertion touching a replacement. Preserve that sequence through saving, loading, preview, execution and inversion. The origin identifies the contributing request, not the execution order. Do not group by origin, merge adjacent edits or check request conflicts again.
 
-Before lowering, mark each file touched by a structural operation, including both ends of a code move and creation on an empty file. A line move alone requests no diagnostics, even if it inserts exactly the same bytes. Choose the provider family and grammar policy per file, independently of whether locating a gap required parsing. Record that choice even for a fallback with no parser. Use this policy for diagnostics on the proposed text (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
+Before lowering, mark each file touched by a structural operation, including both ends of a code move and creation on an empty file. A line move alone requests no diagnostics, even if it inserts exactly the same bytes. Choose the provider family and grammar policy per file, independently of whether locating a gap required parsing. For a file that only receives code at an explicit line or boundary, record `fallback` with `no_parser` if no bundled parser matches. A node address on either end requires a parser. Use this policy for diagnostics on the proposed text (§7). Store neither a cached verdict nor a `current` lookup, query, regex program, executable hook or library path.
 
 Resolve existing parents through the filesystem before joining the final component. Reject final symbolic links and unresolvable parents. Bind relative operands to the physical invocation directory, not the plan directory. Recheck every spelling, including aliases grouped together, and compare resolved paths without lossy display conversion. Distinct paths identified as the same underlying file by the platform's duplicate check conflict within a batch. Between commands an inode change alone is harmless. A missing source fails the check even if the original was empty.
 
@@ -657,11 +659,12 @@ Deleting `A.f` from `class A:\n    def f(self): pass\n` leaves `class A:\n    \n
 
 #### Share parser evidence, not verdicts
 
-`common::provider` exposes the parse tree, including error nodes, or reports that no tree was available. Selection still requires a successful parse where applicable. For diagnostics, `guarded` parses only `B`. Do not reopen files, reuse an intermediate rendering or rerun selection. On undo, `B` is the proposed restoration, even if the input no longer parses.
+`common::provider` exposes the parse tree, including error nodes, or reports that no tree was available. A node lookup requires a successful parse of the original. For diagnostics, `guarded` parses only `B`. Do not reopen files, reuse an intermediate rendering or rerun selection. On undo, `B` is the proposed restoration, even if the input no longer parses.
 
-Resolve each recorded `(provider, grammar)` pair once per execution. A new extension lookup can silently substitute a fallback. The name `tree-sitter-python` alone cannot distinguish `installed` from `bundled`. The plan pins the policy, not checker availability, versions or findings.
+Resolve each recorded `(provider, grammar)` pair once per execution. Never match the filename again. The name `tree-sitter-python` alone cannot distinguish `installed` from `bundled`. The plan pins the policy, not checker availability, versions or findings.
 
-- Plain edits and checks alone need no checker lookup. `no_parser` means a structural operation used a provider without a parser: report `unavailable` with `unsupported_provider`.
+- Plain edits and checks alone need no checker lookup. For `no_parser`, report `unavailable` with `unsupported_provider`.
+- For a saved `installed` policy, report `checker_unavailable`. The CLI no longer loads external grammars.
 - One accepting grammar suffices. For `c_or_cpp`, stop at the first acceptance. If none accepts and any required grammar or tree is missing, report `unavailable` with `checker_unavailable`.
 - If every candidate rejects the proposal, report one `syntax_error`. Use the first error or missing node in preorder when available. Omit the span on joint header rejection because neither tree supplies a location for both.
 - Only on an accepted bundled Python tree, report every zero-width named `block` as `empty_block` at its owner’s span. Use zero-based, half-open byte spans in `B`, counting any BOM. A missing token can have an empty span.
@@ -744,9 +747,9 @@ If only a parent directory has an unsuitable name, start there and use a relativ
 
 ### Isolate the two editing protocols
 
-The `identedit` binary dispatches the public commands and delivers the results. The grammar command remains independent. The development `guarded` command, Cargo feature and `src/legacy/` dispatch have been removed.
+The `identedit` binary dispatches the public commands and delivers the results. The [bundled-only change](../../specs/edit-execution/spec.md#requirement-run-without-external-grammars) removed the separate grammar command. The development `guarded` command, Cargo feature and `src/legacy/` dispatch have been removed.
 
-- `crates/common` has no internal dependencies. It supplies the shared [path codec](#preserve-path-spellings-across-commands), file locks and fingerprints, grammar installation, parser output, byte spans and text diff rendering. It does not decide which edits to accept, what a reference means or which recovery advice to give.
+- `crates/common` has no internal dependencies. It supplies the shared [path codec](#preserve-path-spellings-across-commands), file locks and fingerprints, the bundled parser catalog, parser output, byte spans and text diff rendering. It does not decide which edits to accept, what a reference means or which recovery advice to give.
 - `crates/guarded` depends only on common within the workspace. It owns the guarded CLI, addresses, configuration paths and edits, plans, execution and reports. Keep editing rules here even when several commands use them.
 
 Check internal dependencies with Cargo metadata, including optional, target-specific and test dependencies. Run `cargo test --locked -p identedit-common` and `cargo test --locked -p identedit-guarded` separately so neither needs the binary package. Run `cargo test --locked -p identedit` against the default binary, including its failure and recovery paths.
@@ -760,9 +763,9 @@ Remove each obsolete consumer, its private types, error mappings and superseded 
 | Read and locate | Use `guarded::source` and `guarded::nodes` for both read and bind. Keep line spans in common, hashes and anchors in `guarded::anchor`, and symbol qualification in `guarded::symbols`. Return read-only failed-diff candidates with the base of the bytes searched. | The `TransformTarget` and `HashedLine` adapters, handle-based selectors, old read selectors and `hashline` apply, check and repair paths. |
 | Plan text edits | Use `guarded::request`, `guarded::lines` and `guarded::compose` for flags and JSON, including both ends of a text move. Compile patterns while decoding flags or JSON. Keep capture validation and move text in `guarded::text`. | Whole-node regex rewriting, separate same-file and cross-file move builders and the direct line writer. |
 | Select and edit settings | Use the [shared traversal](#resolve-paths-on-the-original) in `guarded::structure`. Plan [joint edits](#plan-configuration-writes-by-parent) in `guarded::config` and send writes directly to `guarded::compose`. | Per-format searches, missing-key decisions based on error messages, container-to-`EditOperation` conversions, the old append and YAML renderers, and separate conflict checks in `patch/config_path` and `transform`. |
-| Locate code without a grammar | Use the detector in `common::provider` to project kind, name and span directly to occurrences. Report `unsupported_provider` for result diagnostics. | `SelectionHandle`, its eager copies of paths and text, and the adapters used by the old named-structure report. |
+| Locate code | [Require a bundled parser](../../specs/source-references/spec.md#requirement-require-a-bundled-parser-for-fresh-structural-selection) for node addresses. Use lines or file edges for other text. | The fallback detector, `SelectionHandle`, its eager copies of paths and text, and the adapters used by the old named-structure report. |
 | Execute and report | `guarded::execute` owns staging, replacement and recovery. Keep no-replace publication separate from target replacement. Give JSON and text the same checked facts. Handle delivery in `src/main.rs`. | Changeset preflight, `apply/replacements`, whole-file move handling and vacancy ordering in `apply/move_ops`, the old transaction loop, receipts and `CommittedChanges` bridge. |
-| Switch the CLI | Promote the guarded handlers to `read`, `preview`, `write`, `plan` and `apply`. Keep `grammar` independent. | Old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, the development feature and nested dispatch in `src/main.rs`. |
+| Switch the CLI | Promote the guarded handlers to `read`, `preview`, `write`, `plan` and `apply`. | `grammar install`, old read, patch and apply handlers, `cli/edit*`, `line_patch`, `merge*`, remaining `changeset` and `transform` code, `execution_context`, the development feature and nested dispatch in `src/main.rs`. |
 
 Trace each command from `src/main.rs` through its handlers, including failures and tests. Exercise [failed-diff discovery](#locate-changed-blocks-before-choosing-edits) through public `read`.
 

@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Action, EditPosition, FilePosition, FixedPlan, InputSummary, PlannedSource, ReportScope, Role,
-};
+use super::{Action, EditPosition, FilePosition, FixedPlan, InputSummary, PlannedSource, Role};
 use crate::error::IdenteditError;
 use crate::{invalid, request::decode_object};
 
@@ -119,9 +117,7 @@ impl Coverage {
         if splices.is_empty() {
             return Err(invalid("A text action requires at least one splice"));
         }
-        if let ReportScope::Structural { provider, grammar } = reporting {
-            grammar.validate(provider)?;
-        }
+        reporting.validate()?;
 
         let mut end = 0;
         for splice in splices {
