@@ -199,6 +199,71 @@ fn root_appends_accept_queries_and_guarded_references() {
 }
 
 #[test]
+fn requests_validate_each_encoded_value_before_publishing_or_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, other, plan] = ["settings.json", "other", "plan"].map(|n| dir.path().join(n));
+    fs::write(&other, "untouched").unwrap();
+    for (file, source, expected) in [
+        (
+            file.clone(),
+            r#"{"edition":"2024","list":[]}"#,
+            r#"{"edition":2021,"list":["a\"b\\c"],"label":"2021"}"#,
+        ),
+        (
+            file.with_extension("toml"),
+            "edition = \"2024\"\nlist = []",
+            "edition = 2021\nlist = [\"a\\\"b\\\\c\"]\nlabel = \"2021\"\n",
+        ),
+    ] {
+        fs::write(&file, source).unwrap();
+        let request = json!({"version":1,"files":[
+            {"file":other,"base":"current","edits":[
+                {"target":{"boundary":"end"},"op":{"type":"insert","text":"!"}}
+            ]},
+            {"file":file,"base":"current","edits":[
+                {"target":{"config_path":{"path":["edition"]}},"op":{"type":"replace","text":"2021"}},
+                {"target":{"config_path":{"path":["label"]}},"op":{"type":"replace_or_create","text":"\"2021\""}},
+                {"target":{"config_path":{"path":["list"]}},"op":{"type":"append","text":r#""a\"b\\c""#}}
+            ]}
+        ]});
+        for (index, value) in [(0, "plain"), (1, ""), (2, "plain")] {
+            let mut bad = request.clone();
+            bad["files"][1]["edits"][index]["op"]["text"] = json!(value);
+            for args in [
+                ["plan", "--request", "-", "-o", plan.to_str().unwrap()],
+                [
+                    "write",
+                    "--request",
+                    "-",
+                    "--save-inverse",
+                    plan.to_str().unwrap(),
+                ],
+            ] {
+                let response =
+                    super::common::failure(run_identedit_with_stdin(&args, &bad.to_string()));
+                let error = &response["error"];
+                assert_eq!(error["type"], "invalid_request");
+                assert_eq!(
+                    error["origins"],
+                    json!([{"input":0,"pointer":format!("/files/1/edits/{index}")}])
+                );
+                assert!(
+                    error["message"].as_str().unwrap().contains("\"2021\""),
+                    "{error}"
+                );
+                assert!(!plan.exists());
+                assert_eq!(fs::read_to_string(&file).unwrap(), source);
+                assert_eq!(fs::read_to_string(&other).unwrap(), "untouched");
+            }
+        }
+        write_json(&request);
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "untouched!");
+        fs::write(&other, "untouched").unwrap();
+    }
+}
+
+#[test]
 fn yaml_path_rejection_does_not_publish_or_commit_a_mixed_batch() {
     let dir = tempfile::tempdir().unwrap();
     let [settings, yaml, plan] = ["a.json", "b.yml", "plan"].map(|f| dir.path().join(f));

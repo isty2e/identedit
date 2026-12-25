@@ -93,7 +93,7 @@ Use `--request first.json --request second.json` to combine requests. Keep reque
 
 Copy real anchors from `read --show-anchors`. Repeat a single endpoint in JSON. For `target.reference`, use the [observed string](structural-pipeline.md#reuse-a-reference) under the file’s `base`. Both `selector` and `reference` can select code or configuration entries. The subject determines the operations; only a path permits creation.
 
-All edits address the **same originals**. Overlapping rewrites conflict, even on a no-op. Two insertions at the same gap conflict, as does an insertion inside or at either edge of a rewrite. One conflict rejects the batch. Disjoint substitutions inside one node can compose. See [line boundaries](line-editing.md#insertions) and [configuration batches](config-path-patching.md#combining-edits) for what each edit reserves.
+All edits address the **same originals**. Overlapping rewrites conflict, even on a no-op. An insertion conflicts with another insertion at the same gap or with a rewrite touching that gap. Only distinct mapping keys can share insertion points or meet at the edge of a replacement or deletion. One conflict rejects the batch. Disjoint substitutions inside one node can compose. See [line boundaries](line-editing.md#insertions) and [configuration batches](config-path-patching.md#combining-edits) for what each edit reserves.
 
 ## Edit text
 

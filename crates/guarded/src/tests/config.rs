@@ -68,7 +68,7 @@ fn deletion_runs_own_their_commas_and_never_renumber_other_edits() {
 }
 
 #[test]
-fn json_creation_claims_the_original_gap_even_against_no_ops() {
+fn new_keys_share_a_boundary_with_settings_but_not_raw_edits() {
     let dir = tempfile::tempdir().unwrap();
     let input = original(&dir, "a.json", "{\n  \"a\": 1,\n  \"b\": 2\n}");
     let hit = upsert(json!(["a"]), "10");
@@ -86,15 +86,27 @@ fn json_creation_claims_the_original_gap_even_against_no_ops() {
         }
     }
     let unchanged = set(json!(["b"]), "2");
-    for other in [
-        unchanged.clone(),
-        replace(3, r#"  "b": 20"#),
-        upsert(json!(["d"]), "4"),
-    ] {
-        for edits in both_orders(create.clone(), other) {
-            assert_eq!(conflict_inputs(&input, &edits), [0, 1]);
-        }
+    for edits in both_orders(create.clone(), unchanged.clone()) {
+        check(&input, &edits, "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}");
     }
+    let line = replace(3, r#"  "b": 20"#);
+    for edits in both_orders(create.clone(), line.clone()) {
+        assert_eq!(conflict_inputs(&input, &edits), [0, 1]);
+    }
+    let d = upsert(json!(["d"]), "4");
+    assert_eq!(
+        conflict_inputs(
+            &input,
+            &[
+                create.clone(),
+                set(json!(["a"]), "8"),
+                line,
+                unchanged.clone(),
+                d
+            ]
+        ),
+        [0, 2, 3, 4]
+    );
     assert_eq!(
         conflict_inputs(&input, &[unchanged, replace(3, "broken")]),
         [0, 1]
@@ -102,6 +114,140 @@ fn json_creation_claims_the_original_gap_even_against_no_ops() {
     for edits in both_orders(create, set(json!(["c"]), "4")) {
         assert!(
             matches!(plan_requests(&input,&edits),Err(IdenteditError::GuardedInput {source,..}) if matches!(*source,IdenteditError::TargetMissingSelector{..}))
+        );
+    }
+}
+
+#[test]
+fn missing_branches_keep_first_use_order_and_leaf_origins_across_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let edits = [
+        upsert(json!(["z", "x"]), " 1e2 "),
+        upsert(json!(["a", "q"]), r#""\u0062""#),
+        upsert(json!(["z", "a.b"]), r#"{"n":1,"n":2}"#),
+    ];
+    let object = r#"{"z":{"x": 1e2 ,"a.b":{"n":1,"n":2}},"a":{"q":"\u0062"}}"#;
+    for (source, at, expected) in [
+        ("{}", 1, object.to_owned()),
+        ("\u{feff}\n", 4, format!("\u{feff}\n{object}")),
+    ] {
+        let input = original(&dir, "a.json", source);
+        let plan = reload(plan_requests(&input, &edits).unwrap());
+        assert_eq!(
+            contributions(&plan),
+            [(at..at, 0), (at..at, 2), (at..at, 1)]
+        );
+        saved_round_trip(&plan, &input, &expected);
+        let together = requests([json!([{
+            "file":input.binding.file, "base":"current", "edits":edits
+        }])])
+        .unwrap();
+        round_trip(&together, &input, &expected);
+        let grouped = requests([json!([
+            entry(&dir.path().join("./a.json"), vec![edits[0].clone()]),
+            entry(&dir.path().join("a.json"), edits[1..].to_vec())
+        ])])
+        .unwrap();
+        round_trip(&grouped, &input, &expected);
+        for other in [upsert(json!(["z"]), "{}"), edits[0].clone()] {
+            for [first, last] in both_orders(edits[0].clone(), other) {
+                assert_eq!(
+                    conflict_inputs(&input, &[first, edits[1].clone(), last]),
+                    [0, 2]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_raw_boundary_or_move_still_conflicts_with_every_creation_at_that_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.toml", "x=1\n");
+    let changes = [upsert(json!(["z", "b"]), "2"), upsert(json!(["y"]), "3")];
+    let start = json!({"target":{"boundary":"start"},"op":{"type":"insert","text":"# head\n"}});
+    let mut edits = changes.to_vec();
+    edits.push(start);
+    saved_round_trip(
+        &reload(plan_requests(&input, &edits).unwrap()),
+        &input,
+        "# head\nx=1\ny = 3\n\n[z]\nb = 2\n",
+    );
+    let from = dir.path().join("x.py");
+    fs::write(&from, "def f(): pass\n").unwrap();
+    let incoming = json!({"target":{"selector":{"kind":"function_definition","name":"f"}},
+        "op":{"type":"move","destination":1,"gap":{"boundary":"end"}}});
+    let result = batch(vec![
+        entry(&from, vec![incoming]),
+        entry(&dir.path().join("a.toml"), edits),
+    ]);
+    assert_eq!(
+        rejected_origins(result),
+        [
+            Origin::new(0, "/files/0/edits/0"),
+            Origin::new(0, "/files/1/edits/0"),
+            Origin::new(0, "/files/1/edits/1"),
+        ]
+    );
+}
+
+#[test]
+fn a_new_key_does_not_make_a_duplicate_original_unambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.json", r#"{"\u0061":1,"a":2}"#);
+    let second = reference_at(&input, "member", 12);
+    let remove_second = json!({"target":{"reference":second},"op":{"type":"delete"}});
+    let add = upsert(json!(["x.y", "a\"b"]), "3");
+    let plan = plan_requests(
+        &input,
+        &[
+            remove_second.clone(),
+            add.clone(),
+            upsert(json!(["x", "y"]), "4"),
+        ],
+    )
+    .unwrap();
+    saved_round_trip(
+        &reload(plan),
+        &input,
+        r#"{"\u0061":1,"x.y":{"a\"b":3},"x":{"y":4}}"#,
+    );
+    let error = error_body(
+        plan_requests(&input, &[remove_second, add, upsert(json!(["a"]), "0")]).unwrap_err(),
+    );
+    assert_eq!(error["type"], "ambiguous_target");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":2,"pointer":"/files/0/edits/0"}])
+    );
+}
+
+#[test]
+fn new_json_members_use_the_separator_after_the_last_survivor_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.json", "{\n  \"a\": 1,\n  \"b\": 2\n}");
+    let create = upsert(json!(["c"]), "3");
+    for edits in both_orders(create.clone(), remove(json!(["b"]))) {
+        check(&input, &edits, "{\n  \"a\": 1,\n  \"c\": 3\n}");
+    }
+    let input = original(&dir, "b.json", r#"{"a":1, "b":2}"#);
+    for deleted in [false, true] {
+        let mut edits = vec![
+            remove(json!(["b"])),
+            create.clone(),
+            upsert(json!(["d"]), "4"),
+        ];
+        let expected = if deleted {
+            edits.push(remove(json!(["a"])));
+            r#"{"c":3, "d":4}"#
+        } else {
+            edits.push(set(json!(["a"]), "10"));
+            r#"{"a":10, "c":3, "d":4}"#
+        };
+        saved_round_trip(
+            &reload(plan_requests(&input, &edits).unwrap()),
+            &input,
+            expected,
         );
     }
 }
@@ -151,7 +297,7 @@ fn a_package_version_edit_can_accompany_a_new_dependency() {
 }
 
 #[test]
-fn toml_creation_touches_a_whole_line_but_not_a_value_before_its_terminator() {
+fn toml_creation_can_follow_a_value_but_still_conflicts_with_its_line() {
     let dir = tempfile::tempdir().unwrap();
     let input = original(&dir, "a.toml", "[a]\nx = 1\n");
     let create = upsert(json!(["a", "y"]), "9");
@@ -165,12 +311,12 @@ fn toml_creation_touches_a_whole_line_but_not_a_value_before_its_terminator() {
 
     let unterminated = original(&dir, "a.toml", "[a]\nx = 1");
     for edits in both_orders(create, value) {
-        assert_eq!(conflict_inputs(&unterminated, &edits), [0, 1]);
+        check(&unterminated, &edits, "[a]\nx = 2\ny = 9\n");
     }
 }
 
 #[test]
-fn toml_creations_need_distinct_gaps_and_distinct_missing_keys() {
+fn toml_finishes_direct_assignments_before_new_headers_at_the_same_gap() {
     let dir = tempfile::tempdir().unwrap();
     let input = original(&dir, "a.toml", "[a]\nx = 1\n[b]\ny = 2\n");
     let nested = upsert(json!(["a", "sub", "p"]), "3");
@@ -181,17 +327,126 @@ fn toml_creations_need_distinct_gaps_and_distinct_missing_keys() {
             "[a]\nx = 1\nq = 4\n[b]\ny = 2\n\n[a.sub]\np = 3\n",
         );
     }
-    for other in [
-        upsert(json!(["b", "q"]), "4"),
-        upsert(json!(["a", "sub"]), "{}"),
-        remove(json!(["a"])),
-    ] {
+    for edits in both_orders(nested.clone(), upsert(json!(["b", "q"]), "4")) {
+        check(
+            &input,
+            &edits,
+            "[a]\nx = 1\n[b]\ny = 2\nq = 4\n\n[a.sub]\np = 3\n",
+        );
+    }
+    for other in [upsert(json!(["a", "sub"]), "{}"), remove(json!(["a"]))] {
         for [first, last] in both_orders(nested.clone(), other) {
             assert_eq!(
                 conflict_inputs(&input, &[first, set(json!(["b", "y"]), "5"), last]),
                 [0, 2]
             );
         }
+    }
+}
+
+#[test]
+fn toml_section_order_comes_from_direct_assignments_not_path_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.toml", "");
+    let edits = [
+        upsert(json!(["a", "sub", "x"]), "1 # first"),
+        upsert(json!(["b", "z"]), "2"),
+        upsert(json!(["a", "y"]), "3"),
+        upsert(json!(["a", "sub", "q"]), "4"),
+    ];
+    let plan = reload(plan_requests(&input, &edits).unwrap());
+    assert_eq!(
+        contributions(&plan),
+        [(0..0, 0), (0..0, 3), (0..0, 1), (0..0, 2)]
+    );
+    saved_round_trip(
+        &plan,
+        &input,
+        "[a.sub]\nx = 1 # first\nq = 4\n\n[b]\nz = 2\n\n[a]\ny = 3\n",
+    );
+    let edits = [
+        edits[2].clone(),
+        edits[0].clone(),
+        upsert(json!(["a", "z"]), "5"),
+    ];
+    check(
+        &input,
+        &edits,
+        "[a]\ny = 3\nz = 5\n\n[a.sub]\nx = 1 # first\n",
+    );
+    check(
+        &input,
+        &[edits[0].clone(), upsert(json!(["root"]), "6")],
+        "root = 6\n\n[a]\ny = 3\n",
+    );
+}
+
+#[test]
+fn toml_deletion_does_not_grant_header_permission_or_lose_new_declarations() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = original(&dir, "a.toml", "a.x=1\n");
+    for edits in both_orders(remove(json!(["a", "x"])), upsert(json!(["a", "y"]), "2")) {
+        assert!(plan_requests(&input, &edits).is_err());
+    }
+    let input = original(&dir, "a.toml", "[p.a]\nx=1\n[q.a]\nx=2");
+    let edits = [
+        remove(json!(["p", "a"])),
+        remove(json!(["q", "a"])),
+        upsert(json!(["q", "x"]), "7"),
+        upsert(json!(["p", "x"]), "8"),
+    ];
+    saved_round_trip(
+        &reload(plan_requests(&input, &edits).unwrap()),
+        &input,
+        "[q]\nx = 7\n\n[p]\nx = 8\n",
+    );
+    let input = original(&dir, "a.toml", "[a]\nx=1\n[b]\ny=2");
+    let edits = [
+        remove(json!(["a", "x"])),
+        remove(json!(["b"])),
+        upsert(json!(["a", "z"]), "3"),
+    ];
+    saved_round_trip(
+        &reload(plan_requests(&input, &edits).unwrap()),
+        &input,
+        "[a]\nz = 3\n",
+    );
+}
+
+#[test]
+fn toml_separators_follow_survivors_and_keep_array_appends_exclusive() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = upsert(json!(["a", "b"]), "2");
+    for (source, expected) in [
+        ("# keep\r\nx = 1", "# keep\r\n[a]\r\nb = 2\r\n"),
+        ("# keep\rx = 1\r", "# keep\r[a]\rb = 2\r"),
+        ("x = 1\n# tail", "# tail\n[a]\nb = 2\n"),
+    ] {
+        let input = original(&dir, "a.toml", source);
+        check(&input, &[header.clone(), remove(json!(["x"]))], expected);
+    }
+    let input = original(&dir, "a.toml", "a.x = 1\n");
+    check(
+        &input,
+        &[
+            remove(json!(["a", "x"])),
+            upsert(json!(["a", "sub", "y"]), "3"),
+        ],
+        "[a.sub]\ny = 3\n",
+    );
+    let append = edit(
+        json!(["items"]),
+        json!({"type":"append","text":"{ id = 2 }"}),
+    );
+    for edits in both_orders(append, header) {
+        let input = original(&dir, "a.toml", "[[items]]\nid=1");
+        assert_eq!(conflict_inputs(&input, &edits), [0, 1]);
+        let input = original(&dir, "a.toml", "[[items]]\nid=1\n");
+        check(
+            &input,
+            &edits,
+            "[[items]]\nid=1\n[[items]]\nid = 2\n\n[a]\nb = 2\n",
+        );
     }
 }
 

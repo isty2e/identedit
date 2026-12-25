@@ -33,7 +33,16 @@ Each step must be unique. In `{"a":{"x":1},"a":{"y":2}}`, `a.y` fails even thoug
 
 ## Rules
 
-Supply **one encoded value** in the target format via `--text` or `--text-file`. In JSON requests `op.text` is a string containing that encoding. For example, `--text '""'` supplies an empty quoted string; `--empty-text` supplies no value and fails. Write `null` explicitly where supported.
+Supply **one encoded value** in the target format. The new value sets the type, even if the old value was a string. For example, replacing `edition = "2024"` with `--text '2021'` writes `edition = 2021`. To keep a string, pass the quotes too. Check the diff with `preview` before writing if the type matters.
+
+| Wanted value | Bash or zsh | JSON request field |
+| --- | --- | --- |
+| Integer | `--text '2021'` | `"text":"2021"` |
+| String of digits | `--text '"2021"'` | `"text":"\"2021\""` |
+| Empty string | `--text '""'` | `"text":"\"\""` |
+| String containing `a"b\c` | `--text '"a\"b\\c"'` | `"text":"\"a\\\"b\\\\c\""` |
+
+`--text-file PATH` and `--text-file -` take the encoded value directly, without the shell’s outer single quotes or the JSON request’s extra escaping. `--empty-text` and `"text":""` supply no encoded value and fail. Write `null` explicitly in JSON.
 
 - `--replace` (`replace`) changes the value of a mapping member or sequence element. `--delete` (`delete`) removes the whole entry and needed separators, with no body. Neither acts on a document root.
 - `--append` (`append`) adds one element to an existing sequence. A nested collection counts as one value. Use `--config-path '[]'` for a root sequence.
@@ -66,15 +75,13 @@ identedit preview --request - <<'JSON'
 JSON
 ```
 
-All paths address the original. Deleting `[0]` doesn’t renumber later targets. You can’t edit a newly created key or create the same missing parent twice in one batch. If later edits need the earlier result, commit first and read again.
+All paths address the original. Deleting `[0]` doesn’t renumber later targets. You can create, replace and delete distinct keys together, even if they meet at the same byte. Creating `a.x` and `a.y` shares a missing `a`. Supplying `a` itself and `a.x`, targeting the same key twice or trying to edit a pending creation rejects the batch.
 
-You can create `[0].aliases` and `[1].aliases` together in a JSON array of objects, or add `dependencies.serde` while changing `package.version` by path or line in `Cargo.toml`.
+When order matters, list the edits in the order you want. Identedit reads `--request` arguments in order, then each input’s `files` and `edits` arrays. It keeps that order across entries for the same file.
 
-Two insertions at the same position conflict. That rules out adding two members to the same JSON object or two assignments to the same TOML section in one batch. An insertion also conflicts if it falls inside another edit or at either end, even if that edit leaves the text unchanged.
+- **JSON:** New members follow existing ones in the order each is first needed. Creating `a.x`, `b.z`, `a.y` adds `a` with `x`, `y`, then `b` with `z`. To put `import` before an existing `default` in `package.json` exports, replace the containing object in the desired order or use a guarded line edit.
+- **TOML:** At the end of `[server]`, `server.timeout` goes before a new `[log]` header even if `log.level` came first. New sections follow the order of their first direct assignments. Creating `a.sub.x`, `b.z`, `a.y`, `a.sub.q` writes `[a.sub]` with `x`, `q`, then `[b]` with `z`, then `[a]` with `y`.
 
-- **JSON:** In `{"a":1,"b":2}`, you can add `c` and replace `a` together. Replacing `b` instead conflicts because the new member starts exactly where `2` ends.
-- **TOML:** In `[a]\nx = 1\n`, you can replace `a.x` by path and add `a.y` together. The newline separates the value from the insertion. Replacing all of line 2 includes that newline, so the edits conflict. If the file ends immediately after `1`, even the path edit conflicts.
-
-Sibling deletions can share separator removal, but a raw edit can’t overwrite a claimed comma or value.
+Array appends, line edits, raw insertions and moves still need separate insertion points. In `[a]\nx = 1` you can replace `a.x` by path and add `a.y` together, with or without a final newline. Replacing line 2 instead conflicts with that insertion. A raw edit also can’t overwrite a claimed comma or value.
 
 The format checks cover the configuration edits together, not independent raw edits. Inspect the final diff and [diagnostics](protocol.md#syntax-diagnostics), especially if placement depends on comments or formatting.

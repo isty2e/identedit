@@ -24,28 +24,89 @@ type Write = ResolvedWrite<String>;
 #[derive(Default)]
 struct Changes<'a> {
     entries: BTreeMap<usize, (EditSource<'a>, Change<'a>)>,
-    // The same missing key is independent under different original parents.
-    additions: BTreeMap<Option<usize>, BTreeMap<&'a str, Addition<'a>>>,
+    // Children are appended on first use, even when the first request names a descendant.
+    keys: Vec<NewKey<'a>>,
+    children: BTreeMap<Key, Vec<usize>>,
 }
 
-struct Addition<'a> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Original(Option<usize>), // None is a blank JSON document.
+    New(usize),
+}
+
+struct NewKey<'a> {
+    name: &'a str,
     source: EditSource<'a>,
-    suffix: &'a [PathToken],
-    at: usize,
+    value: Option<&'a str>,
+    original_parent: Option<usize>,
 }
 
-impl Changes<'_> {
-    fn new_entries(&self) -> impl Iterator<Item = (Option<usize>, &Addition<'_>)> {
-        self.additions
-            .iter()
-            .flat_map(|(&parent, group)| group.values().map(move |addition| (parent, addition)))
+impl<'a> Changes<'a> {
+    fn add_path(
+        &mut self,
+        by_name: &mut BTreeMap<(Key, &'a str), usize>,
+        parent: Option<usize>,
+        suffix: &'a [PathToken],
+        source: EditSource<'a>,
+        text: &'a str,
+    ) -> Result<(), IdenteditError> {
+        let mut owner = Key::Original(parent);
+        for (i, segment) in suffix.iter().enumerate() {
+            let PathToken::Key(name) = segment else {
+                return Err(source.error(invalid(
+                    "Creation can add only missing keys, not array indices",
+                )));
+            };
+            let leaf = i + 1 == suffix.len();
+            if let Some(&id) = by_name.get(&(owner, name.as_str())) {
+                let key = &self.keys[id];
+                if leaf || key.value.is_some() {
+                    return Err(conflict(key.source.position, source.position, 0));
+                }
+                owner = Key::New(id);
+            } else {
+                let id = self.keys.len();
+                by_name.insert((owner, name), id);
+                self.children.entry(owner).or_default().push(id);
+                self.keys.push(NewKey {
+                    name,
+                    source,
+                    value: leaf.then_some(text),
+                    original_parent: parent,
+                });
+                owner = Key::New(id);
+            }
+        }
+        Ok(())
     }
 
-    fn additions_at(&self, parent: Option<usize>) -> impl Iterator<Item = &Addition<'_>> {
-        self.additions
-            .get(&parent)
-            .into_iter()
-            .flat_map(BTreeMap::values)
+    fn added(&self, parent: Key) -> &[usize] {
+        self.children.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    fn deleted(&self, id: usize) -> bool {
+        matches!(self.entries.get(&id), Some((_, Change::Delete)))
+    }
+}
+
+struct Creation {
+    position: EditPosition,
+    at: usize,
+    text: String,
+    payload: Range<usize>,
+}
+
+impl Creation {
+    fn new(key: &NewKey<'_>, at: usize, mut prefix: String, value: &str) -> Self {
+        let start = prefix.len();
+        prefix.push_str(value);
+        Self {
+            position: key.source.position,
+            at,
+            payload: start..prefix.len(),
+            text: prefix,
+        }
     }
 }
 
@@ -56,10 +117,13 @@ struct ChangedPart<'a> {
 
 #[derive(Default)]
 struct Contributions<'a> {
+    // Original gap and format order for new declarations at the same gap.
+    placements: BTreeMap<EditPosition, (usize, usize)>,
     payloads: BTreeMap<EditPosition, Range<usize>>,
     changed: Vec<ChangedPart<'a>>,
 }
 
+#[derive(Clone, Copy)]
 struct EditSource<'a> {
     position: EditPosition,
     address: &'a Address,
@@ -88,9 +152,9 @@ fn bind<'a>(
     doc: &Document<'_>,
     catalog: &Catalog<'_>,
     nodes: &'a [(EditPosition, Address, NodeOp)],
-    writes: &mut Vec<Write>,
 ) -> Result<Changes<'a>, IdenteditError> {
     let mut changes = Changes::default();
+    let mut by_name = BTreeMap::new();
     for (position, address, op) in nodes {
         let source = EditSource {
             position: *position,
@@ -104,26 +168,16 @@ fn bind<'a>(
             match catalog.config_lookup(query).map_err(locate)? {
                 Lookup::Hit(id) => (id, Change::Replace(text)),
                 Lookup::Missing { parent, first } => {
-                    let suffix = &query.path[first..];
-                    let [PathToken::Key(key), ..] = suffix else {
-                        return Err(locate(invalid("Creation requires a missing key")));
-                    };
-                    if changes.additions.is_empty() {
-                        doc.check_creation_source().map_err(locate)?;
+                    match doc.format {
+                        ConfigFormat::Json if changes.keys.is_empty() => {
+                            doc.check_json_source(parent).map_err(locate)?
+                        }
+                        ConfigFormat::Toml => {
+                            doc.check_toml_parent(parent, &query.path).map_err(locate)?
+                        }
+                        ConfigFormat::Json => {}
                     }
-                    let (at, fragment) = doc
-                        .create(parent, &query.path, first, text)
-                        .map_err(locate)?;
-                    let addition = Addition { source, suffix, at };
-                    if let Some(other) = changes
-                        .additions
-                        .entry(parent)
-                        .or_default()
-                        .insert(key, addition)
-                    {
-                        return Err(conflict(other.source.position, *position, at));
-                    }
-                    writes.push(Write::literal(*position, at..at, fragment));
+                    changes.add_path(&mut by_name, parent, &query.path[first..], source, text)?;
                     continue;
                 }
             }
@@ -152,8 +206,12 @@ fn bind<'a>(
         .iter()
         .map(|(&id, (src, _))| (entries.settings[id].parent, src));
     let new_parents = changes
-        .new_entries()
-        .map(|(parent, addition)| (parent, &addition.source));
+        .children
+        .iter()
+        .filter_map(|(parent, children)| match parent {
+            Key::Original(id) => Some((*id, &changes.keys[children[0]].source)),
+            Key::New(_) => None,
+        });
     for (parent, source) in parents.chain(new_parents) {
         for ancestor in std::iter::successors(parent, |&id| entries.settings[id].parent) {
             if let Some((other, Change::Delete | Change::Replace(_))) =
@@ -181,7 +239,7 @@ pub(super) fn resolve(
         tree,
     };
     let mut writes = Vec::new();
-    let changes = bind(&doc, catalog, &nodes, &mut writes)?;
+    let changes = bind(&doc, catalog, &nodes)?;
     let mut payload_offsets = BTreeMap::new();
     for (&id, (source, change)) in &changes.entries {
         let pos = source.position;
@@ -194,7 +252,7 @@ pub(super) fn resolve(
         let (range, replacement) = match change {
             Change::Replace(text) => {
                 let (range, replacement) = doc.replace(id, text).map_err(locate)?;
-                payload_offsets.insert((pos, range.start), 0);
+                payload_offsets.insert((pos, range.start), 0..replacement.len());
                 (range, replacement)
             }
             Change::Append(text) => {
@@ -202,7 +260,7 @@ pub(super) fn resolve(
                 if let Some(at) = item.comma {
                     writes.push(Write::literal(pos, at..at, ",".into()));
                 }
-                payload_offsets.insert((pos, item.at), item.value_start);
+                payload_offsets.insert((pos, item.at), item.value_start..item.text.len());
                 (item.at..item.at, item.text)
             }
             Change::Delete => continue,
@@ -212,8 +270,34 @@ pub(super) fn resolve(
     delete::expand(&doc, &changes, &mut writes);
     order_writes(&mut writes)?;
 
-    // Check only the format contributions. The caller merges raw writes on the same original.
     let mut parts = Contributions::default();
+    if !changes.keys.is_empty() {
+        let creations = match format {
+            ConfigFormat::Json => layout::json::create(&doc, &changes)?,
+            ConfigFormat::Toml => layout::toml::create(&doc, &changes, &writes)?,
+        };
+        // The format owns ties between creations. Compare each gap only with
+        // the original replacements, deletions and exclusive append gaps.
+        let existing = writes.len();
+        for (index, item) in creations.into_iter().enumerate() {
+            let at = item.at;
+            let next = writes[..existing]
+                .partition_point(|w| w.span.end < at || (w.span.end == at && !w.span.is_empty()));
+            if let Some(w) = writes[..existing].get(next)
+                && (w.span.start < at || w.span == (at..at))
+            {
+                return Err(conflict(w.position, item.position, at));
+            }
+            if format == ConfigFormat::Toml {
+                parts.placements.insert(item.position, (at, index));
+            }
+            payload_offsets.insert((item.position, at), item.payload);
+            writes.push(Write::literal(item.position, at..at, item.text));
+        }
+        writes.sort_by_key(|w| (w.span.start, w.span.end));
+    }
+
+    // Check only the format contributions. The caller merges raw writes on the same original.
     let output = render_parts(
         text,
         writes
@@ -226,10 +310,11 @@ pub(super) fn resolve(
                     output: span.start..span.end,
                 });
             }
-            if let Some(&offset) = payload_offsets.get(&(write.position, write.span.start)) {
-                parts
-                    .payloads
-                    .insert(write.position, span.start + offset..span.end);
+            if let Some(offset) = payload_offsets.get(&(write.position, write.span.start)) {
+                parts.payloads.insert(
+                    write.position,
+                    span.start + offset.start..span.start + offset.end,
+                );
             }
         },
     )?;

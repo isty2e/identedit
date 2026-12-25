@@ -53,7 +53,7 @@ model {
 
         Reads and edits use `Catalog` in `crates/guarded/src/nodes.rs`. The planner parses each original that needs node selection once. A line gap or file edge alone needs no parse. `Catalog::index` binds a reference, configuration path or unique kind/name pair before composing any changes. Only a syntax occurrence can supply a code span. The span never expands to a declaration or adjacent material.
 
-        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. In `crates/guarded/src/config/settings.rs`, creation uses the selected parent’s syntax. `config/layout/json.rs` and `config/layout/toml.rs` return the insertion offset and fragment, not a rewritten buffer. TOML uses declaration lines or EOF, without inferring key groups or comment ownership. Never retry a configuration edit as Syntax.
+        For writes the provider keeps the original syntax with each occurrence through validation. A replacement needs the value, a deletion needs the entry and an append needs the sequence tail. A root has no parent entry. `crates/guarded/src/config/settings.rs` checks creation against the original parent. An existing implicit TOML table can require a separate check of a proposed header against the original. Never retry a configuration edit as Syntax.
       """
     }
 
@@ -69,7 +69,9 @@ model {
 
         Expand a text move into a removal and insertion with one origin. A line move transfers row contents, not the separators consumed by deletion. A code move emits literal edits at the span and gap. Check both against all writes on their originals, including each other in one file. Carry each role into [[plans.text]].
 
-        The planner checks logical targets first. The provider then groups format edits by original parent and assigns each removed separator to one deletion. It fixes spans and gaps before the planner checks physical conflicts. A raw edit cannot change the assignment. The rendering context can extend beyond the claimed bytes.
+        `crates/guarded/src/config.rs` groups missing paths by original parent in a flat tree. It records children in first-use order and keeps each leaf’s source. `config/delete.rs` assigns each removed separator to one deletion, accounting for new members. A raw edit cannot change that assignment.
+
+        `config/layout/json.rs` visits new members depth first. A leaf contributes its leading separators and opening syntax, its value and any closing braces. `config/layout/toml.rs` groups direct assignments, finishing the existing section before emitting new headers in first direct assignment order. Both return one insertion per leaf with its original gap and the extent of the supplied value inside the insertion.
       """
     }
 
@@ -77,13 +79,13 @@ model {
       summary "Spans and gaps · line boundaries · logical targets"
       description """
         - `Span(start, endExclusive) | Gap(offset) | LineRange(first, last)`
-        - `Entry(occurrence) | Tail(occurrence) | Missing(parent | FirstMapping, firstMissingKey)`
+        - `Entry(occurrence) | Tail(occurrence) | Missing(parent | FirstMapping, missingKeys: NonEmpty<Key>)`
 
-        Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. A gap conflicts with its twin and either boundary or interior of a span or logical line range.
+        Compare claims on the shared original. Replacing or deleting an entry excludes other structural edits to it or its descendants. Appends compete for the same tail. Check every physical claim, including separators, but not intervening text just because it lies between two parts. Nonempty spans conflict on intersection. By default a gap conflicts with its twin and either boundary or interior of a span or logical line range.
 
         Keep the `LineRange` even when the selected line has no content. Its replacement is not a `Gap`. A nonempty span can end or start at that position, but cannot cross it. The range blocks insertions from its start through the end of its final terminator, inclusive.
 
-        Creation claims the first missing key under its original parent and one physical gap. Distinct array elements can receive the same key. Two creations under the same table can coexist if they claim different keys and different gaps. Sharing rendering context alone creates no claim.
+        Creations can share missing parents but cannot supply the same leaf or use a leaf as a parent. Distinct mapping keys can share insertion gaps and touch the edges of replacements and deletions. This exception is local to configuration composition. Appends, raw writes, line edits and move destinations still compete for those gaps.
       """
     }
 
@@ -95,17 +97,17 @@ model {
         - `splices: ordered NonEmpty<Splice>`
         - `reporting: ReportScope`
 
-        `crates/guarded/src/config.rs` binds each operation to an original entry or creation site. Keep the original address with the edit position for diagnostics. Only a path query supplies a path. `config/delete.rs` assigns separators by parent. `config/validate.rs` checks the format writes alone. Require one value per replacement, append or created leaf. Reject edits that cannot preserve surviving entries, their parents, order and multiplicity.
+        Keep the original address with the edit position for diagnostics. `config/validate.rs` compares the complete expected tree of retained and new entries with the parsed result of the format writes alone. Require one value per replacement, append or created leaf. Check the parent, order and multiplicity of entries, including duplicate keys.
 
         `ConfigFormat::parser_text` treats bare CR as LF for TOML document checks, just as lookup does. This includes checking whether a new header can declare an implicit table. Offsets stay valid in the bytes of each document. The parser copy never supplies bytes for writes or undo.
 
         Track each changed part on the original and the proposal separately from the supplied value.
 
-        Determine emptiness after combining the format edits. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. Count new declarations when finding the first surviving position of each ancestor. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
+        Determine emptiness after combining the format edits. In TOML keep explicit containers and drop implicit ancestors only when no defining declaration remains. Find the first surviving declaration of each ancestor by original offset. At one offset, count insertions in format order before the original declaration starting there. An array-of-tables header survives deletion of its last field, not deletion of the element itself.
 
         In `crates/guarded/src/lines.rs`, `Lines::claim` borrows the selected rows before deletion can consume a neighboring separator. `Lines::compose` chooses separators from the original and the logical line edits alone. It preserves a final blank and separate CR and LF endings that would otherwise fuse. Each boundary adjustment belongs to a literal splice with its own origin.
 
-        In `crates/guarded/src/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `check_conflicts` checks all literal writes, including file edges and incoming fragments, against each other and the line writes. Emptying or filling a line with a match cannot change which separator a line deletion claims.
+        In `crates/guarded/src/compose.rs`, `BoundEdits::resolve` locates both ends of a text move on the originals. `expand` borrows the selected code bytes for a cut and emits one write per scoped match. `BoundEdits::compose` checks literal writes, including file edges and incoming fragments, against each other and the line writes. It checks each against the ordered format contributions, collecting all conflicting origins for that write. A stable merge keeps the format order at a shared gap. Emptying or filling a line with a match cannot change which separator a line deletion claims.
 
         When two nonempty matches meet at an empty line, place the line replacement between them, even if it emits no bytes.
 

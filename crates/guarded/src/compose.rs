@@ -66,10 +66,18 @@ pub(super) fn conflict(a: EditPosition, b: EditPosition, gap: usize) -> Identedi
         return invalid(format!("Move destination at byte {gap} touches its source"))
             .with_origins([a.origin()]);
     }
-    let mut positions = [a, b];
+    overlap(vec![a, b])
+}
+
+fn overlap(mut positions: Vec<EditPosition>) -> IdenteditError {
     positions.sort_unstable();
-    invalid("Edits overlap or share an insertion boundary")
-        .with_origins(positions.map(EditPosition::origin))
+    positions.dedup();
+    invalid("Edits overlap or share an insertion boundary").with_origins(
+        positions
+            .into_iter()
+            .map(EditPosition::origin)
+            .collect::<Vec<_>>(),
+    )
 }
 
 pub(super) type Fragments<'a> = BTreeMap<EditPosition, &'a str>;
@@ -79,6 +87,7 @@ pub(super) struct BoundEdits<'a> {
     reporting: ReportScope,
     lines: Option<Lines<'a>>,
     literal: Vec<ResolvedWrite>,
+    config: Vec<ResolvedWrite>,
 }
 
 impl<'a> BoundEdits<'a> {
@@ -94,6 +103,7 @@ impl<'a> BoundEdits<'a> {
         let mut lines = None;
         let mut nodes = Vec::new();
         let mut literal = Vec::new();
+        let mut config = Vec::new();
         let mut receives_code = false;
         for (position, edit) in edits {
             let locate = |e: IdenteditError| e.with_origins([position.origin()]);
@@ -125,7 +135,7 @@ impl<'a> BoundEdits<'a> {
             let parsed = ParsedSource::parse(source)?;
             let catalog = parsed.catalog()?;
             if let Some((format, tree)) = catalog.occurrences.config {
-                literal.extend(super::config::resolve(text, &catalog, format, tree, nodes)?);
+                config = super::config::resolve(text, &catalog, format, tree, nodes)?;
             } else {
                 for (position, address, op) in nodes {
                     catalog
@@ -155,6 +165,7 @@ impl<'a> BoundEdits<'a> {
             reporting,
             lines,
             literal,
+            config,
         }))
     }
 
@@ -167,10 +178,27 @@ impl<'a> BoundEdits<'a> {
             Some(index) => index.compose(fragments)?,
             None => Vec::new(),
         };
-        check_conflicts(&mut raw, &lines)?;
-        let mixed = !raw.is_empty() && !lines.is_empty();
-        let mut splices = Vec::with_capacity(raw.len() + lines.len());
-        for write in raw {
+        order_writes(&mut raw)?;
+        // Lines and configuration edits each arrive in their own checked order.
+        // Only compare claims across streams, then preserve ties when merging.
+        for line in &lines {
+            if let Some(w) = touching(&raw, line).next() {
+                return Err(conflict(
+                    line.position,
+                    w.position,
+                    line.span.start.max(w.span.start),
+                ));
+            }
+        }
+        let config = self.config;
+        if !config.is_empty() {
+            check_config(&config, &raw)?;
+            check_config(&config, &lines)?;
+        }
+        let mixed = (!raw.is_empty() && !lines.is_empty())
+            || (!config.is_empty() && (!raw.is_empty() || !lines.is_empty()));
+        let mut splices = Vec::with_capacity(raw.len() + config.len() + lines.len());
+        for write in raw.into_iter().chain(config) {
             splices.push(write.freeze(|content, position| match content {
                 Content::Edit(text) => (Role::Edit, text),
                 Content::Cut => (Role::Source, String::new()),
@@ -255,24 +283,26 @@ pub(super) fn order_writes<T>(raw: &mut [ResolvedWrite<T>]) -> Result<(), Idente
     Ok(())
 }
 
-fn check_conflicts(
-    raw: &mut [ResolvedWrite],
-    lines: &[ResolvedWrite<(Role, String)>],
+fn touching<'a, T>(
+    ordered: &'a [ResolvedWrite],
+    other: &'a ResolvedWrite<T>,
+) -> impl Iterator<Item = &'a ResolvedWrite> {
+    let next = ordered.partition_point(|w| w.precedes(other));
+    ordered[next..]
+        .iter()
+        .take_while(|w| w.span.start <= other.insertion_guard_end())
+        .filter(|w| !other.precedes(w))
+}
+
+fn check_config<T>(
+    config: &[ResolvedWrite],
+    external: &[ResolvedWrite<T>],
 ) -> Result<(), IdenteditError> {
-    order_writes(raw)?;
-    // Line contributions already compose in row order. Only compare them
-    // with independent writes, not with one another a second time.
-    for line in lines {
-        let next = raw.partition_point(|w| w.precedes(line));
-        let end = line.insertion_guard_end();
-        for w in raw[next..].iter().take_while(|w| w.span.start <= end) {
-            if !line.precedes(w) {
-                return Err(conflict(
-                    line.position,
-                    w.position,
-                    line.span.start.max(w.span.start),
-                ));
-            }
+    for other in external {
+        let mut positions: Vec<_> = touching(config, other).map(|w| w.position).collect();
+        if !positions.is_empty() {
+            positions.push(other.position);
+            return Err(overlap(positions));
         }
     }
     Ok(())

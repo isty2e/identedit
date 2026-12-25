@@ -1,12 +1,13 @@
 use super::layout::confinement::one_value;
 use super::layout::safety::{config_format_name, parse_with_errors};
 use super::layout::toml::comment_hides_text;
-use super::{
-    Change, Changes, Contributions, Document, EditPosition, IdenteditError, PathToken, invalid,
-};
+use super::{Change, Changes, Contributions, Document, EditPosition, IdenteditError, Key, invalid};
 use crate::structure::{Definition, Occurrences, Shape, Subject, from_tree};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use tree_sitter::Tree;
+
+type Rank = (usize, usize);
 
 fn mismatch() -> IdenteditError {
     invalid("Configuration edit must supply one value and preserve every unrelated entry")
@@ -31,7 +32,7 @@ fn at_edits(
                 .entries
                 .values()
                 .map(|(source, _)| source)
-                .chain(changes.new_entries().map(|(_, a)| &a.source))
+                .chain(changes.keys.iter().map(|key| &key.source))
                 .find(|source| source.position == *position)
                 .unwrap();
             source.error(error)
@@ -147,152 +148,159 @@ fn check_values(
         Ok(())
     };
     let before = doc.entries;
-    let old_root = before.root()?;
-    let new_root = after.root()?;
-    if let Some(addition) = changes.additions_at(None).next() {
-        let locate = |e| addition.source.error(e);
-        let Some(root) = new_root else {
-            return Err(locate(mismatch()));
-        };
-        let children = after.children(root);
-        if children.len() != 1 {
-            return Err(locate(mismatch()));
-        }
-        return created(&after, children, addition.suffix)
-            .map(|_| ())
-            .map_err(locate);
-    }
-    let (Some(old), Some(new)) = (old_root, new_root) else {
-        return Err(mismatch());
-    };
-
-    let retained = first_declarations(before, changes);
-    let mut pending = vec![(old, new)];
-    while let Some((old, new)) = pending.pop() {
-        let original = &before.nodes[old];
+    let retained = (doc.format == super::ConfigFormat::Toml)
+        .then(|| first_declarations(before, changes, &parts.placements));
+    let mut pending = vec![(
+        Key::Original(before.root()?),
+        after.root()?.ok_or_else(mismatch)?,
+    )];
+    while let Some((expected, new)) = pending.pop() {
         let actual = &after.nodes[new];
-        if original.name != actual.name {
-            return Err(mismatch());
-        }
-        let change = changes.entries.get(&old);
-        let def = before.settings[old].definition;
-        let updated = after.settings[new].definition;
-        if let Some((source, Change::Replace(_))) = change {
-            check_payload(new, parts.payloads[&source.position].clone())
-                .map_err(|e| source.error(e))?;
-            continue;
-        }
-        if original.subject != actual.subject {
-            return Err(mismatch());
-        }
-        if matches!(
-            original.subject,
-            Subject::Config {
-                shape: Shape::Scalar,
-                ..
-            }
-        ) {
-            if !scalar_preserved(def, doc.text, updated, output) {
-                return Err(scalar_mismatch(
-                    changes,
-                    parts,
-                    def.value().map(|v| v.byte_range()),
-                    updated.value().map(|v| v.byte_range()),
-                ));
-            }
-            continue;
-        }
-
         let mut children = after.children(new);
-        if let Some((source, Change::Append(_))) = change {
-            let locate = |e| source.error(e);
-            let (&last, rest) = children.split_last().ok_or_else(|| locate(mismatch()))?;
-            children = rest;
-            let span = &parts.payloads[&source.position];
-            if matches!(def, Definition::Tables) {
-                if !matches!(after.settings[last].definition, Definition::Table(_))
-                    || after.nodes[last]
-                        .spans
-                        .iter()
-                        .any(|s| s.start < span.start || s.end > span.end)
-                {
-                    return Err(locate(mismatch()));
+        let mut wanted = Vec::new();
+        if let Key::Original(Some(old)) = expected {
+            let original = &before.nodes[old];
+            if original.name != actual.name {
+                return Err(mismatch());
+            }
+            let change = changes.entries.get(&old);
+            let def = before.settings[old].definition;
+            let updated = after.settings[new].definition;
+            if let Some((source, Change::Replace(_))) = change {
+                check_payload(new, parts.payloads[&source.position].clone())
+                    .map_err(|e| source.error(e))?;
+                continue;
+            }
+            if original.subject != actual.subject {
+                return Err(mismatch());
+            }
+            if matches!(
+                original.subject,
+                Subject::Config {
+                    shape: Shape::Scalar,
+                    ..
                 }
-            } else {
-                check_payload(last, span.clone()).map_err(locate)?;
+            ) {
+                if !scalar_preserved(def, doc.text, updated, output) {
+                    return Err(scalar_mismatch(
+                        changes,
+                        parts,
+                        def.value().map(|v| v.byte_range()),
+                        updated.value().map(|v| v.byte_range()),
+                    ));
+                }
+                continue;
+            }
+
+            if let Some((source, Change::Append(_))) = change {
+                let locate = |e| source.error(e);
+                let (&last, rest) = children.split_last().ok_or_else(|| locate(mismatch()))?;
+                children = rest;
+                let span = &parts.payloads[&source.position];
+                if matches!(def, Definition::Tables) {
+                    if !matches!(after.settings[last].definition, Definition::Table(_))
+                        || after.nodes[last]
+                            .spans
+                            .iter()
+                            .any(|s| s.start < span.start || s.end > span.end)
+                    {
+                        return Err(locate(mismatch()));
+                    }
+                } else {
+                    check_payload(last, span.clone()).map_err(locate)?;
+                }
+            }
+            wanted.extend(
+                before
+                    .children(old)
+                    .iter()
+                    .copied()
+                    .filter(|&id| !changes.deleted(id))
+                    .map(|id| Key::Original(Some(id))),
+            );
+        } else {
+            if let Key::New(id) = expected {
+                let key = &changes.keys[id];
+                if actual.name.as_deref() != Some(key.name) {
+                    return Err(mismatch());
+                }
+                if key.value.is_some() {
+                    check_payload(new, parts.payloads[&key.source.position].clone())
+                        .map_err(|e| key.source.error(e))?;
+                    continue;
+                }
+            }
+            if !matches!(
+                actual.subject,
+                Subject::Config {
+                    shape: Shape::Mapping,
+                    ..
+                }
+            ) {
+                return Err(mismatch());
             }
         }
-        let mut added = Vec::new();
-        for addition in changes.additions_at(Some(old)) {
-            let id =
-                created(&after, children, addition.suffix).map_err(|e| addition.source.error(e))?;
-            added.push(id);
+        wanted.extend(changes.added(expected).iter().copied().map(Key::New));
+        if let Some(first) = &retained {
+            wanted.retain(|&k| first(k).is_some());
+            wanted.sort_unstable_by_key(|&k| first(k));
         }
-        let mut expected: Vec<_> = before
-            .children(old)
-            .iter()
-            .copied()
-            .filter(|&id| retained[id].is_some())
-            .collect();
-        // Removing the earliest declaration of a scattered table can change its traversal position.
-        if doc.format == super::ConfigFormat::Toml {
-            expected.sort_unstable_by_key(|&id| retained[id]);
-        }
-        let actual = children.iter().copied().filter(|id| !added.contains(id));
-        if expected.len() + added.len() != children.len() {
+        if wanted.len() != children.len() {
             return Err(mismatch());
         }
-        pending.extend(expected.into_iter().zip(actual));
+        pending.extend(wanted.into_iter().zip(children.iter().copied()));
     }
     Ok(())
 }
 
-fn created(
-    after: &Occurrences<'_>,
-    children: &[usize],
-    path: &[PathToken],
-) -> Result<usize, IdenteditError> {
-    let Some(PathToken::Key(name)) = path.first() else {
-        return Err(mismatch());
-    };
-    let first = children
-        .iter()
-        .copied()
-        .find(|&i| after.nodes[i].name.as_ref() == Some(name))
-        .ok_or_else(mismatch)?;
-    let mut leaf = first;
-    for token in &path[1..] {
-        let (PathToken::Key(key), &[child]) = (token, after.children(leaf)) else {
-            return Err(mismatch());
+// A scattered table is encountered at its first surviving declaration. At a
+// shared offset, the ordered insertions precede the original declaration there.
+fn first_declarations(
+    before: &Occurrences<'_>,
+    changes: &Changes<'_>,
+    ranks: &BTreeMap<EditPosition, Rank>,
+) -> impl Fn(Key) -> Option<Rank> {
+    let mut added = vec![None; changes.keys.len()];
+    for (id, key) in changes.keys.iter().enumerate().rev() {
+        added[id] = if key.value.is_some() {
+            Some(ranks[&key.source.position])
+        } else {
+            changes
+                .added(Key::New(id))
+                .iter()
+                .filter_map(|&i| added[i])
+                .min()
         };
-        if after.nodes[child].name.as_ref() != Some(key) {
-            return Err(mismatch());
-        }
-        leaf = child;
     }
-    if after.settings[leaf].definition.value().is_none() {
-        return Err(mismatch());
-    }
-    Ok(first)
-}
-
-fn first_declarations(before: &Occurrences<'_>, changes: &Changes) -> Vec<Option<usize>> {
-    // Visit children first. A new declaration can keep an implicit parent alive
-    // at a different position after all its original children disappear.
-    let mut first = vec![None; before.nodes.len()];
+    let mut original = vec![None; before.settings.len()];
     for (id, entry) in before.settings.iter().enumerate().rev() {
-        if matches!(changes.entries.get(&id), Some((_, Change::Delete))) {
+        if changes.deleted(id) {
             continue;
         }
         let own = match entry.definition {
-            Definition::Table(node) | Definition::Entry { node, .. } => Some(node.start_byte()),
+            Definition::Table(node) | Definition::Entry { node, .. } => {
+                Some((node.start_byte(), usize::MAX))
+            }
             Definition::Implicit | Definition::Tables => None,
         };
-        first[id] = own
+        original[id] = own
             .into_iter()
-            .chain(changes.additions_at(Some(id)).map(|a| a.at))
-            .chain(before.children(id).iter().filter_map(|&child| first[child]))
+            .chain(
+                changes
+                    .added(Key::Original(Some(id)))
+                    .iter()
+                    .filter_map(|&i| added[i]),
+            )
+            .chain(
+                before
+                    .children(id)
+                    .iter()
+                    .filter_map(|&child| original[child]),
+            )
             .min();
     }
-    first
+    move |key| match key {
+        Key::Original(id) => id.and_then(|i| original[i]),
+        Key::New(i) => added[i],
+    }
 }
