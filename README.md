@@ -18,7 +18,7 @@ export PATH="$PWD/target/release:$PATH" &&
 identedit preview --help
 ```
 
-Cargo may fetch the [pinned JSON grammar](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) from GitHub at build time. For a persistent install, use `cargo install --locked --path .`.
+Cargo may fetch the [JSON](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) and [Elixir](https://github.com/elixir-lang/tree-sitter-elixir/commit/cb32ccbe17c67037b09e31bf9beb22cdae6ed8e9) grammars from pinned GitHub commits at build time. For a persistent install, use `cargo install --locked --path .`.
 
 For a published version, choose a matching archive and `.sha256` file from [GitHub Releases](https://github.com/isty2e/identedit/releases). Verify the checksum before extracting `identedit` onto your `PATH`. The release archives target x86-64 and ARM64 on Linux (GNU) and macOS. Use the documentation at the same tag as the binary.
 
