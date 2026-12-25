@@ -18,8 +18,26 @@ Let a caller review fixed edits, hand them to another process and reject executi
 - **WHEN** the requested output names a target or an existing entry, including an empty file or a dangling symlink
 - **THEN** planning fails without replacing that entry or changing any target
 
+### Requirement: Check and save the same proposal
+`plan --preview` SHALL accept the same edits as plain `plan`, bind them once and run preview on that fixed plan before publishing it. Use shared locks and release them after checking. Publish that same plan only if the checks succeed. Do not reread the output to produce the [review](../edit-execution/spec.md#requirement-report-a-saved-proposal). The checks do not reserve the targets. Plain `plan` SHALL save without preview.
+
+#### Scenario: A replacement changes after review
+- **WHEN** `plan --preview` checks and saves replacement A, then the caller changes `--text-file` to B
+- **THEN** the review shows A and `apply` with the saved digest installs A on matching targets
+- **AND** a change to a check-only input still prevents application
+
+#### Scenario: Preview fails before saving
+- **WHEN** preview fails, for example because a changed path cannot appear in a requested diff header
+- **THEN** the command does not attempt publication and the JSON error has no `publication` field
+- **AND** the command returns no diff and changes no targets
+
+#### Scenario: Publication fails after a successful check
+- **WHEN** the proposal passes preview but the plan path already exists
+- **THEN** the command preserves that entry, changes no targets and reports `error.publication.published: false` in JSON
+- **AND** the failure includes neither a proposal report nor a diff
+
 ### Requirement: Check hard links before publishing a forward plan
-After composing the whole request and checking for duplicate files, `plan` SHALL require a live hard-link count of one at each resolved path whose final bytes differ, using the same refusal types as execution. It SHALL reject a failed check before attempting publication. Neither the plan nor the source version SHALL bind a link count.
+After composing the whole request and checking for duplicate files, `plan` SHALL require a live hard-link count of one at each resolved path whose final bytes differ, using the same refusal types as execution. For `plan --preview`, the preview check on the locked file satisfies this requirement. `plan` SHALL reject a failed check before attempting publication. Neither the plan nor the source version SHALL bind a link count.
 
 #### Scenario: A move changes a shared destination
 - **WHEN** a move would add text to a file with another hard link, even if its own edit list is empty

@@ -247,6 +247,25 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
         &["write", "--request", "-", "--name", "*"],
         &["write", "--request", "-", "--dry-run"],
         &["plan", "--request", "-", "-o", "plan", "--text", "x"],
+        &[
+            "plan",
+            "--preview",
+            "--request",
+            "-",
+            "-o",
+            "plan",
+            "--diff",
+        ],
+        &[
+            "plan",
+            "--preview",
+            "--request",
+            "-",
+            "-o",
+            "plan",
+            "--color",
+            "never",
+        ],
         &["preview", "--request", "-", "--plan", "saved"],
         &[
             "preview",
@@ -937,6 +956,17 @@ fn lost_output_preserves_the_outcome_without_repeating_effects() {
             "planned",
             true,
         );
+        let reviewed = dir.path().join("reviewed");
+        let reviewed = reviewed.to_str().unwrap();
+        lose_output(
+            &[&["plan", "--preview", "-o", reviewed][..], &append].concat(),
+            "planned",
+            true,
+        );
+        assert_eq!(
+            success(run(&["preview", "--json", "--plan", reviewed]))["would_change"],
+            true
+        );
         assert_eq!(fs::read(path).unwrap(), b"abc");
         let digest = blake3::hash(&fs::read(plan).unwrap()).to_hex();
         lose_output(
@@ -950,8 +980,23 @@ fn lost_output_preserves_the_outcome_without_repeating_effects() {
     }
 }
 
+fn check_saved_review(saved: &Value, path: &str, flags: &[&str]) -> Value {
+    let digest = blake3::hash(&fs::read(path).unwrap()).to_string();
+    assert_eq!(saved["plan_digest"], digest);
+    let preview = ["preview", "--json", "--plan", path, "--expect", &digest];
+    let checked = success(run(&[&preview[..], flags].concat()));
+    assert_eq!(checked["status"], "preview");
+    assert_eq!(checked["source"], "plan");
+    let mut expected = checked.clone();
+    expected.as_object_mut().unwrap().remove("source");
+    expected["status"] = json!("planned");
+    expected["output"] = json!(path);
+    assert_eq!(saved, &expected);
+    checked
+}
+
 #[test]
-fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
+fn fresh_saved_and_combined_reviews_report_the_same_checked_facts_and_plain_diff() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, c, saved] = ["a.py", "b.unknown", "c.txt", "plan"].map(|p| dir.path().join(p));
     fs::write(&a, "class C:\n    def f(self): pass\n").unwrap();
@@ -965,15 +1010,35 @@ fn both_preview_inputs_report_the_same_checked_facts_and_plain_diff() {
     ]}).to_string();
     let path = saved.to_str().unwrap();
     let planned = success(stdin(
-        &["plan", "--json", "--request", "-", "-o", path],
+        &["plan", "--preview", "--json", "--request", "-", "-o", path],
         &request,
     ));
     let digest = planned["plan_digest"].as_str().unwrap();
     let saved_args = ["preview", "--plan", path, "--expect", digest];
     let fresh = ["preview", "--request", "-"];
     let json = success(stdin(&[&fresh[..], &["--json"]].concat(), &request));
-    let checked = success(run(&[&saved_args[..], &["--json"]].concat()));
+    let checked = check_saved_review(&planned, path, &[]);
     assert_eq!(json["file_effects"], checked["file_effects"]);
+
+    let brief = dir.path().join("brief");
+    let brief = brief.to_str().unwrap();
+    let suppressed = success(stdin(
+        &[
+            "plan",
+            "--preview",
+            "--json",
+            "--no-diff",
+            "--request",
+            "-",
+            "-o",
+            brief,
+        ],
+        &request,
+    ));
+    check_saved_review(&suppressed, brief, &["--no-diff"]);
+    assert!(suppressed.get("diff").is_none());
+    assert_eq!(suppressed["file_effects"], checked["file_effects"]);
+
     for (args, expected) in [(&fresh[..], &json), (&saved_args[..], &checked)] {
         let suppressed = success(stdin(&[args, &["--json", "--no-diff"]].concat(), &request));
         assert!(suppressed.get("diff").is_none());
@@ -1052,12 +1117,21 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
         body.to_str().unwrap(),
     ];
     let preview = || success(run(&[&["preview", "--json"][..], &edit].concat()));
-    let save = |path: &str| success(run(&[&["plan", "--json", "-o", path][..], &edit].concat()));
+    let save = |path: &str| {
+        success(run(&[
+            &["plan", "--preview", "--json", "-o", path][..],
+            &edit,
+        ]
+        .concat()))
+    };
     fs::write(&body, "${1}1").unwrap();
     let original = preview();
     let published = save(saved);
     fs::write(&body, "${1}2").unwrap();
     assert_ne!(preview()["diff"], original["diff"]);
+    let digest = published["plan_digest"].as_str().unwrap();
+    check_saved_review(&published, saved, &[]);
+    assert_eq!(published["diff"], original["diff"]);
     let second = save(other.to_str().unwrap());
     let reviewed = run(&["preview", "--plan", saved, "--diff", "--color", "never"]);
     assert!(reviewed.status.success());
@@ -1066,8 +1140,12 @@ fn review_identifies_the_supplied_bytes_even_if_a_different_plan_would_also_appl
         original["diff"]["text"].as_str().unwrap().as_bytes()
     );
     let stderr = String::from_utf8(reviewed.stderr).unwrap();
-    let digest = stderr.trim().strip_prefix("plan_digest=").unwrap();
-    assert_eq!(published["plan_digest"], digest);
+    assert_eq!(stderr.trim(), format!("plan_digest={digest}"));
+
+    success(run(&["apply", "--json", saved, "--expect", digest]));
+    assert_eq!(fs::read_to_string(file).unwrap(), "def f(): return 'v1'");
+    fs::write(file, initial).unwrap();
+
     let expected = "def f(): return 'v2'";
     success(run(&[&["write", "--json"][..], &edit].concat()));
     assert_eq!(fs::read_to_string(file).unwrap(), expected);

@@ -42,7 +42,8 @@ model {
     result = exchange "Edit result" {
       summary "planned | preview | committed | failure"
       description """
-        - `Planned(PublishedPlan)`
+        - `Planned(PublishedPlan)` for plain `plan`
+        - `Planned { output, plan_digest, would_change, report }` for `plan --preview`
         - `Preview { source: request, would_change, report }`
         - `Preview { source: plan, plan_digest, would_change, report }`
         - `Committed { changed, report, inverse: PublishedPlan? }` for write
@@ -50,7 +51,7 @@ model {
         - `PublishedPlan = { output, plan_digest }`
         - `Failed(Failure)`
 
-        With `--json` return `status` and the variant fields at the top level. A planned result has `output` and `plan_digest`. A preview identifies the artifact only when it reads a saved plan. Only apply returns a committed `plan_digest` at the top level. For preview or commit use `change_count > 0` for the phase's flag. Include `inverse` on commit exactly when requested, even on a no-op or suppressed diff. It identifies the inverse, not the forward plan. Discovery returns a separate read result.
+        With `--json` return `status` and the variant fields at the top level. `plan --preview` adds the checked proposal to the save receipt. Only `preview` has a `source` field; it includes a digest only for a saved input. Only apply returns a committed `plan_digest` at the top level. For preview or commit use `change_count > 0` for the phase's flag. Include `inverse` on commit exactly when requested, even on a no-op or suppressed diff. It identifies the inverse, not the forward plan. Discovery returns a separate read result.
       """
     }
 
@@ -65,7 +66,7 @@ model {
         - `change_count: Count`
         - `diff: { text }?`
 
-        `Receipt` supplies the same ordered rows for preview, immediate and saved commits and inverses. `--json` includes the version fields shown in [[view:reverse-edit]]. Default text in `crates/guarded/src/execute/text.rs` names one file on the outcome line or summarizes the batch and lists every source. Distinguish unchanged from check only. Label the reviewed or applied digest separately from any saved inverse path and digest. Count all rows and the subset with different bytes. Keep individual ranges, origins and move roles in [[plans.text]]. A file version does not identify a selection or establish freshness at delivery.
+        `EffectReport` supplies the same counts and ordered rows for `plan --preview`, preview, immediate and saved commits and inverses. The CLI keeps one top-level status. In text, the saved path and digest precede the preview summary. `--json` includes the version fields shown in [[view:reverse-edit]]. Default text in `crates/guarded/src/execute/text.rs` names one file on the outcome line or summarizes the batch and lists every source. Distinguish unchanged from check only. Label the reviewed or applied digest separately from any saved inverse path and digest. Count all rows and the subset with different bytes. Keep individual ranges, origins and move roles in [[plans.text]]. A file version does not identify a selection or establish freshness at delivery.
 
         Append the complete uncolored diff to the default text or return it in `diff.text` in JSON. Use only the checked buffers and header paths from [[execution.preflight]]. A requested header must be representable before execution can succeed. Suppressing it leaves all other fields intact. A move can leave the bytes unchanged and produce no hunks. `preview --diff` sends only diff bytes to stdout. On stderr identify any saved input digest and summarize files with findings or unavailable checks.
       """
@@ -119,9 +120,9 @@ model {
     }
 
     observe -> facts "per-file diagnostics"
-    facts -> render "preview / commit"
+    facts -> render "checked effects"
     render -> result "one status"
-    result -> report "preview or commit"
+    result -> report "includes review or commit"
     result -> error "failure only"
     report -> coverage "structural files"
     error -> diagnostic "cause"

@@ -15,7 +15,7 @@ With Rust 1.90 or newer and Cargo installed, run this from the repository root:
 ```bash
 cargo build --release --locked &&
 export PATH="$PWD/target/release:$PATH" &&
-identedit preview --help
+identedit write --help
 ```
 
 Cargo may fetch the [JSON](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) and [Elixir](https://github.com/elixir-lang/tree-sitter-elixir/commit/cb32ccbe17c67037b09e31bf9beb22cdae6ed8e9) grammars from pinned GitHub commits at build time. For a persistent install, use `cargo install --locked --path .`.
@@ -24,7 +24,9 @@ For a published version, choose a matching archive and `.sha256` file from [GitH
 
 ## Try an edit
 
-All five commands print text by default, even through a pipe. Add `--json` to the command when a script needs the result. For a patch alone, use `preview --diff --color never`.
+Use `write` to commit a single edit or `write --request edits.json` to commit [a batch across files](skills/identedit/references/protocol.md#requests) in one call. You don’t need a saved plan, `jq` or an undo file.
+
+All five commands print text by default, even through a pipe. Add `--json` when a script needs the result.
 
 Run these examples in the same Bash session. Start with two files in a new directory:
 
@@ -35,14 +37,7 @@ printf '{"server":{"port":8000}}\n' > settings.json &&
 identedit read client.py settings.json --lines 1-2
 ```
 
-`preview` shows what would change. `write` commits immediately. Here `--current` asks for a fresh, unique match each time. The regex searches just the selected function, including any comments and strings in it.
-
-```bash
-identedit preview client.py --current --kind function_definition --name timeout \
-  --scoped-regex 'return 10' --text 'return 30'
-```
-
-If that’s the change you want and a fresh lookup is appropriate:
+Here each `write` uses `--current` to find a unique match at edit time. The regex searches just the selected function, including any comments and strings in it. To try either edit without saving anything, substitute `preview` for `write`. For a patch alone, add `--diff --color never` to `preview`.
 
 ```bash
 identedit write client.py --current --kind function_definition --name timeout \
@@ -54,28 +49,30 @@ A successful write reports `committed` before the diff. Repeating the **port ass
 
 ## Apply exactly what you reviewed
 
-A direct preview doesn’t reserve the files or freeze the replacement text. To review a fixed change, save a plan first. This example uses `jq` to copy the version from a read and the digest from the save receipt. Keep both receipts and plans private: they can contain source text.
+A `write` after `preview` reads the request and replacement text again. Even `--base` pins only the target version, not the contents of `--text-file`.
+
+Use `plan --preview` to check and save the same edits. Choose a new plan path and keep the plan and receipt private: both can contain source text. This example uses `jq` to copy the version from a read and show the review.
 
 ```bash
 identedit read client.py --lines 2 --json > page.json &&
 base=$(jq -er '.files[0].base' page.json) &&
-identedit plan --json client.py --base "$base" --lines 2 \
-  --replace --text '    return 45' -o timeout.plan > saved.json &&
-digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
-identedit preview --plan timeout.plan --expect "$digest"
+identedit plan --preview --json client.py --base "$base" --lines 2 \
+  --replace --text '    return 45' -o timeout.plan > review.json &&
+digest=$(jq -er 'select(.status == "planned") | .plan_digest' review.json) &&
+jq -r '.file_effects[], .diff.text' review.json
 ```
 
-Review the paths and the diff. The `base` covers the resolved path and **all** file bytes, even outside line 2. The digest identifies the exact plan bytes. To commit and save an undo plan:
+Review the paths and the diff before continuing. The `base` covers the resolved path and **all** file bytes, even outside line 2. `apply` verifies the exact plan bytes against the saved digest and checks the targets again. To commit and optionally save an undo plan:
 
 ```bash
-identedit apply timeout.plan --expect "$digest" --save-inverse undo.plan
+identedit apply timeout.plan --expect "$digest" --no-diff --save-inverse undo.plan
 ```
 
 For undo, keep the digest on the `inverse:` line (`inverse.plan_digest` in JSON). Choose new paths for both plans. Identedit won’t overwrite an existing plan. See the [multi-file walkthrough](skills/identedit/references/transactions.md#review-a-batch) to edit a line and a function, check a binary dependency, undo both edits and test a stale refusal.
 
 [Copy `file` and `base` from `read --json`](skills/identedit/references/protocol.md#file-names) without converting the path to a string. [Diff headers](skills/identedit/references/protocol.md#diff-output) use the first path you supply for each changed file.
 
-Use `--no-diff` with `preview`, `write` or `apply` if any of those paths isn’t Unicode, contains an ASCII control character or starts or ends with an ASCII space or double quote. This omits the diff for **every file** in the batch.
+Use `--no-diff` with `preview`, `plan --preview`, `write` or `apply` if any of those paths isn’t Unicode, contains an ASCII control character or starts or ends with an ASCII space or double quote. This hides the diff for **every file** in the batch. Check the edits separately.
 
 If two names are hard links to one file, replacing just one would separate them. Identedit [checks for a single hard link](skills/identedit/references/transactions.md#what-the-transaction-protects) before changing a file, including during undo.
 

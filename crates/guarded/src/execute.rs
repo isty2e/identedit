@@ -67,11 +67,17 @@ struct FileEffect<'a> {
 pub(crate) struct Receipt<'a> {
     #[serde(flatten)]
     outcome: Outcome<'a>,
+    #[serde(flatten)]
+    report: EffectReport<'a>,
+    #[serde(skip)]
+    pub(crate) text: Vec<TextPreview<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct EffectReport<'a> {
     checked_files: usize,
     file_effects: Vec<FileEffect<'a>>,
     change_count: usize,
-    #[serde(skip)]
-    pub(crate) text: Vec<TextPreview<'a>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -224,7 +230,14 @@ pub(crate) fn execute<'a>(
     execute_with_hook(plan, mode, include_diff, |_, _| Ok(()))
 }
 
-impl Receipt<'_> {
+impl<'a> Receipt<'a> {
+    pub(crate) fn into_preview(self) -> (bool, EffectReport<'a>) {
+        let Outcome::Preview { would_change } = self.outcome else {
+            unreachable!("only a preview can accompany a forward plan")
+        };
+        (would_change, self.report)
+    }
+
     pub(crate) fn render_diff(&self, color: ColorMode) -> String {
         self.file_diffs(color).collect()
     }
@@ -343,9 +356,11 @@ fn execute_with_hook<'a>(
     let text = text_previews(checked);
     Ok(Receipt {
         outcome,
-        checked_files: file_effects.len(),
-        file_effects,
-        change_count,
+        report: EffectReport {
+            checked_files: file_effects.len(),
+            file_effects,
+            change_count,
+        },
         text,
     })
 }

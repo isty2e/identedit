@@ -13,10 +13,11 @@ use identedit_guarded::{Command, Output};
     about = "Read and edit files with explicit version checks"
 )]
 #[command(
-    after_help = "Each command prints text by default. Use --json on the command for machine-readable output.
-Preview and write accept the same edits. For review across commands, save a plan,
-preview --plan PATH, then apply PATH --expect DIGEST. Exit 3 means output failed;
-inspect targets and saved artifacts before retrying an edit."
+    after_help = "Use write for one edit or write --request edits.json for a batch. No plan is required.
+Use preview to check without saving. To apply the exact edits you review, run
+plan --preview -o PATH with your edits, then apply PATH --expect DIGEST.
+Each command prints text by default. Use --json for machine-readable output.
+Exit 3 means output failed; inspect targets and saved artifacts before retrying an edit."
 )]
 struct Cli {
     #[command(subcommand)]
