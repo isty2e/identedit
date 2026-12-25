@@ -3,6 +3,9 @@ members = ["crates/common", "crates/guarded"]
 default-members = [".", "crates/common", "crates/guarded"]
 resolver = "3"
 
+[patch.crates-io]
+tree-sitter-rust = { path = "crates/tree-sitter-rust" }
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.90"

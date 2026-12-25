@@ -26,6 +26,7 @@ reference
 .tickets/
 .claude
 .gitattributes
+!/crates/tree-sitter-rust/.gitattributes
 scripts
 AGENTS.md
 CLAUDE.md

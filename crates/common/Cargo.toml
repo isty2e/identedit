@@ -43,7 +43,8 @@ tree-sitter-ruby = "0.23.1"
 tree-sitter-sequel = "0.3.11"
 tree-sitter-scss = "1.0.0"
 tree-sitter-swift = "0.7.1"
-tree-sitter-rust = "0.24.2"
+# Keep cargo update from selecting an unpatched release over the workspace patch.
+tree-sitter-rust = "=0.24.2"
 tree-sitter-toml = { package = "tree-sitter-toml-ng", version = "0.7.0" }
 tree-sitter-typescript = "0.23.2"
 tree-sitter-xml = "0.7.0"
