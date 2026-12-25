@@ -35,10 +35,6 @@ fn positive_exponents_keep_exact_entry_and_value_spans_without_materializing_num
         };
         let preview = run("preview");
         assert_eq!(fs::read_to_string(path).unwrap(), before);
-        assert_eq!(
-            preview["locations"]["entries"][0]["span"],
-            json!({"start":start,"end":end})
-        );
         let receipt = run("write");
         assert_eq!(receipt["diff"], preview["diff"]);
         assert_eq!(receipt["file_effects"][0]["diagnostics"]["total"], 0);

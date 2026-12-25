@@ -17,7 +17,7 @@ fn rejected(output: std::process::Output, kind: &str) -> Value {
     let mut result = failure(output);
     assert_eq!(result["status"], "rejected", "{result}");
     assert_eq!(result["error"]["type"], kind, "{result}");
-    for field in ["diff", "file_effects", "locations", "changed", "inverse"] {
+    for field in ["diff", "file_effects", "changed", "inverse"] {
         assert!(result.get(field).is_none(), "{result}");
     }
     result["error"].take()
@@ -76,7 +76,10 @@ fn apply_returns_resource_busy_when_lock_is_already_held() {
     drop(reader);
     let committed = success(apply());
     fs2::FileExt::unlock(&lock).unwrap();
-    assert_eq!(committed["file_effects"], checked["file_effects"]);
+    assert_eq!(
+        common::effects_without_base(&committed),
+        common::effects_without_base(&checked)
+    );
     assert_eq!(fs::read(&a).unwrap(), b"one!");
     assert_eq!(fs::read(&b).unwrap(), b"two!");
     success(run_identedit(&[

@@ -60,7 +60,7 @@ digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
 identedit preview --plan edit.plan --expect "$digest"
 ```
 
-Inspect `file_effects`, `diff.text`, diagnostics and the surrounding source. `preview --diff --color never` shows only the diff on stdout, with warnings and any plan digest on stderr. Preview doesn’t reserve a write. If the proposal is acceptable:
+Check `file_effects`, diagnostics and `diff.text` against the surrounding source. Successful edits don’t list individual input ranges or regex match counts. Use `--no-diff` only for changes you’ve reviewed or checked separately. `preview --diff --color never` prints just the patch on stdout, with warnings and any plan digest on stderr. Preview doesn’t reserve a write. If you accept the changes:
 
 ```bash
 identedit apply edit.plan --expect "$digest" --save-inverse undo.plan > result.json &&
@@ -68,6 +68,8 @@ jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result
 ```
 
 `changed: false` means a successful no-op. A finding or unavailable syntax check does **not** prevent a commit. Only structural edits request diagnostics. Verify placement and run the relevant project checks. Correct a bad result or [review the inverse](references/transactions.md#undo-and-redo) with `inverse.plan_digest`, not the forward digest. Don’t repeat a committed edit.
+
+Batch known edits. For a later edit, each JSON `file_effects` row gives the file’s `input_base` on preview or `result_base` on commit. If the target may have moved, [read it under `--base` first](references/transactions.md#continue-from-a-file-version). Don’t pair a new token with old coordinates.
 
 ## Handle failure
 

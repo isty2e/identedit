@@ -35,7 +35,7 @@ model {
         - `inputs: NonEmpty<(InputId, editCountsByFile)>`
         - `sources: NonEmpty<PlannedSource>`
 
-        Capture edit counts before routing moves. The loader checks every file and edit position against this table. Receipts derive [[requests.origin]] from those indices without reading the requests. Retain every check, but no selectors, regex programs, `current` or live locks. This same logical value is the output of immediate planning.
+        Capture edit counts before routing moves. The loader checks every file and edit position against this table. Retain [[requests.origin]] for attribution without rereading requests. Retain every check, but no selectors, regex programs, `current` or live locks. This same logical value is the output of immediate planning.
       """
     }
 
@@ -44,7 +44,7 @@ model {
       description """
         [[execution.preflight]] supplies locked snapshots. The renderer checks the same bindings, versions and result digests with or without inversion. For a requested inverse, pair each splice with its output span and the bytes it replaced during that same render.
 
-        Derive the reverse base token from the bound path and proposed bytes, and the result digest from the original bytes. Unchanged text keeps its reporting scope and inverse locations. A check contributes a check without retaining its bytes.
+        Derive the reverse base token from the bound path and proposed bytes, and the result digest from the original bytes. Unchanged text keeps its reporting scope and ordered inverse edits. A check contributes a check without retaining its bytes.
 
         Build one [[plans.fixed]] from all resolved paths, keeping the input table and every operand binding. Inverting again on the complete result recovers the ordered forward splices, origins and roles, but need not reproduce the serialized bytes.
 
@@ -60,7 +60,7 @@ model {
         - `base: BaseToken`
         - `action: CheckOnly | Text(TextEffect)`
 
-        One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and locations. Line and code moves contribute text splices.
+        One entry per original file. Keep all bindings in request order at each path. Display the first spelling; verify every spelling. Include check origins and equal-value assignments. Unchanged text keeps its reporting scope and splices. Line and code moves contribute text splices.
       """
     }
 

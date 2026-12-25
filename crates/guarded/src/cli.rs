@@ -58,6 +58,9 @@ fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
     })
 }
 
+const NO_DIFF_HELP: &str = "Omit only the diff. Use for changes reviewed separately or paths that cannot appear in diff headers. \
+    Receipts report file effects and versions, not individual input ranges or regex match counts.";
+
 #[derive(Debug, clap::Args)]
 pub struct CommitOptions {
     /// Save a private undo plan at a new path (./- for a file named -).
@@ -66,9 +69,7 @@ pub struct CommitOptions {
     /// leave the plan in place. Check error.publication before retrying.
     #[arg(long, value_name = "PATH", value_parser = plan_output())]
     save_inverse: Option<PathBuf>,
-    /// Omit the diff for the entire batch. Keep file effects, diagnostics and locations.
-    /// Use this for non-Unicode names and other paths that cannot appear in diff headers.
-    #[arg(long)]
+    #[arg(long, help = NO_DIFF_HELP)]
     no_diff: bool,
 }
 
@@ -103,9 +104,7 @@ or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current
         /// Colorize --diff output (default: auto).
         #[arg(long, value_enum, value_name = "WHEN")]
         color: Option<ColorMode>,
-        /// Omit the diff for the entire batch. Keep file effects, diagnostics and locations.
-        /// Use this for non-Unicode names and other paths that cannot appear in diff headers.
-        #[arg(long)]
+        #[arg(long, help = NO_DIFF_HELP)]
         no_diff: bool,
     },
     /// Commit one flag edit or a batch of --request inputs now. Findings do not prevent writes.

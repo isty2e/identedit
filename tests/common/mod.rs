@@ -28,6 +28,20 @@ pub fn failure(output: Output) -> Value {
     response
 }
 
+pub fn effects_without_base(receipt: &Value) -> Value {
+    let (key, other) = match receipt["status"].as_str() {
+        Some("preview") => ("input_base", "result_base"),
+        Some("committed") => ("result_base", "input_base"),
+        _ => panic!("expected an edit receipt: {receipt}"),
+    };
+    let mut rows = receipt["file_effects"].clone();
+    for row in rows.as_array_mut().unwrap() {
+        assert!(row[key].is_string() && row.get(other).is_none(), "{row}");
+        row.as_object_mut().unwrap().remove(key);
+    }
+    rows
+}
+
 pub fn read_file(path: &str, options: &[&str]) -> Value {
     let mut response = success(run_identedit(
         &[&["read", "--json", path][..], options].concat(),

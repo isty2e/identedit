@@ -20,8 +20,7 @@ fn syntax_text<'a>(source: &'a str, node: &Value) -> &'a str {
     &source[listed_span(source, node)]
 }
 
-fn replace(source: &str, file: &Value, node: &Value, replacement: &str) -> Value {
-    let span = listed_span(source, node);
+fn replace(file: &Value, node: &Value, replacement: &str) -> Value {
     let receipt = success(run_identedit_with_stdin(
         &[
             "write",
@@ -38,10 +37,6 @@ fn replace(source: &str, file: &Value, node: &Value, replacement: &str) -> Value
     ));
     assert_eq!(receipt["status"], "committed");
     assert_eq!(receipt["changed"], true, "{}", file["file"]);
-    assert_eq!(
-        receipt["locations"]["entries"][0]["span"],
-        json!({"start":span.start, "end":span.end})
-    );
     receipt
 }
 
@@ -73,7 +68,6 @@ fn check_fixture(
         .find(|node| node["subject"]["kind"] == kind && syntax_text(&source, node).contains(old))
         .unwrap_or_else(|| panic!("{name}: {kind} containing {old}"));
     let receipt = replace(
-        &source,
         &file,
         node,
         &syntax_text(&source, node).replacen(old, new, 1),
@@ -560,7 +554,7 @@ fn filtered_references_replace_one_definition_and_report_invalid_results() {
             assert_eq!(node["subject"]["kind"], kind);
 
             let updated = definition.replace("n + 1", expression);
-            let receipt = replace(&source, &file, node, &updated);
+            let receipt = replace(&file, node, &updated);
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
                 source.replace("n + 1", expression),
@@ -737,7 +731,7 @@ fn references_count_the_bom_and_keep_unedited_line_endings() {
             .unwrap_or_else(|| panic!("{ext}"));
         let text = syntax_text(&source, node);
         assert!(!text.starts_with('\u{feff}'), "{ext}");
-        replace(&source, &file, node, &text.replacen(token, "updated", 1));
+        replace(&file, node, &text.replacen(token, "updated", 1));
         let offset = listed_span(&source, node).start;
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -1020,7 +1014,7 @@ fn headers_can_switch_dialects_and_report_joint_rejection_without_a_spurious_spa
     ] {
         fs::write(path, before).unwrap();
         let file = read_file(path, &["--list", "--kind", "translation_unit"]);
-        let receipt = replace(before, &file, &file["nodes"][0], after);
+        let receipt = replace(&file, &file["nodes"][0], after);
         let row = &receipt["file_effects"][0];
         assert_eq!(row["grammar"], "c_or_cpp");
         assert_eq!(
@@ -1255,12 +1249,7 @@ fn filtered_edits_preserve_module_syntax_and_literal_line_endings() {
             assert_eq!(file["nodes"][0]["name"], "View");
         }
         let node = &file["nodes"][0];
-        let receipt = replace(
-            source,
-            &file,
-            node,
-            &syntax_text(source, node).replace(old, new),
-        );
+        let receipt = replace(&file, node, &syntax_text(source, node).replace(old, new));
         let diagnostics = &receipt["file_effects"][0]["diagnostics"];
         assert_eq!(diagnostics["status"], "checked", "{suffix}");
         assert_eq!(diagnostics["total"], 0, "{suffix}: {diagnostics}");
@@ -1310,7 +1299,7 @@ fn duplicates_with_identical_source_have_independently_editable_references() {
         let selected = nodes.last().unwrap();
         assert_ne!(nodes[0]["reference"], selected["reference"], "{name}");
         let replacement = syntax_text(&source, selected).replacen(token, "updated", 1);
-        replace(&source, &page, selected, &replacement);
+        replace(&page, selected, &replacement);
         let mut expected = source.clone();
         let start = source.rfind(token).unwrap();
         expected.replace_range(start..start + token.len(), "updated");

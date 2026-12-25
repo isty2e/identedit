@@ -79,7 +79,10 @@ fn base_only_does_not_decode_binary_input() {
         json!({"version":1,"files":[{"file":name,"base":base["files"][0]["base"],"edits":[]}]});
     let receipt = write_json(&request);
     assert_eq!(receipt["changed"], false);
-    assert_eq!(receipt["locations"]["total"], 0);
+    assert_eq!(
+        receipt["file_effects"][0]["result_base"],
+        base["files"][0]["base"]
+    );
 
     let error = rejected(
         json!({"version":1,"files":[{"file":name,"base":"current","edits":[
@@ -169,7 +172,7 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
         assert_eq!(receipt["status"], "committed");
         assert_eq!(receipt["checked_files"], 3);
         assert_eq!(
-            receipt["file_effects"],
+            common::effects_without_base(&receipt),
             json!([
                 {"file":a,"effect":"different_bytes","scope":"out_of_scope"},
                 {"file":b,"effect":"different_bytes","scope":"out_of_scope"},
@@ -177,14 +180,6 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
             ])
         );
         assert_eq!(receipt["change_count"], 2);
-        let locations = &receipt["locations"]["entries"];
-        let first = usize::from(swapped);
-        for (i, input, file) in [(0, first, 0), (1, 1 - first, 1), (2, 1 - first, 0)] {
-            assert_eq!(
-                locations[i]["origin"],
-                json!({"input":input,"pointer":format!("/files/{file}/edits/0")})
-            );
-        }
         let diff = receipt["diff"]["text"].as_str().unwrap();
         assert!(diff.contains("+A\n") && diff.contains("+B\n"));
         let verify = || {
@@ -207,7 +202,11 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
             );
             assert_eq!(applied, receipt);
             assert_eq!(preview["would_change"], applied["changed"]);
-            for field in ["checked_files", "change_count", "locations", "diff"] {
+            assert_eq!(
+                common::effects_without_base(&preview),
+                common::effects_without_base(&applied)
+            );
+            for field in ["checked_files", "change_count", "diff"] {
                 assert_eq!(preview[field], applied[field]);
             }
             verify();
@@ -216,62 +215,44 @@ fn repeated_inputs_bind_original_lines_once_per_path() {
 }
 
 #[test]
-fn the_location_limit_does_not_hide_file_effects() {
+fn large_batches_return_a_version_for_every_no_op_and_check() {
     let dir = tempfile::tempdir().unwrap();
     let files: Vec<_> = (0..17)
         .map(|i| dir.path().join(format!("{i:02}")))
         .collect();
-    let original = "x\n".repeat(16);
+    let original = "x\n";
     for file in &files {
-        fs::write(file, &original).unwrap();
+        fs::write(file, original).unwrap();
     }
     let mut args = vec!["--base-only"];
     args.extend(files.iter().map(|p| p.to_str().unwrap()));
     let page = read(&args);
-    let replace = |n: usize| json!({"target":{"lines":[n,n]},"op":{"type":"replace","text":"x"}});
-    for edited in [1, 2] {
-        let mut requests = Vec::new();
-        let mut effects = Vec::new();
-        for (i, file) in files.iter().enumerate() {
-            let edits: Vec<_> = if i == 0 {
-                (1..=16).rev().map(replace).collect()
-            } else if i == edited {
-                vec![replace(1)]
-            } else {
-                vec![]
-            };
-            let effect = if edits.is_empty() {
-                "check_only"
-            } else {
-                "same_bytes"
-            };
-            effects.push(json!({"file":file,"effect":effect,"scope":"out_of_scope"}));
-            requests.push(json!({"file":file,"base":page["files"][i]["base"],"edits":edits}));
-        }
-        let receipt = plan::receipt(run_identedit_with_stdin(
-            &["write", "--request", "-", "--no-diff"],
-            &json!({"version":1,"files":requests}).to_string(),
-        ));
-        assert_eq!(receipt["file_effects"], json!(effects));
-        assert_eq!(receipt["checked_files"], 17);
-        assert_eq!(receipt["change_count"], 0);
-        assert_eq!(receipt["changed"], false);
-        let locations = &receipt["locations"];
-        assert_eq!(locations["total"], 17);
-        assert_eq!(locations["omitted"], 1);
-        let entries = locations["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 16);
-        for (i, entry) in entries.iter().enumerate() {
-            assert_eq!(entry["file"], json!(files[0]));
-            assert_eq!(
-                entry["origin"]["pointer"],
-                format!("/files/0/edits/{}", 15 - i)
-            );
-            assert_eq!(entry["span"]["start"], 2 * i);
-        }
-        for file in &files {
-            assert_eq!(fs::read(file).unwrap(), original.as_bytes());
-        }
+    let mut requests = Vec::new();
+    let mut effects = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let base = &page["files"][i]["base"];
+        let (edits, effect) = if i % 2 == 0 {
+            (
+                json!([{"target":{"lines":[1,1]},"op":{"type":"replace","text":"x"}}]),
+                "same_bytes",
+            )
+        } else {
+            (json!([]), "check_only")
+        };
+        effects
+            .push(json!({"file":file,"effect":effect,"scope":"out_of_scope","result_base":base}));
+        requests.push(json!({"file":file,"base":base,"edits":edits}));
+    }
+    let receipt = plan::receipt(run_identedit_with_stdin(
+        &["write", "--request", "-", "--no-diff"],
+        &json!({"version":1,"files":requests}).to_string(),
+    ));
+    assert_eq!(receipt["file_effects"], json!(effects));
+    assert_eq!(receipt["checked_files"], files.len());
+    assert_eq!(receipt["change_count"], 0);
+    assert_eq!(receipt["changed"], false);
+    for file in &files {
+        assert_eq!(fs::read(file).unwrap(), original.as_bytes());
     }
 }
 
@@ -332,7 +313,7 @@ fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
 }
 
 #[test]
-fn write_uses_the_read_version_and_the_original_request_positions() {
+fn write_uses_the_read_version_and_returns_a_guard_for_the_next_edit() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source");
     fs::write(&file, "a\nb\nc\n").unwrap();
@@ -346,14 +327,18 @@ fn write_uses_the_read_version_and_the_original_request_positions() {
     ]}]});
     let result = write_json(&request);
     assert_eq!(result["changed"], true);
-    assert_eq!(
-        result["locations"]["entries"][0]["origin"],
-        json!({"input":0,"pointer":"/files/0/edits/1"})
-    );
     assert!(result["diff"]["text"].as_str().unwrap().contains("+z\n"));
     assert_eq!(fs::read(&file).unwrap(), b"a\nz\nc\n");
     assert_eq!(rejected(request)["type"], "precondition_failed");
-    assert_eq!(fs::read(&file).unwrap(), b"a\nz\nc\n");
+    let base = result["file_effects"][0]["result_base"].as_str().unwrap();
+    let current = read(&[file.to_str().unwrap(), "--base", base, "--lines", "2"]);
+    assert_eq!(current["files"][0]["lines"], json!(["z"]));
+    fs::write(&file, "a\nexternal\nc\n").unwrap();
+    let next = json!({"version":1,"files":[{"file":file,"base":base,"edits":[
+        {"target":{"lines":[2,2]},"op":{"type":"delete"}}
+    ]}]});
+    assert_eq!(rejected(next)["type"], "precondition_failed");
+    assert_eq!(fs::read(&file).unwrap(), b"a\nexternal\nc\n");
 }
 
 #[test]
@@ -472,7 +457,7 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
         );
         assert_eq!(fs::read(&file).unwrap(), b"a\r\nb");
     }
-    for (flags, offset, result) in [
+    for (flags, result) in [
         (
             &[
                 "--current",
@@ -481,7 +466,6 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
                 "--insert-before",
                 "--empty-text",
             ][..],
-            3,
             "a\r\n\r\nb",
         ),
         (
@@ -493,7 +477,6 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
                 "--insert-after",
                 "--empty-text",
             ],
-            4,
             "a\r\nb\r\n\r\n",
         ),
         (
@@ -506,7 +489,6 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
                 "--text",
                 "first",
             ][..],
-            0,
             "first\r\na\r\nb",
         ),
         (
@@ -518,23 +500,16 @@ fn anchored_numbered_and_literal_insertions_use_different_separator_rules() {
                 "--text",
                 "last",
             ],
-            4,
             "a\r\nb\r\nlast",
         ),
         (
             &["--current", "--boundary", "end", "--insert", "--text=-last"],
-            4,
             "a\r\nb-last",
         ),
     ] {
         fs::write(&file, "a\r\nb").unwrap();
         let output = run_identedit(&[&["write", name][..], flags].concat());
         assert!(output.status.success(), "{output:?}");
-        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            receipt["locations"]["entries"][0]["span"],
-            json!({"start":offset,"end":offset})
-        );
         assert_eq!(fs::read(&file).unwrap(), result.as_bytes());
     }
 }

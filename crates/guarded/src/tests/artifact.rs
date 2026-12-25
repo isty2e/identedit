@@ -24,13 +24,10 @@ fn saved_plan_retains_origins_and_utf8_byte_spans() {
 
     let receipt = serde_json::to_value(execute(&loaded.plan, Mode::Commit).unwrap()).unwrap();
     assert_eq!(receipt["checked_files"], 2);
-    let locations = &receipt["locations"]["entries"];
-    assert_eq!(locations[0]["origin"]["input"], 1);
-    assert_eq!(
-        locations[1]["origin"],
-        json!({"input":0,"pointer":"/files/0/edits/0"})
-    );
-    assert_eq!(locations[1]["span"], json!({"start":3,"end":3}));
+    let splices = loaded.plan.source(&file.canonicalize().unwrap()).splices();
+    assert_eq!(splices[0].origin(), Origin::new(1, "/files/0/edits/0"));
+    assert_eq!(splices[1].origin(), Origin::new(0, "/files/0/edits/0"));
+    assert_eq!(splices[1].span, Span { start: 3, end: 3 });
     assert_eq!(fs::read_to_string(file).unwrap(), "changed\n\n");
     assert_eq!(fs::read(binary).unwrap(), [0xff]);
 }

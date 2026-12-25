@@ -41,7 +41,7 @@ fn equal_json_values_can_still_change_bytes() {
     ] {
         let result = super::plan::receipt(run_identedit(args));
         assert_eq!(
-            result["file_effects"],
+            super::common::effects_without_base(&result),
             json!([{
                 "file":file,"effect":"different_bytes","scope":"structural","provider":"json","grammar":"bundled",
                 "diagnostics":{"status":"checked","total":0,"omitted":0,"entries":[]}

@@ -65,7 +65,6 @@ fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
             "--text",
             &body,
         ]));
-        assert_eq!(write["locations"]["entries"][0]["span"], *span);
         assert_eq!(write["diff"], preview["diff"]);
         assert_eq!(
             fs::read_to_string(file).unwrap(),
@@ -211,9 +210,11 @@ fn a_displayed_name_can_match_another_method_as_a_glob() {
         &["preview", "--request", "-"],
         &request.to_string(),
     ));
-    assert_eq!(
-        preview["locations"]["entries"][0]["span"],
-        other["spans"][0]
+    assert!(
+        preview["diff"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("+class C { [Symbol.iterator]() {}  }\n")
     );
 
     success(run_identedit(&[
