@@ -108,6 +108,7 @@ fn only_the_selected_entry_and_operation_determine_the_effect() {
             {"input":0,"pointer":"/files/0/edits/1"}
         ])
     );
+    assert!(clash["message"].as_str().unwrap().contains("final state"));
     for bad in [
         json!({"selector":{"kind":"pair","name":"side.port"}}),
         json!({"config_path":{"path":"services[0].side"}}),
@@ -279,7 +280,7 @@ fn yaml_path_rejection_does_not_publish_or_commit_a_mixed_batch() {
     let [settings, yaml, plan] = ["a.json", "b.yml", "plan"].map(|f| dir.path().join(f));
     let source = r#"{"debug":true}"#;
     fs::write(&settings, source).unwrap();
-    fs::write(&yaml, "").unwrap();
+    fs::write(&yaml, "debug: true\n").unwrap();
     let batch = json!({"version":1,"files":[
         {"file":settings,"base":"current","edits":[
             {"target":{"config_path":{"path":["debug"]}},"op":{"type":"delete"}}
@@ -305,10 +306,15 @@ fn yaml_path_rejection_does_not_publish_or_commit_a_mixed_batch() {
         assert_eq!(response["error"]["type"], "invalid_request", "{response}");
         assert_eq!(
             response["error"]["origins"],
-            json!([{"input":0,"pointer":"/files/1/edits/0"}])
+            json!([{"input":0,"pointer":"/files/1/edits/0/target"}])
         );
+        assert_eq!(response["error"]["file"], json!(yaml));
+        let message = response["error"]["message"].as_str().unwrap();
+        for term in ["JSON", "TOML", "--list", "--lines"] {
+            assert!(message.contains(term), "{message}");
+        }
         assert!(!plan.exists());
         assert_eq!(fs::read_to_string(&settings).unwrap(), source);
-        assert_eq!(fs::read_to_string(&yaml).unwrap(), "");
+        assert_eq!(fs::read_to_string(&yaml).unwrap(), "debug: true\n");
     }
 }

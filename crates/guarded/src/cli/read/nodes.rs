@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{LineWindow, View};
 use crate::error::IdenteditError;
-use crate::nodes::{Header, ParsedSource, Selection, touched_lines};
+use crate::nodes::{Header, ParsedSource, Scope, Selection, touched_lines};
 use crate::source::SourceSnapshot;
 use identedit_common::{Span, source_line_spans};
 use serde::Serialize;
@@ -28,6 +28,17 @@ enum Visibility {
 }
 
 impl Reader {
+    fn flags(&self) -> &'static str {
+        match &self.selection {
+            Selection::One(address) => address.flags(),
+            Selection::List {
+                scope: Scope::Children(_),
+                ..
+            } => "--list --config-path",
+            Selection::List { .. } => "--list",
+        }
+    }
+
     pub(super) fn new(selection: Selection, context: Option<usize>) -> Self {
         Self { selection, context }
     }
@@ -39,9 +50,10 @@ impl Reader {
         anchors: bool,
     ) -> Result<View<'static>, IdenteditError> {
         let text = source.text()?;
-        let parsed = ParsedSource::parse(source)?;
-        let catalog = parsed.catalog()?;
-        let matches = self.selection.select(&catalog)?;
+        let locate = |e: IdenteditError| e.with_context(self.flags());
+        let parsed = ParsedSource::parse(source).map_err(locate)?;
+        let catalog = parsed.catalog().map_err(locate)?;
+        let matches = self.selection.select(&catalog).map_err(locate)?;
         let list = matches!(self.selection, Selection::List { .. });
         let show_source = !list || self.context.is_some() || anchors;
         let lines: Vec<_> = source_line_spans(text).collect();

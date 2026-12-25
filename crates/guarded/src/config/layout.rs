@@ -1,7 +1,6 @@
 pub mod confinement;
 pub mod json;
 pub mod placement;
-pub mod safety;
 pub mod toml;
 
 pub fn is_comma_delimited_container(kind: &str) -> bool {

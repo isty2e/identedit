@@ -4,7 +4,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum IdenteditError {
-    #[error("I/O error at {}: {source}", PathValue(.path))]
+    #[error("I/O error at {}: {source}. Check the path, permissions and filesystem", PathValue(.path))]
     Io {
         path: PathBuf,
         #[source]
@@ -14,19 +14,25 @@ pub enum IdenteditError {
     #[error("Invalid request: {message}")]
     InvalidRequest { message: String },
 
-    #[error("File {} is busy", PathValue(.path))]
+    #[error("File {} is busy; check for other writers and confirm the file version after they finish", PathValue(.path))]
     ResourceBusy { path: PathBuf },
 
-    #[error("Path or file changed: {}", PathValue(.path))]
+    #[error("Path or file changed: {}. Verify what the path names and read the file again", PathValue(.path))]
     PathChanged { path: PathBuf },
 
-    #[error("Tree-sitter language initialization failed: {message}")]
-    LanguageSetup { message: String },
+    #[error(
+        "Required parser '{provider}' unavailable: {message}. Check the identedit build and bundled grammar"
+    )]
+    ParserUnavailable {
+        provider: &'static str,
+        message: String,
+    },
 
     #[error("Provider '{provider}' failed to parse input: {message}")]
     ParseFailure {
         provider: &'static str,
         message: String,
+        line: Option<usize>,
     },
 }
 

@@ -61,6 +61,7 @@ In flag mode, `preview`, `write` and `plan` SHALL require exactly one source for
 #### Scenario: Reject a bad argument before reading inputs
 - **WHEN** a caller passes `--text ""` (including an empty variable), omits or repeats a source for a required body, combines `--empty-text` with `--text-file -` or supplies a body for deletion
 - **THEN** the command reports a usage error on stderr with empty stdout, without reading inputs or writing files
+- **AND** the diagnostic distinguishes an explicit empty argument from `--text` without an argument
 
 #### Scenario: Text starts with a hyphen
 - **WHEN** a caller supplies `--text '- [x] item'` or `--text --no-diff`
@@ -70,6 +71,7 @@ In flag mode, `preview`, `write` and `plan` SHALL require exactly one source for
 #### Scenario: A replacement file is empty or a pipe is exhausted
 - **WHEN** `--text-file` reads zero bytes from a file or stdin, even if an earlier preview read a valid replacement for the same target
 - **THEN** the command reports an input failure before binding the edit, without changing targets or publishing a plan or inverse
+- **AND** it identifies the file or stdin and advises checking the producer first. Recommend `--empty-text` only when the operation and target are known to allow it.
 
 #### Scenario: Whitespace is data
 - **WHEN** a caller inserts a line with `--text ' '` or supplies a single LF through `--text-file -`
@@ -122,6 +124,13 @@ Flags and JSON SHALL interpret scoped replacements with Rust regex capture synta
 #### Scenario: A retired selector at one end of a move
 - **WHEN** only the destination uses `gap.after.symbol`
 - **THEN** the entire request fails, including the cut
+
+### Requirement: Explain conflicting edits in request order
+Report each conflicting edit once, in input and original edit order. For insertions sharing a gap, suggest combining them in the intended order. For overlapping or touching claims, suggest combining the changes or choosing separate ranges. For a setting and its descendants, ask for one final state. These diagnostics SHALL NOT change which edits compose, including distinct mapping keys at a shared boundary.
+
+#### Scenario: A move touches its own cut
+- **WHEN** the original and destination name the same source through different spellings and the destination touches the cut
+- **THEN** identify the move once and suggest a non-touching destination
 
 ### Requirement: Keep the exact syntax boundary
 

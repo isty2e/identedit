@@ -33,7 +33,12 @@ fn replace(file: &Path, text: &str) -> Value {
 }
 
 fn file_cause(error: IdenteditError, file: &Path, index: usize, scope: &str) -> IdenteditError {
-    let IdenteditError::GuardedInput { source, origins } = error else {
+    let IdenteditError::GuardedInput {
+        source,
+        origins,
+        file: None,
+    } = error
+    else {
         panic!("{error:?}");
     };
     assert_eq!(
@@ -217,9 +222,16 @@ fn an_install_error_does_not_identify_the_file_at_the_plan_output() {
             if matches!(source.as_ref(), IdenteditError::Common(identedit_common::Error::Io { source, .. })
                 if source.kind() == io::ErrorKind::AlreadyExists))
         );
-        let failure = edit_failure(error);
+        let option = if inverse {
+            "--save-inverse"
+        } else {
+            "--output"
+        };
+        let failure = edit_failure_with_output(error, Some(option));
         assert_eq!(failure["status"], "rejected");
         assert_eq!(failure["error"]["type"], "io_error");
+        let message = failure["error"]["message"].as_str().unwrap();
+        assert!(message.contains(option), "{message}");
         assert_eq!(
             failure["error"]["publication"],
             json!({"output":output,"published":null})
@@ -272,7 +284,7 @@ fn inverse_publication_rechecks_entries_before_the_writer_rechecks_bytes() {
             Ok(())
         })
         .unwrap_err();
-        let failure = edit_failure(error);
+        let failure = edit_failure_with_output(error, Some("--save-inverse"));
         assert_eq!(failure["status"], "rejected");
         let error = &failure["error"];
         let (kind, file, pointer, scope) = if redirect {
@@ -281,6 +293,11 @@ fn inverse_publication_rechecks_entries_before_the_writer_rechecks_bytes() {
             ("precondition_failed", &check, "/files/2", "source")
         };
         assert_eq!(error["type"], kind);
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            !message.contains("--save-inverse") && !message.contains("output path"),
+            "{message}"
+        );
         assert_eq!(
             error["origins"],
             json!([{"input":0,"file":file,"pointer":pointer,"scope":scope}])
@@ -497,8 +514,16 @@ fn failed_commit(plan: &FixedPlan, hook: impl FnMut(Step, &Path) -> io::Result<(
 }
 
 fn edit_failure(error: IdenteditError) -> Value {
+    edit_failure_with_output(error, None)
+}
+
+fn edit_failure_with_output(error: IdenteditError, save_option: Option<&'static str>) -> Value {
     let error = error.into_edit_failure();
-    let response = crate::error_response::error_response(&error);
+    let context = crate::error_response::ErrorContext {
+        edit: None,
+        save_option,
+    };
+    let response = crate::error_response::error_response(&error, context);
     let text = response.text().unwrap();
     let failure = serde_json::to_value(response).unwrap();
     assert!(
@@ -572,18 +597,17 @@ fn an_inverse_survives_rejection_and_both_recovery_outcomes() {
             Ok(())
         })
         .unwrap_err();
-        let failure = edit_failure(error);
+        let failure = edit_failure_with_output(error, Some("--save-inverse"));
         assert_eq!(failure["status"], status);
         assert_eq!(
             failure["error"]["publication"],
             json!({"output":undo,"published":true})
         );
         assert_eq!(failure["error"]["type"], "io_error");
+        let message = failure["error"]["message"].as_str().unwrap();
         assert!(
-            failure["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("install failure")
+            message.contains("install failure") && !message.contains("--save-inverse"),
+            "{message}"
         );
         assert_eq!(
             failure["error"]["origins"],

@@ -18,6 +18,8 @@ model {
 
         Map one operation flag and its parameters to the same operation as JSON. For an edit body, choose one source: `--text`, `--text-file` or `--empty-text`. Reject an empty argument before reading inputs and a zero-byte file or stream before binding. Only `--empty-text` produces an empty string from flags. Pass only the resulting string to the same operation checks as JSON.
 
+        Preserve option names for errors, not the raw command or payload. Before binding, use the requested operation and target form to explain empty input. A selector or reference alone does not establish whether replacement text addresses code or a setting. Label coordinates from a nested request decoder as relative to its object.
+
         Plan and inverse outputs must be file paths. Reject a bare `-` before reading input. Preserve `./-` as a literal name so the returned path selects the same file rather than stdin on preview or apply.
 
         An edit uses one inclusive range token for lines or anchors, with no open end. Same-file `--move-before` and `--move-after` take one number or anchor. Use a request for other files, node gaps, file edges or affixes.
@@ -64,6 +66,8 @@ model {
         - `pointer: JsonPointer`
 
         The ordinal indexes the batch's digest table. Use original positions, not normalized buckets. One text move yields two legs with the same origin; a scoped edit or distributed member may contribute multiple splices interleaved with other origins. Retain the contributing file pointer for a check-only entry.
+
+        For a fresh lookup failure, distinguish the target from the destination gap using the normalized paste and edge. Keep the requesting edit's position even when the receiving file supplies the missing base. Store the original edit position in the plan, not a new address or a rendering of the command.
       """
     }
 

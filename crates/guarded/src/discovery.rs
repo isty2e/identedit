@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::error::IdenteditError;
 use crate::invalid;
 use crate::request::{Operation, Target};
-use crate::source::{Binding, SourceSnapshot};
+use crate::source::Binding;
 
 mod parse;
 #[cfg(test)]
@@ -29,23 +29,36 @@ struct Block<'a> {
 }
 
 impl<'a> Diff<'a> {
-    pub(crate) fn source(&self, explicit: Option<&Path>) -> Result<SourceSnapshot, IdenteditError> {
-        let file = explicit
+    pub(crate) fn target(&self, explicit: Option<&'a Path>) -> Result<&'a Path, IdenteditError> {
+        explicit
             .or_else(|| self.sections.first().copied().flatten())
-            .ok_or_else(|| invalid("Supply FILE for a diff starting with bare hunks"))?;
-        let source = SourceSnapshot::read(file)?;
+            .ok_or_else(|| invalid("Supply FILE for a diff starting with bare hunks"))
+    }
+
+    pub(crate) fn check_headers(&self, target: &Binding) -> Result<(), IdenteditError> {
+        let file = &target.file;
         for path in self.sections.iter().flatten() {
-            if path.as_os_str() != file.as_os_str()
-                && !source.binding.same_location(&Binding::resolve(path)?)
-            {
+            if path.as_os_str() == file.as_os_str() {
+                continue;
+            }
+            let header = Binding::resolve(path).map_err(|e| {
+                let hint = if path.is_relative() {
+                    format!(
+                        "For target {file}, check the diff header relative to the working directory"
+                    )
+                } else {
+                    format!("For target {file}, check the diff header")
+                };
+                e.with_path_context(&hint, path)
+            })?;
+            if !target.same_location(&header) {
                 return Err(invalid(format!(
-                    "Diff path {} does not match {}",
+                    "Diff header {} does not match {file}; supply a diff for one file",
                     PathValue(path),
-                    PathValue(file)
                 )));
             }
         }
-        Ok(source)
+        Ok(())
     }
 
     pub(crate) fn locate(self, lines: &'a [&'a str]) -> Vec<Change<'a>> {

@@ -44,6 +44,7 @@ pub(super) fn parse_c_cpp_header_with_dialect(
             return Err(IdenteditError::ParseFailure {
                 provider: C_CPP_HEADER_PROVIDER_NAME,
                 message: C_CPP_HEADER_SYNTAX_ERROR_MESSAGE.to_string(),
+                line: None,
             });
         }
     };

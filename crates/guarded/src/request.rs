@@ -80,9 +80,13 @@ pub(super) struct EditPosition {
 
 impl EditPosition {
     fn problem(self, path: &str, reason: &str) -> IdenteditError {
+        invalid(reason).with_origins([self.at(path)])
+    }
+
+    pub(super) fn at(self, path: &str) -> Origin {
         let mut origin = self.origin();
         origin.pointer.push_str(path);
-        invalid(reason).with_origins([origin])
+        origin
     }
 
     pub(super) fn origin(self) -> Origin {
@@ -336,6 +340,38 @@ pub(super) enum LineEdit {
     Paste(LineGap),
 }
 
+fn gap_path(side: Option<Edge>) -> &'static str {
+    match side {
+        Some(Edge::Start) => "/op/gap/before",
+        Some(Edge::End) => "/op/gap/after",
+        None => "/op/gap/boundary",
+    }
+}
+
+impl NodeOp {
+    pub(super) fn address_path(&self) -> &'static str {
+        match self {
+            Self::Insert(edge, Content::Paste { .. }) => gap_path(Some(*edge)),
+            _ => "/target",
+        }
+    }
+}
+
+impl TextEdit {
+    pub(super) fn address_path(&self) -> &'static str {
+        match self {
+            Self::Line(LineEdit::Paste(gap)) | Self::Literal(gap, Content::Paste { .. }) => {
+                gap_path(match gap {
+                    LineGap::At(_, edge) => Some(*edge),
+                    LineGap::Boundary(_) => None,
+                })
+            }
+            Self::Node(_, op) => op.address_path(),
+            _ => "/target",
+        }
+    }
+}
+
 enum Insertion {
     Direct(String),
     Lines,
@@ -351,14 +387,19 @@ enum Site {
 impl Target {
     fn normalize(
         self,
-        base: Base,
+        entry: &Entry,
         position: EditPosition,
         path: &str,
     ) -> Result<Site, IdenteditError> {
+        let (file, request) = entry;
+        let base = request.base;
         let problem = |reason: &str| position.problem(path, reason);
         let lines = match self {
             Self::Lines(_) if matches!(base, Base::Current) => {
-                return Err(problem("Numeric lines require an observed base"));
+                return Err(problem(&format!(
+                    "Numeric lines require an observed base. Read the file, confirm the lines and set /files/{}/base from that read, or use fresh anchors from read --show-anchors",
+                    file.index
+                )));
             }
             Self::Lines(lines) => LineRange::Lines(lines),
             Self::Anchors(anchors) => LineRange::Anchors(anchors),
@@ -370,7 +411,10 @@ impl Target {
                 };
             }
             Self::Reference(_) if matches!(base, Base::Current) => {
-                return Err(problem("A node reference requires its observed base"));
+                return Err(problem(&format!(
+                    "A node reference requires its observed base. Set /files/{}/base from the same read --json as the reference",
+                    file.index
+                )));
             }
             Self::Reference(reference) => return Ok(Site::Node(Address::Reference(reference))),
             Self::ConfigPath(path) => return Ok(Site::Node(Address::ConfigPath(path))),
@@ -400,7 +444,7 @@ impl Site {
     ) -> Result<TextEdit, IdenteditError> {
         let literal = |text: String| {
             if text.is_empty() {
-                Err(position.problem("/op/text", "Literal insertion requires nonempty text"))
+                Err(position.problem("/op/text", "Literal insertion requires nonempty text; supply at least one byte (spaces count)"))
             } else {
                 Ok(Content::Edit(text))
             }
@@ -443,17 +487,18 @@ impl Site {
 impl Gap {
     fn paste(
         self,
-        base: Base,
+        entry: &Entry,
         position: EditPosition,
         insertion: Insertion,
     ) -> Result<TextEdit, IdenteditError> {
-        let (target, side, path) = match self {
-            Self::Boundary(name) => (Target::Boundary(name), None, "/op/gap/boundary"),
-            Self::Before(target) => (target, Some(Edge::Start), "/op/gap/before"),
-            Self::After(target) => (target, Some(Edge::End), "/op/gap/after"),
+        let (target, side) = match self {
+            Self::Boundary(name) => (Target::Boundary(name), None),
+            Self::Before(target) => (target, Some(Edge::Start)),
+            Self::After(target) => (target, Some(Edge::End)),
         };
+        let path = gap_path(side);
         target
-            .normalize(base, position, path)?
+            .normalize(entry, position, path)?
             .insert(side, insertion, position, path)
     }
 }
@@ -464,13 +509,17 @@ impl Edit {
         position: EditPosition,
         files: &mut [Entry],
     ) -> Result<TextEdit, IdenteditError> {
-        let target =
-            self.target
-                .normalize(files[position.file.index].1.base, position, "/target")?;
+        let entry = &files[position.file.index];
+        let locate = |e: IdenteditError| e.at_file(&entry.1.file);
+        let target = self
+            .target
+            .normalize(entry, position, "/target")
+            .map_err(locate)?;
         let insert = |site: Site, side, text| {
             site.insert(side, Insertion::Direct(text), position, "/target")
+                .map_err(locate)
         };
-        let problem = |reason: &str| position.problem("/op", reason);
+        let problem = |reason: &str| locate(position.problem("/op", reason));
         Ok(match (target, self.op) {
             (
                 site,
@@ -481,10 +530,10 @@ impl Edit {
                     suffix,
                 },
             ) => {
-                let (_, receiver) = files.get_mut(destination).ok_or_else(|| {
+                let receiver = files.get(destination).ok_or_else(|| {
                     position.problem(
                         "/op/destination",
-                        "Missing destination entry in this request",
+                        &format!("Missing destination entry {destination}; use a zero-based file index in this request"),
                     )
                 })?;
                 let (cut, insertion) = match site {
@@ -503,8 +552,10 @@ impl Edit {
                     ),
                     Site::Boundary(_) => return Err(problem("Move requires lines or a code node")),
                 };
-                let paste = gap.paste(receiver.base, position, insertion)?;
-                receiver.edits.push((position, paste));
+                let paste = gap
+                    .paste(receiver, position, insertion)
+                    .map_err(|e| e.at_file(&receiver.1.file))?;
+                files[destination].1.edits.push((position, paste));
                 cut
             }
             (site, Operation::Insert { text }) => insert(site, None, text)?,
@@ -541,7 +592,7 @@ impl Edit {
                 },
             ) => {
                 crate::text::validate_replacement(&pattern, &replacement)
-                    .map_err(|reason| position.problem("/op/replacement", &reason))?;
+                    .map_err(|reason| locate(position.problem("/op/replacement", &reason)))?;
                 TextEdit::Node(address, NodeOp::ScopedRegex(pattern, replacement))
             }
             (_, Operation::ScopedRegex { .. }) => {
@@ -564,10 +615,11 @@ impl Input {
     pub(crate) fn decode(ordinal: usize, bytes: &[u8]) -> Result<Self, IdenteditError> {
         let request: Request<&RawValue> = object(bytes, ordinal, "")?;
         if request.version != 1 {
-            return Err(
-                invalid(format!("Unsupported request version {}", request.version))
-                    .with_origins([Origin::new(ordinal, "/version")]),
-            );
+            return Err(invalid(format!(
+                "Unsupported request version {}; supply version 1",
+                request.version
+            ))
+            .with_origins([Origin::new(ordinal, "/version")]));
         }
         let mut files = Vec::with_capacity(request.files.len());
         for (i, raw) in request.files.into_iter().enumerate() {
@@ -643,7 +695,15 @@ fn object<'a, T: Deserialize<'a>>(
     pointer: &str,
 ) -> Result<T, IdenteditError> {
     decode_object(bytes).map_err(|e| {
-        invalid(format!("Input {ordinal}: {e}")).with_origins([Origin::new(ordinal, pointer)])
+        let location = if pointer.is_empty() {
+            "request"
+        } else {
+            "within this object"
+        };
+        invalid(format!(
+            "Input {ordinal} ({location}): {e}. Check the version 1 request shape and values"
+        ))
+        .with_origins([Origin::new(ordinal, pointer)])
     })
 }
 

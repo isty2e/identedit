@@ -328,12 +328,48 @@ For changed bytes, `preview`, `plan --preview`, `write` and `apply` SHALL use th
 - **THEN** both preview and commit use `src/a.py` for the one file, including after loading a saved plan
 - **AND** each phase's token identifies that same resolved path
 
+### Requirement: Explain a failure without repeating work
+All five commands SHALL identify the failed condition, the relevant input or option when known, and what to supply or check next. Use the same facts in text and JSON `error.message`. Do not parse rendered messages, open inputs earlier, reread or reparse targets, change the first failing check, suggest automatic retries or treat a receipt as permission to act.
+
+#### Scenario: A bad value within an edit object
+- **WHEN** the decoder knows a line and column only within an object inside a request
+- **THEN** the message labels them as relative to that object or omits them, rather than presenting them as coordinates in the whole request
+- **AND** a syntax error detected while decoding the whole request retains its whole-input coordinates
+
+#### Scenario: A stale file version
+- **WHEN** a read guard, request base or planned version fails
+- **THEN** identify the file and advise reading again and confirming the target before rebuilding
+- **AND** return neither the expected nor the observed version, even in abbreviated form
+- **AND** keep `matches_proposed` only for a complete comparison with a planned text result, including a negative comparison
+
 ### Requirement: Identify the file entry behind a source error
 When attribution is available, `error.origins` SHALL pair zero-based `input` with a JSON `pointer` within that request. Omit `error.request_pointers`. For a file error, include the supplied `file` and `scope` at `/files/i`: `entry` for a spelling or its base, `source` at the first entry for the whole file. Report both representatives of a duplicate-file conflict in input order. Retain shape and edit positions. Never invent a target.
 
 #### Scenario: The same pointer occurs in two inputs
 - **WHEN** two requests conflict at `/files/0/edits/0` in each request
 - **THEN** the error reports both origins, with inputs 0 and 1 and the same pointer
+
+### Requirement: Separate the failed address from the target file
+If one target is known and no origin names it, JSON SHALL return its native spelling in `error.file`. Use the failing read operand or first spelling of a grouped source. Fresh lookup errors SHALL point under the requesting edit to `/target` or `/op/gap/{before,after,boundary}`. Use `/op/destination` for a bad index and the edit or a known field for operation errors. Preserve stored positions for plans and inverses.
+
+#### Scenario: An auxiliary input fails
+- **WHEN** a request, diff, replacement file or plan cannot be read
+- **THEN** identify that input in the message without treating it as `error.file`
+
+#### Scenario: A diff header names a missing file
+- **WHEN** `read --from-diff` reads the explicit `FILE` successfully but cannot resolve a different path in a header
+- **THEN** identify the header and the target in the message and omit `error.file`
+- **AND** if the header instead supplies the only target and reading it fails, report that path in `error.file`
+
+#### Scenario: An earlier check names the receiving file
+- **WHEN** file 0 checks `./b.py` and an edit at `/files/1/edits/0` moves a function before a missing function in file 2, `b.py`
+- **THEN** the origin points to `/files/1/edits/0/op/gap/before`, without a file or scope, and `error.file` is `./b.py`
+- **AND** if parsing that source fails instead, the origin identifies file 0 with `source`; a stale base on file 2 identifies file 2 with `entry`. Neither repeats `error.file`.
+
+#### Scenario: A numbered move destination lacks its own base
+- **WHEN** the receiving entry selected by `op.destination` uses `current` and the gap uses a bare line number or a reference
+- **THEN** the origin still points at the gap and the message identifies `/files/N/base` of the receiver within that input
+- **AND** it explains how to get the base or, for lines, take fresh anchors
 
 #### Scenario: An unrelated edit shares a configuration file
 - **WHEN** the first input only checks a file, a second edits `c` and a third supplies a value for `s` that fails validation in context
@@ -378,7 +414,7 @@ When attribution is available, `error.origins` SHALL pair zero-based `input` wit
 
 #### Scenario: A guarded source fails a late check
 - **WHEN** `alias/a.py` is the only spelling and the source lock is busy or its verified bytes no longer match the plan
-- **THEN** the error identifies `alias/a.py` with `source` and any reported source versions use the same token format as the read
+- **THEN** the error identifies `alias/a.py` with `source` and gives no replacement version
 
 ### Requirement: Keep edit ranges in plans
 Successful edit responses SHALL NOT include `locations`, range or match counts, or byte totals. This does not limit read selections, diagnostic spans, error origins or the ordered edits, origins and roles retained by plans and inverses.
@@ -472,7 +508,11 @@ The five read and edit commands SHALL exit 0 on success, 1 on input or execution
 - **THEN** preview fails with exit 1, unlike a missing result checker after successful selection
 
 ### Requirement: Preserve failure evidence in text
-Text errors SHALL lead with read failure, rejection, verified rollback or failed rollback. Give unresolved and restored paths and any publication state before the cause. Distinguish no save started, install not attempted, installed and uncertain. Keep the type and message, any stage, all input ordinals and pointers with file and scope when known, and `matches_proposed` if known, including false. Escape control characters in free-form messages.
+Text errors SHALL lead with read failure, rejection, verified rollback or failed rollback. Show unresolved and restored paths and publication state before the cause. Distinguish no save started, install not attempted, installed and uncertain. Keep type, message and `matches_proposed` when known, including false. Show request and plan positions with file and scope when known. Escape control characters in messages.
+
+#### Scenario: A flag address fails
+- **WHEN** an edit uses `--lines` and `--move-after` with a destination beyond EOF
+- **THEN** text names the options rather than synthetic request positions, while JSON retains the equivalent origin and the same explanation
 
 #### Scenario: A replacement fails after saving an inverse
 - **WHEN** the writer cannot restore one target after a later replacement fails and the inverse was installed

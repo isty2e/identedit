@@ -99,7 +99,8 @@ fn malformed_exponents_distinguish_source_errors_from_invalid_payloads() {
         fs::write(path, &malformed).unwrap();
         let result = failure(run_identedit(&["read", path, "--json", "--list"]));
         assert_eq!(result["error"]["type"], "parse_failure");
-        assert_eq!(result["error"]["stage"], "source");
+        assert_eq!(result["error"]["file"], path);
+        assert!(result["error"].get("stage").is_none());
         assert_eq!(fs::read_to_string(path).unwrap(), malformed);
         let source = r#"{"keep":1e+09,"value":0}"#;
         fs::write(path, source).unwrap();

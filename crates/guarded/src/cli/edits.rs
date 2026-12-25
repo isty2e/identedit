@@ -7,10 +7,11 @@ use super::InputSource;
 use super::address::{Addresses, range};
 use crate::anchor::{LineAnchor, line_number};
 use crate::error::IdenteditError;
+use crate::error_response::EditFlags;
 use crate::invalid;
 use crate::nodes::Address;
 use crate::plan::Origin;
-use crate::request::{Base, Edit, FileRequest, Gap, Input, Operation, Target};
+use crate::request::{Base, Edge, Edit, FileRequest, Gap, Input, Operation, Target};
 use crate::source::BaseToken;
 
 #[derive(Debug, clap::Parser)]
@@ -83,14 +84,25 @@ struct Operations {
 #[group(multiple = false)]
 struct Bodies {
     /// Nonempty text; use --text=-value for a leading hyphen.
-    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    #[arg(long, value_parser = nonempty_text)]
     text: Option<String>,
     /// Nonempty UTF-8 from a file or - (stdin), preserving all line breaks.
     #[arg(long, value_name = "PATH")]
     text_file: Option<InputSource>,
-    /// Supply an intentional empty string.
+    /// Blank a line or insert a blank line, replace code with nothing or clear regex matches.
+    /// Use --delete to remove a line. For an empty JSON/TOML string supply --text '""'.
     #[arg(long)]
     empty_text: bool,
+}
+
+fn nonempty_text(value: &str) -> Result<String, &'static str> {
+    if value.is_empty() {
+        Err(
+            "explicit empty string; --text requires a nonempty value. Check the argument or variable supplying it",
+        )
+    } else {
+        Ok(value.to_owned())
+    }
 }
 
 fn line_range(value: &str) -> Result<[NonZeroUsize; 2], String> {
@@ -128,17 +140,23 @@ enum Body {
 }
 
 impl Body {
-    fn read(self) -> Result<String, IdenteditError> {
+    fn read(self, empty_hint: &str) -> Result<String, IdenteditError> {
         match self {
             Self::Text(s) => Ok(s),
             Self::File(source) => {
-                let bytes = source.read()?;
+                let locate = |error| source.context("--text-file", error);
+                let bytes = source.read().map_err(locate)?;
                 if bytes.is_empty() {
-                    return Err(invalid(
-                        "Empty text input; use --empty-text only for edits that accept an empty body. For an empty JSON or TOML string, supply two double quotes (\"\")",
-                    ));
+                    let check = match source {
+                        InputSource::Stdin => "check the pipe and its producer",
+                        InputSource::File(_) => "check the replacement file and its producer",
+                    };
+                    return Err(locate(invalid(format!(
+                        "Empty text input; {check}. {empty_hint}"
+                    ))));
                 }
-                String::from_utf8(bytes).map_err(|_| invalid("Edit text must be UTF-8"))
+                String::from_utf8(bytes)
+                    .map_err(|_| locate(invalid("Supply UTF-8 replacement text")))
             }
         }
     }
@@ -152,7 +170,7 @@ enum Action {
     InsertBefore(Body),
     InsertAfter(Body),
     Insert(Body),
-    Move(Destination, fn(Target) -> Gap),
+    Move(Destination, Edge),
     Regex(regex::Regex, Body),
 }
 
@@ -189,7 +207,7 @@ impl Operations {
             scoped_regex,
         } = self;
         let has_body = body.is_some();
-        let required = || body.ok_or("Supply --text, --text-file or --empty-text");
+        let required = || body.ok_or("Supply edit text with --text or --text-file");
         let action = if replace {
             Action::Replace(required()?)
         } else if append {
@@ -205,13 +223,13 @@ impl Operations {
         } else if let Some(pattern) = scoped_regex {
             Action::Regex(pattern, required()?)
         } else if has_body {
-            return Err("Unexpected text without an operation that takes a body".into());
+            return Err("Remove the text source for --delete or a move, or choose an operation that takes text".into());
         } else if delete {
             Action::Delete
         } else if let Some(line) = move_before {
-            Action::Move(line, Gap::Before)
+            Action::Move(line, Edge::Start)
         } else if let Some(line) = move_after {
-            Action::Move(line, Gap::After)
+            Action::Move(line, Edge::End)
         } else {
             return Ok(None);
         };
@@ -220,6 +238,21 @@ impl Operations {
 }
 
 impl Action {
+    fn flag(&self) -> (&'static str, Option<&Body>) {
+        match self {
+            Self::Replace(b) => ("--replace", Some(b)),
+            Self::Append(b) => ("--append", Some(b)),
+            Self::ReplaceOrCreate(b) => ("--replace-or-create", Some(b)),
+            Self::InsertBefore(b) => ("--insert-before", Some(b)),
+            Self::InsertAfter(b) => ("--insert-after", Some(b)),
+            Self::Insert(b) => ("--insert", Some(b)),
+            Self::Regex(_, b) => ("--scoped-regex", Some(b)),
+            Self::Delete => ("--delete", None),
+            Self::Move(_, Edge::Start) => ("--move-before", None),
+            Self::Move(_, Edge::End) => ("--move-after", None),
+        }
+    }
+
     fn validate(&self, site: &Site, base: Base) -> Result<(), String> {
         use Action::*;
         match (self, site) {
@@ -235,7 +268,10 @@ impl Action {
             (Append(_), Site::Node(Address::Reference(_) | Address::Selector { .. })) => {}
             (Append(_), _) => return Err("--append requires a configuration sequence".into()),
             (_, Site::Node(Address::ConfigPath(_))) => {
-                return Err("This operation cannot target a configuration path".into());
+                return Err(format!(
+                    "{} cannot target --config-path; choose a configuration operation or a code target",
+                    self.flag().0
+                ));
             }
             (Regex(..), Site::Lines(_) | Site::Anchors(_)) => {
                 return Err("--scoped-regex requires a code node".into());
@@ -247,14 +283,36 @@ impl Action {
                 return Err("Choose a single line for insertion".into());
             }
             (Move(Destination::Number(_), _), _) if matches!(base, Base::Current) => {
-                return Err("A numeric move destination requires --base".into());
+                return Err(format!(
+                    "A numeric move destination for {} requires --base from read; confirm the line or use a fresh anchor from read --show-anchors",
+                    self.flag().0
+                ));
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn read(self) -> Result<Operation, IdenteditError> {
+    fn read(self, site: &Site) -> Result<Operation, IdenteditError> {
+        let empty_hint = match (&self, site) {
+            (Self::Replace(_), Site::Lines(_) | Site::Anchors(_)) => {
+                "Use --empty-text for a blank line or --delete to remove the selection."
+            }
+            (Self::InsertBefore(_) | Self::InsertAfter(_), Site::Lines(_) | Site::Anchors(_)) => {
+                "Use --empty-text to insert a blank line."
+            }
+            (Self::Insert(_) | Self::InsertBefore(_) | Self::InsertAfter(_), _) => {
+                "Literal insertion needs at least one byte; spaces count."
+            }
+            (Self::Regex(..), _) => "Use --empty-text to remove regex matches in code.",
+            (Self::Append(_), _) => {
+                "Check the sequence and supply one encoded element; a TOML array of tables needs an inline table."
+            }
+            (Self::Replace(_), Site::Node(Address::Reference(_) | Address::Selector { .. })) => {
+                "Check the target: code replacement can be empty, but a setting needs an encoded value."
+            }
+            _ => "Supply an encoded JSON or TOML value (for an empty string: --text '\"\"').",
+        };
         Ok(match self {
             Self::Delete => Operation::Delete {},
             Self::Move(line, side) => {
@@ -264,21 +322,36 @@ impl Action {
                 };
                 Operation::Move {
                     destination: 0,
-                    gap: side(target),
+                    gap: match side {
+                        Edge::Start => Gap::Before(target),
+                        Edge::End => Gap::After(target),
+                    },
                     prefix: None,
                     suffix: None,
                 }
             }
             Self::Regex(pattern, body) => Operation::ScopedRegex {
                 pattern,
-                replacement: body.read()?,
+                replacement: body.read(empty_hint)?,
             },
-            Self::Replace(body) => Operation::Replace { text: body.read()? },
-            Self::Append(body) => Operation::Append { text: body.read()? },
-            Self::ReplaceOrCreate(body) => Operation::ReplaceOrCreate { text: body.read()? },
-            Self::InsertBefore(body) => Operation::InsertBefore { text: body.read()? },
-            Self::InsertAfter(body) => Operation::InsertAfter { text: body.read()? },
-            Self::Insert(body) => Operation::Insert { text: body.read()? },
+            Self::Replace(body) => Operation::Replace {
+                text: body.read(empty_hint)?,
+            },
+            Self::Append(body) => Operation::Append {
+                text: body.read(empty_hint)?,
+            },
+            Self::ReplaceOrCreate(body) => Operation::ReplaceOrCreate {
+                text: body.read(empty_hint)?,
+            },
+            Self::InsertBefore(body) => Operation::InsertBefore {
+                text: body.read(empty_hint)?,
+            },
+            Self::InsertAfter(body) => Operation::InsertAfter {
+                text: body.read(empty_hint)?,
+            },
+            Self::Insert(body) => Operation::Insert {
+                text: body.read(empty_hint)?,
+            },
         })
     }
 }
@@ -313,11 +386,11 @@ impl Args {
         let site = match (lines, anchors, boundary, query) {
             (None, None, None, None) => None,
             (Some(lines), None, None, None) if base.is_some() => Some(Site::Lines(lines)),
-            (Some(_), None, None, None) => return Err("--lines requires --base".into()),
+            (Some(_), None, None, None) => return Err("--lines requires --base from read; confirm the line numbers or use --anchors from read --show-anchors".into()),
             (None, Some(a), None, None) => Some(Site::Anchors(a)),
             (None, None, Some(b), None) => Some(Site::Boundary(b)),
             (None, None, None, Some(q)) => Some(Site::Node(q)),
-            _ => return Err("Choose exactly one edit target".into()),
+            _ => return Err("Choose one target: --lines, --anchors, --boundary, --config-path, --ref or --kind with --name".into()),
         };
         let body = body.source()?;
         let action = operation.prepare(body)?;
@@ -328,14 +401,16 @@ impl Args {
                 .count()
                 > 1
             {
-                return Err("Only one input can read stdin".into());
+                return Err(
+                    "Use --request - only once; supply paths for the other requests".into(),
+                );
             }
             return Ok((!request.is_empty()).then_some(Requests::Files(request)));
         }
         if !request.is_empty() {
             return Err("--request cannot be combined with a flag edit".into());
         }
-        let file = file.ok_or("Missing target file")?;
+        let file = file.ok_or("Supply a target FILE for a flag edit")?;
         let base = match (base, current) {
             (Some(token), false) => Base::Observed(token),
             (None, true) => Base::Current,
@@ -363,16 +438,38 @@ impl Args {
 }
 
 impl Requests {
+    pub(super) fn flags(&self) -> Option<EditFlags> {
+        let Self::Flags(edit) = self else { return None };
+        let site = match edit.site {
+            Site::Lines(_) => "--lines",
+            Site::Anchors(_) => "--anchors",
+            Site::Boundary(_) => "--boundary",
+            Site::Node(ref address) => address.flags(),
+        };
+        let (operation, body) = edit.action.flag();
+        let body = body.map(|input| match input {
+            Body::Text(s) if s.is_empty() => "--empty-text",
+            Body::Text(_) => "--text",
+            Body::File(_) => "--text-file",
+        });
+        Some(EditFlags {
+            site,
+            operation,
+            body,
+        })
+    }
+
     pub(super) fn inputs(self) -> Result<Vec<Input>, IdenteditError> {
         match self {
             Self::Files(files) => files
                 .into_iter()
                 .enumerate()
                 .map(|(ordinal, source)| {
-                    let bytes = source
+                    source
                         .read()
-                        .map_err(|e| e.with_origins([Origin::new(ordinal, "")]))?;
-                    Input::decode(ordinal, &bytes)
+                        .map_err(|e| e.with_origins([Origin::new(ordinal, "")]))
+                        .and_then(|bytes| Input::decode(ordinal, &bytes))
+                        .map_err(|e| source.context("--request", e))
                 })
                 .collect(),
             Self::Flags(edit) => {
@@ -382,13 +479,13 @@ impl Requests {
                     site,
                     action,
                 } = *edit;
+                let op = action.read(&site)?;
                 let target = match site {
                     Site::Lines(x) => Target::Lines(x),
                     Site::Anchors(x) => Target::Anchors(x),
                     Site::Boundary(x) => Target::Boundary(x),
                     Site::Node(q) => q.into(),
                 };
-                let op = action.read()?;
                 Ok(vec![Input::flags(FileRequest {
                     file: PathValue(file.into_os_string()),
                     base,

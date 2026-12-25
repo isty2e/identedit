@@ -7,7 +7,6 @@ use super::layout::{
     json::validate_json,
     json_effectively_empty_source,
     placement::{line_end_after_offset, line_ending_literal},
-    safety::parse_with_errors,
     toml::parse_toml_value_fragment,
 };
 use super::path::PathToken;
@@ -44,8 +43,7 @@ impl Insertion {
     }
 }
 
-const STRING_HINT: &str =
-    "If you meant a string, include its quotes, for example \"2021\" or \"\" for an empty string";
+const STRING_HINT: &str = "If you meant a string, include its quotes, for example \"2021\" or \"\" for an empty string (--text '\"\"')";
 const EXPECT_INLINE_TABLE: &str = "Append one TOML inline table, for example { name = \"api\" }";
 
 impl Document<'_> {
@@ -70,7 +68,7 @@ impl Document<'_> {
     ) -> Result<(Range<usize>, String), IdenteditError> {
         let Definition::Entry { value, .. } = self.entries.settings[id].definition else {
             return Err(invalid(
-                "Replacing a TOML declaration requires an assigned value",
+                "Replacing a TOML declaration requires an assigned value; select a key in the table",
             ));
         };
         Ok((value.byte_range(), self.value(text)?.to_owned()))
@@ -160,7 +158,9 @@ impl Document<'_> {
         path: &[PathToken],
     ) -> Result<(), IdenteditError> {
         if path.iter().any(|k| matches!(k, PathToken::Index(_))) {
-            return Err(invalid("Cannot create a TOML key through an array index"));
+            return Err(invalid(
+                "Cannot create a TOML key through an array index; inspect the array and choose an existing value or edit explicit lines",
+            ));
         }
         let id = parent.ok_or_else(|| invalid("Cannot create a mapping in this document"))?;
         if std::iter::once(id)
@@ -172,7 +172,9 @@ impl Document<'_> {
                 )
             })
         {
-            return Err(invalid("Cannot add keys to an inline TOML table"));
+            return Err(invalid(
+                "Cannot add keys to an inline TOML table; check its existing entries before replacing the table value",
+            ));
         }
         Ok(())
     }
@@ -186,9 +188,11 @@ pub(crate) fn trailing_comment(token: Node<'_>) -> Option<Node<'_>> {
 
 fn table_fields(text: &str, newline: &str) -> Result<String, IdenteditError> {
     let wrapper = format!("v = {text}");
-    let tree = parse_with_errors(ConfigFormat::Toml, &wrapper)?;
+    let tree = ConfigFormat::Toml.parse_tree(&wrapper)?;
     if tree.root_node().has_error() {
-        return Err(invalid("Cannot parse the supplied TOML inline table"));
+        return Err(invalid(format!(
+            "Cannot parse the supplied TOML inline table. {EXPECT_INLINE_TABLE}"
+        )));
     }
     let table = tree
         .root_node()

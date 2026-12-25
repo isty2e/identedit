@@ -123,6 +123,8 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 #### Scenario: Same inputs, different replacement
 - **WHEN** another valid plan for the same input replaces the reviewed plan
 - **THEN** both preview and apply with the reviewed digest reject it, even if all source versions match
+- **AND** `invalid_request` identifies `--expect` and the plan path or stdin, without giving either digest or a prefix
+- **AND** the message directs the caller to check the trusted plan and reviewed digest and review any replacement anew
 
 #### Scenario: Old changeset
 - **WHEN** a caller submits an unversioned legacy changeset to preview or to apply with the matching digest, including one that combines a whole-file move with text edits

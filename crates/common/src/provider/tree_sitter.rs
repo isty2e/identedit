@@ -76,10 +76,29 @@ impl Provider {
             return Err(IdenteditError::ParseFailure {
                 provider: self.name(),
                 message: message.to_owned(),
+                line: detection_line(tree.root_node(), source),
             });
         }
         Ok(tree)
     }
+}
+
+fn detection_line(root: tree_sitter::Node<'_>, source: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(source).ok()?;
+    let offset = preorder(root)
+        .find(|node| node != &root && (node.is_error() || node.is_missing()))?
+        .start_byte();
+    line_at_detection(text, offset)
+}
+
+fn line_at_detection(text: &str, offset: usize) -> Option<usize> {
+    // A missing token at EOF can belong to an unterminated line, never a virtual next row.
+    crate::source_line_spans(text)
+        .position(|span| {
+            offset < span.end
+                || (offset == text.len() && span.end == offset && !text.ends_with(['\r', '\n']))
+        })
+        .map(|index| index + 1)
 }
 
 #[cfg(test)]
@@ -92,6 +111,23 @@ mod tests {
 
     fn routed(path: &str) -> Option<&'static str> {
         Provider::for_path(Path::new(path)).map(Provider::name)
+    }
+
+    #[test]
+    fn eof_detections_name_only_real_source_lines() {
+        for (text, expected) in [
+            ("", None),
+            ("x\r\n", None),
+            ("x\n", None),
+            ("x\r", None),
+            ("x\r\n\r한", Some(3)),
+        ] {
+            assert_eq!(
+                super::line_at_detection(text, text.len()),
+                expected,
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -201,7 +237,7 @@ mod tests {
             let spec = LanguageSpec { load, ..catalog::C };
             let err = spec.language().unwrap_err();
             assert!(
-                matches!(err, IdenteditError::LanguageSetup { message } if message.contains(expected))
+                matches!(err, IdenteditError::ParserUnavailable { message, .. } if message.contains(expected))
             );
         }
     }
@@ -503,8 +539,13 @@ mod tests {
             parse(Path::new("fixture.py"), source).expect_err("invalid python should fail parse");
 
         match error {
-            IdenteditError::ParseFailure { provider, message } => {
+            IdenteditError::ParseFailure {
+                provider,
+                message,
+                line,
+            } => {
                 assert_eq!(provider, "tree-sitter-python");
+                assert_eq!(line, Some(1));
                 assert!(message.contains("Syntax errors"));
             }
             other => panic!("unexpected error variant: {other}"),
@@ -534,8 +575,13 @@ mod tests {
             .expect_err("invalid header source should fail under both grammars");
 
         match error {
-            IdenteditError::ParseFailure { provider, message } => {
+            IdenteditError::ParseFailure {
+                provider,
+                message,
+                line,
+            } => {
                 assert_eq!(provider, "tree-sitter-c-cpp-header");
+                assert_eq!(line, None);
                 assert!(message.contains("C/C++ header"));
             }
             other => panic!("unexpected error variant: {other}"),

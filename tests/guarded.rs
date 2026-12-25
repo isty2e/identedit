@@ -262,6 +262,72 @@ fn large_batches_return_a_version_for_every_no_op_and_check() {
 }
 
 #[test]
+fn request_addresses_keep_the_local_receiver_and_original_edit_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, before, plan] =
+        ["a.py", "b.py", "earlier", "saved"].map(|name| dir.path().join(name));
+    fs::write(&a, "def f(): pass\n").unwrap();
+    fs::write(&b, "def g(): pass\n").unwrap();
+    fs::write(
+        &before,
+        json!({"version":1,"files":[{"file":a,"base":"current","edits":[]}]}).to_string(),
+    )
+    .unwrap();
+    let reject = |destination, gap: Value| {
+        let request = json!({"version":1,"files":[
+            {"file":a,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},
+                "op":{"type":"move","destination":destination,"gap":gap}}]},
+            {"file":b,"base":"current","edits":[]}
+        ]});
+        common::failure(run_identedit_with_stdin(
+            &[
+                "plan",
+                "--json",
+                "--request",
+                before.to_str().unwrap(),
+                "--request",
+                "-",
+                "-o",
+                plan.to_str().unwrap(),
+            ],
+            &request.to_string(),
+        ))["error"]
+            .clone()
+    };
+    for (gap, side) in [
+        (json!({"before":{"lines":[1,1]}}), "before"),
+        (json!({"after":{"reference":"r"}}), "after"),
+        (json!({"boundary":"middle"}), "boundary"),
+    ] {
+        let error = reject(1, gap);
+        assert_eq!(
+            error["origins"],
+            json!([{"input":1,"pointer":format!("/files/0/edits/0/op/gap/{side}")}])
+        );
+        assert_eq!(error["file"], json!(b));
+        let message = error["message"].as_str().unwrap();
+        if side != "boundary" {
+            assert!(
+                message.contains("/files/1/base") && message.contains("read"),
+                "{message}"
+            );
+        }
+        if side == "before" {
+            assert!(message.contains("--show-anchors"), "{message}");
+        }
+    }
+    let error = reject(2, json!({"boundary":"end"}));
+    assert_eq!(
+        error["origins"],
+        json!([{"input":1,"pointer":"/files/0/edits/0/op/destination"}])
+    );
+    assert!(error.get("file").is_none());
+    assert!(!plan.exists());
+    assert_eq!(fs::read(&a).unwrap(), b"def f(): pass\n");
+    assert_eq!(fs::read(&b).unwrap(), b"def g(): pass\n");
+}
+
+#[test]
 fn bad_siblings_keep_their_own_guards_and_input_coordinates() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, request] = ["a", "b", "request"].map(|name| dir.path().join(name));

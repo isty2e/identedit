@@ -11,7 +11,6 @@ use crate::config::path::{PathToken, parse_config_path, path_tokens_display};
 use crate::error::IdenteditError;
 use crate::structure::{Occurrence, Occurrences, Shape, Subject};
 use identedit_common::Span;
-use identedit_common::path::PathValue;
 use identedit_common::provider::Provider;
 
 #[derive(Debug, Serialize)]
@@ -124,7 +123,6 @@ fn first_range(lines: &[Span], span: &Span) -> [Position; 2] {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Candidates {
-    file: PathValue,
     base: String,
     candidates: Vec<Header>,
     candidate_summary: CandidateSummary,
@@ -247,10 +245,9 @@ impl Selection {
             }
             Scope::Default { paged: true } => ("syntax", (0..tree.nodes.len()).collect()),
             Scope::Default { paged: false } => {
-                return Err(invalid(format!(
-                    "Listing syntax in {} requires --kind, --name or --lines (use --lines 1- for all nodes)",
-                    catalog.source.binding.file
-                )));
+                return Err(invalid(
+                    "Listing syntax requires --kind, --name or --lines (use --lines 1- for all nodes)",
+                ));
             }
         };
         indices.retain(|&id| !exclude.iter().any(|k| k == tree.nodes[id].subject.kind()));
@@ -285,11 +282,8 @@ pub(super) struct ParsedSource<'a> {
 
 impl<'a> ParsedSource<'a> {
     pub(super) fn parse(source: &'a SourceSnapshot) -> Result<Self, IdenteditError> {
-        let provider = Provider::for_path(&source.binding.resolved).ok_or_else(|| {
-            IdenteditError::NoProvider {
-                file: source.binding.file.clone(),
-            }
-        })?;
+        let provider =
+            Provider::for_path(&source.binding.resolved).ok_or(IdenteditError::NoProvider)?;
         let tree = provider.parse_source(&source.bytes)?;
         Ok(Self {
             source,
@@ -346,7 +340,7 @@ impl OccurrenceScope {
                     .is_some_and(|node| self.reference(id, node) == reference)
             })
             .ok_or_else(|| {
-                invalid("Node reference does not match one complete occurrence on this base")
+                invalid("Node reference does not match one complete occurrence on this base. Read again with --json and choose the reference and base from the same file version")
             })
     }
 }
@@ -437,7 +431,6 @@ impl Catalog<'_> {
             Lookup::Hit(id) => Ok(id),
             Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
                 selector: format!("config-path={path}"),
-                file: self.source.binding.file.clone(),
             }),
         }
     }
@@ -463,7 +456,6 @@ impl Catalog<'_> {
         let Some(first) = matches.next() else {
             return Err(IdenteditError::TargetMissingSelector {
                 selector: selector(),
-                file: source.binding.file.clone(),
             });
         };
         let Some(second) = matches.next() else {
@@ -484,10 +476,8 @@ impl Catalog<'_> {
             .collect();
         Err(IdenteditError::AmbiguousTargetSelector {
             selector: selector(),
-            file: source.binding.file.clone(),
             candidates: total,
             details: Some(Box::new(Candidates {
-                file: source.binding.file.clone(),
                 base: source.base.to_string(),
                 candidates,
                 candidate_summary: CandidateSummary { total, omitted },
@@ -500,11 +490,9 @@ impl Catalog<'_> {
         use Subject::Config;
 
         let tree = &self.occurrences;
-        let source = self.source;
         let path = &query.path;
         let missing = || IdenteditError::TargetMissingSelector {
             selector: format!("config-path={query}"),
-            file: source.binding.file.clone(),
         };
         let Some(mut current) = tree.root()? else {
             if path.is_empty() {
@@ -532,7 +520,6 @@ impl Catalog<'_> {
                             .copied()
                             .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
                         || format!("config-path={}", path_tokens_display(&path[..=step])),
-                        source,
                     )?
                     else {
                         return Ok(Lookup::Missing {
@@ -552,14 +539,12 @@ impl Catalog<'_> {
 fn one_or_none(
     mut matches: impl Iterator<Item = usize>,
     selector: impl FnOnce() -> String,
-    source: &SourceSnapshot,
 ) -> Result<Option<usize>, IdenteditError> {
     let first = matches.next();
     let rest = matches.count();
     if rest > 0 {
         return Err(IdenteditError::AmbiguousTargetSelector {
             selector: selector(),
-            file: source.binding.file.clone(),
             candidates: 1 + rest,
             details: None,
         });

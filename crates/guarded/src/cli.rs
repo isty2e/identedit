@@ -6,6 +6,7 @@ use clap::builder::{MapValueParser, PathBufValueParser, TypedValueParser, ValueP
 use serde::Serialize;
 
 use crate::error::IdenteditError;
+use crate::error_response::ErrorContext;
 use crate::execute::{EffectReport, Mode, Receipt, execute};
 use crate::plan::{FixedPlan, LoadedPlan, PublishedPlan};
 use identedit_common::diff::ColorMode;
@@ -37,6 +38,13 @@ impl ValueParserFactory for InputSource {
 }
 
 impl InputSource {
+    fn context(&self, role: &str, error: IdenteditError) -> IdenteditError {
+        match self {
+            Self::Stdin => error.with_context(format!("{role} (stdin)")),
+            Self::File(path) => error.with_path_context(role, path),
+        }
+    }
+
     fn read(&self) -> Result<Vec<u8>, IdenteditError> {
         match self {
             Self::File(path) => std::fs::read(path).map_err(|e| IdenteditError::io(path, e)),
@@ -99,6 +107,7 @@ Use --json for file_effects and result_base. Never repeat a write to recover a m
         after_help = "Use --list --lines N near a code line or --list --lines 1- for all syntax nodes.
 For JSON and TOML, --list shows the top level; add --config-path to list children.
 Without --list a structural lookup must be unique across the file.
+If syntax prevents selection, inspect the numbered lines without structural options.
 Ranges use line:byte with one-based lines, zero-based bytes and an exclusive end.
 Use --from-diff PATH to inspect a failed patch. Choose the target yourself before editing."
     )]
@@ -151,6 +160,7 @@ If reviewing separately, pass that digest to preview --plan PATH --expect DIGEST
         #[arg(value_name = "PATH")]
         plan: InputSource,
         /// Require the exact plan_digest from preview or the save receipt.
+        /// On mismatch, check the plan path and reviewed digest. Review a replacement anew.
         #[arg(long, value_name = "DIGEST")]
         expect: blake3::Hash,
         #[command(flatten)]
@@ -224,8 +234,13 @@ impl Command {
                 if report.no_diff && !preview {
                     return Err("--no-diff requires --preview on plan".into());
                 }
-                save_plan(edits.required()?, &output, preview, &report).unwrap_or_else(|error| {
-                    Output::failure(error.into_edit_failure(), report.json, true)
+                let requests = edits.required()?;
+                let context = ErrorContext {
+                    edit: requests.flags(),
+                    save_option: Some("-o/--output"),
+                };
+                save_plan(requests, &output, preview, &report).unwrap_or_else(|error| {
+                    Output::failure(error.into_edit_failure(), report.json, true, context)
                 })
             }
             Self::Preview {
@@ -318,9 +333,17 @@ impl Source {
             View::Report(report) => (report.json, !report.no_diff),
             View::Patch(_) => (false, true),
         };
-        let failure =
-            |error: IdenteditError| Output::failure(error.into_edit_failure(), json, effectful);
-        let (plan, plan_digest) = match self.bind() {
+        let context = ErrorContext {
+            edit: match &self {
+                Self::Fresh(requests) => requests.flags(),
+                Self::Saved(..) => None,
+            },
+            save_option: matches!(mode, Mode::CommitWithInverse(_)).then_some("--save-inverse"),
+        };
+        let failure = |error: IdenteditError| {
+            Output::failure(error.into_edit_failure(), json, effectful, context)
+        };
+        let (plan, plan_digest) = match self.bind(if effectful { "apply plan" } else { "--plan" }) {
             Ok(bound) => bound,
             Err(error) => return failure(error),
         };
@@ -362,11 +385,14 @@ impl Source {
         )
     }
 
-    fn bind(self) -> Result<(FixedPlan, Option<blake3::Hash>), IdenteditError> {
+    fn bind(self, plan_role: &str) -> Result<(FixedPlan, Option<blake3::Hash>), IdenteditError> {
         Ok(match self {
             Self::Fresh(requests) => (FixedPlan::bind(requests.inputs()?)?, None),
             Self::Saved(source, expected) => {
-                let loaded = LoadedPlan::decode(&source.read()?, expected)?;
+                let loaded = source
+                    .read()
+                    .and_then(|bytes| LoadedPlan::decode(&bytes, expected))
+                    .map_err(|error| source.context(plan_role, error))?;
                 (loaded.plan, Some(loaded.digest))
             }
         })
@@ -409,8 +435,8 @@ impl Output {
         }
     }
 
-    fn failure(error: IdenteditError, json: bool, effectful: bool) -> Self {
-        let response = crate::error_response::error_response(&error);
+    fn failure(error: IdenteditError, json: bool, effectful: bool, context: ErrorContext) -> Self {
+        let response = crate::error_response::error_response(&error, context);
         let status = response.status();
         let streams = if json {
             json_line(&response).map(|line| (line, String::new()))

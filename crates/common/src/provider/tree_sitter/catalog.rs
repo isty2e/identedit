@@ -12,7 +12,8 @@ pub struct LanguageSpec {
 
 impl LanguageSpec {
     pub(super) fn language(&self) -> Result<tree_sitter::Language, IdenteditError> {
-        catch_unwind(self.load).map_err(|payload| IdenteditError::LanguageSetup {
+        catch_unwind(self.load).map_err(|payload| IdenteditError::ParserUnavailable {
+            provider: self.name,
             message: format!(
                 "panic while loading bundled tree-sitter language: {}",
                 panic_payload_to_string(payload)
