@@ -446,12 +446,141 @@ fn rust_rs_inventory_and_edit() {
         "rust",
         &[
             ("function_item", Some("process_data")),
+            ("function_signature_item", Some("checked")),
+            ("static_item", Some("CAPACITY")),
+            ("static_item", Some("BUFFER")),
+            ("static_item", Some("r#ref")),
             ("struct_item", Some("Processor")),
             ("enum_item", Some("Mode")),
             ("impl_item", None),
         ],
         ("function_item", "process_data", "handle_data"),
     );
+}
+
+#[test]
+fn rust_foreign_item_deletion_includes_visibility_and_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ffi.rs");
+    let path = path.to_str().unwrap();
+    let source = fixture("example.rs");
+    for (kind, name, declaration) in [
+        (
+            "function_signature_item",
+            "checked",
+            "safe fn checked(value: i32) -> i32;",
+        ),
+        (
+            "static_item",
+            "CAPACITY",
+            "pub safe static CAPACITY: usize;",
+        ),
+        ("static_item", "BUFFER", "unsafe static mut BUFFER: u8;"),
+    ] {
+        fs::write(path, &source).unwrap();
+        let receipt = success(run_identedit(&[
+            "write",
+            "--json",
+            path,
+            "--current",
+            "--kind",
+            kind,
+            "--name",
+            name,
+            "--delete",
+        ]));
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            source.replacen(declaration, "", 1)
+        );
+        assert_eq!(bundled_diagnostics(&receipt, "rust")["total"], 0);
+    }
+}
+
+#[test]
+fn rust_safe_remains_an_identifier_and_a_macro_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("identifiers.rs");
+    let source = r#"extern crate self as safe;
+#[macro_export]
+macro_rules! safe { ($name:ident) => { fn $name(); } }
+pub mod ffi { pub use crate::safe as m; }
+unsafe extern "C" {
+    safe!(direct);
+    safe::safe!(qualified);
+    safe::ffi::m!(nested);
+    ::safe::safe!(absolute);
+}
+fn safe() {}
+fn run() { safe(); r#safe(); }
+mod types { type safe = u8; fn get<'safe>(x: &'safe safe) -> safe { *x } }
+struct S { pub safe: bool }
+"#;
+    fs::write(&path, source).unwrap();
+    let file = read_file(path.to_str().unwrap(), &["--list", "--lines", "1-"]);
+    let nodes = file["nodes"].as_array().unwrap();
+    for kind in ["function_item", "type_item", "field_declaration"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["subject"]["kind"] == kind && node["name"] == "safe"),
+            "{kind}"
+        );
+    }
+    let calls: Vec<_> = nodes
+        .iter()
+        .filter(|node| node["subject"]["kind"] == "macro_invocation")
+        .map(|node| syntax_text(source, node))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "safe!(direct)",
+            "safe::safe!(qualified)",
+            "safe::ffi::m!(nested)",
+            "::safe::safe!(absolute)"
+        ]
+    );
+}
+
+#[test]
+fn rust_missing_function_name_reports_source_line_and_proposal_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.rs");
+    let path = path.to_str().unwrap();
+    let broken = "fn before() {}\nfn () {}";
+    fs::write(path, "fn before() {}").unwrap();
+    let preview = success(run_identedit(&[
+        "preview",
+        "--json",
+        path,
+        "--current",
+        "--kind",
+        "function_item",
+        "--name",
+        "before",
+        "--replace",
+        "--text",
+        broken,
+    ]));
+    let diagnostics = bundled_diagnostics(&preview, "rust");
+    assert_eq!(diagnostics["total"], 1);
+    let finding = &diagnostics["entries"][0];
+    assert_eq!(finding["kind"], "syntax_error");
+    let span = &finding["span"];
+    let start = span["start"].as_u64().unwrap() as usize;
+    let end = span["end"].as_u64().unwrap() as usize;
+    assert!(
+        broken.find('\n').unwrap() < start && start <= end && end <= broken.len(),
+        "{span}"
+    );
+
+    fs::write(path, broken).unwrap();
+    let report = failure(run_identedit(&[
+        "read", path, "--json", "--list", "--lines", "1-",
+    ]));
+    assert_eq!(report["error"]["type"], "parse_failure");
+    assert_eq!(report["error"]["line"], 2);
 }
 
 #[test]
@@ -837,6 +966,31 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
             "unsafe extern \"C\" { fn f() }\nfn broken() {}\n",
         ),
         (
+            "rs",
+            "tree-sitter-rust",
+            "extern \"C\" { safe fn f(); }\nfn broken() {}\n",
+        ),
+        (
+            "rs",
+            "tree-sitter-rust",
+            "unsafe extern \"C\" { safe unsafe fn f(); }\nfn broken() {}\n",
+        ),
+        (
+            "rs",
+            "tree-sitter-rust",
+            "unsafe extern \"C\" { safe static ref X: u32; }\nfn broken() {}\n",
+        ),
+        (
+            "rs",
+            "tree-sitter-rust",
+            "unsafe extern \"C\" { static ref X: u32; }\nfn broken() {}\n",
+        ),
+        (
+            "rs",
+            "tree-sitter-rust",
+            "unsafe extern \"C\" { unsafe static ref: u32; }\nfn broken() {}\n",
+        ),
+        (
             "scss",
             "tree-sitter-scss",
             "$primary: #0a84ff;\n@mixin broken($value) {\n  color: $value;\n",
@@ -906,6 +1060,8 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
         fs::write(path, source).unwrap();
         let targets = if matches!(extension, "json" | "toml") {
             &["--config-path", "x"][..]
+        } else if extension == "rs" {
+            &["--kind", "function_item", "--name", "broken"]
         } else {
             &["--kind", "function_definition", "--name", "broken"]
         };

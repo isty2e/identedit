@@ -752,6 +752,7 @@ If only a parent directory has an unsuitable name, start there and use a relativ
 The `identedit` binary dispatches the public commands and delivers the results. The [bundled-only change](../../specs/edit-execution/spec.md#requirement-run-without-external-grammars) removed the separate grammar command. The development `guarded` command, Cargo feature and `src/legacy/` dispatch have been removed.
 
 - `crates/common` has no internal dependencies. It supplies the shared [path codec](#preserve-path-spellings-across-commands), file locks and fingerprints, the bundled parser catalog, parser output, byte spans and text diff rendering. It does not decide which edits to accept, what a reference means or which recovery advice to give.
+  Only `common` uses the [patched Rust grammar](../../../crates/tree-sitter-rust/README.md). This third-party package is not a workspace member and has no Identedit rules or internal dependencies.
 - `crates/guarded` depends only on common within the workspace. It owns the guarded CLI, addresses, configuration paths and edits, plans, execution and reports. Keep editing rules here even when several commands use them.
 
 Check internal dependencies with Cargo metadata, including optional, target-specific and test dependencies. Run `cargo test --locked -p identedit-common` and `cargo test --locked -p identedit-guarded` separately so neither needs the binary package. Run `cargo test --locked -p identedit` against the default binary, including its failure and recovery paths.

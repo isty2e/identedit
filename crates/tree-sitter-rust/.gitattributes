@@ -1,0 +1,2 @@
+src/grammar.json -diff linguist-generated=true
+src/node-types.json -diff linguist-generated=true

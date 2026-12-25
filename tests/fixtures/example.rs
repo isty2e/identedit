@@ -1,5 +1,10 @@
 unsafe extern "C" {
     fn foreign_function(value: i32) -> i32;
+    safe fn checked(value: i32) -> i32;
+    pub safe static CAPACITY: usize;
+    unsafe static mut BUFFER: u8;
+    #[cfg(any())]
+    safe static r#ref: u32 = 1;
 }
 
 pub struct Processor {

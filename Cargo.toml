@@ -3,6 +3,16 @@ members = ["crates/common", "crates/guarded"]
 default-members = [".", "crates/common", "crates/guarded"]
 resolver = "3"
 
+[patch.crates-io]
+tree-sitter-rust = { path = "crates/tree-sitter-rust" }
+
+# Cargo leaves build dependencies unoptimized even in release builds.
+[profile.dev.package.tree-sitter-generate]
+opt-level = 2
+
+[profile.release.package.tree-sitter-generate]
+opt-level = 2
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.90"
