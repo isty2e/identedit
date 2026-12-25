@@ -42,21 +42,27 @@ impl LoadedPlan {
         if let Some(expected) = expected
             && expected != digest
         {
-            return Err(invalid(format!(
-                "Plan digest mismatch: expected {expected}, got {digest}"
-            )));
+            return Err(invalid(
+                "Plan digest mismatch: --expect does not match this input. Check the trusted plan and reviewed digest; review any replacement before applying it",
+            ));
         }
 
-        let artifact: Artifact<Vec<InputSummary>, Vec<PlannedSource>> = decode_object(bytes)
-            .map_err(|e| {
-                invalid(format!(
-                    "Invalid plan; create a new plan from requests: {e}"
-                ))
-            })?;
+        let plan = Self::validate(bytes).map_err(|mut cause| {
+            if let IdenteditError::InvalidRequest { message } = &mut cause {
+                message.push_str(
+                    ". Check the trusted input or create and review a new plan from requests",
+                );
+            }
+            cause
+        })?;
+        Ok(Self { plan, digest })
+    }
+
+    fn validate(bytes: &[u8]) -> Result<FixedPlan, IdenteditError> {
+        let artifact: Artifact<Vec<InputSummary>, Vec<PlannedSource>> =
+            decode_object(bytes).map_err(|e| invalid(format!("Invalid plan: {e}")))?;
         if artifact.version != VERSION {
-            return Err(invalid(
-                "Unsupported plan version; create a new plan from requests",
-            ));
+            return Err(invalid("Unsupported plan version"));
         }
 
         let mut sources = BTreeMap::new();
@@ -69,12 +75,9 @@ impl LoadedPlan {
             }
         }
         coverage.check(&artifact.inputs)?;
-        Ok(Self {
-            plan: FixedPlan {
-                inputs: artifact.inputs,
-                sources,
-            },
-            digest,
+        Ok(FixedPlan {
+            inputs: artifact.inputs,
+            sources,
         })
     }
 }

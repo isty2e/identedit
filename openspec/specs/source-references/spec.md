@@ -155,6 +155,30 @@ A structural read or fresh edit address, including a move’s destination node, 
 - **WHEN** a caller lists functions in `.bashrc`
 - **THEN** Identedit uses the Bash grammar, while an arbitrary extensionless `script` has no parser
 
+### Requirement: Distinguish required parser failures from source syntax errors
+Failure to start a required parser or obtain a tree SHALL return `parser_unavailable`, including during required configuration checks. Only syntax rejection of the original SHALL return `parse_failure`. Neither uses `error.stage`. Invalid supplied values and invalid combined configuration remain `invalid_request`. Result diagnostics are separate.
+
+#### Scenario: An intact neighbor in a rejected source
+- **WHEN** an original syntax tree has errors outside the requested selection
+- **THEN** structural reads and fresh structural edits fail even with a matching base and reference
+- **AND** no recovered hits, partial inventory, inferred creation, plan publication or target changes result
+- **AND** explicit line edits and replay of fixed plans and inverses do not require a fresh structural selection
+
+#### Scenario: One failure in a multi-file read
+- **WHEN** a later file fails to open or parse
+- **THEN** identify that operand in `error.file` and return no earlier files
+
+### Requirement: Locate syntax rejection in read coordinates
+Identify the file and parser. Explain that valid syntax may be unsupported and how to inspect lines and guard an explicit line edit. `error.line` SHALL give the first error or missing node's start below the root, one-based as in `read`, including bare CR. Omit the line for empty input, a root error alone, EOF after a final terminator, or joint C and C++ rejection of a header.
+
+#### Scenario: A missing token at EOF
+- **WHEN** the detection is at EOF on an unterminated last line
+- **THEN** report that real line, without claiming it caused the error
+
+#### Scenario: A requested line is outside the file
+- **WHEN** an edit requests line 6 in a five-line file
+- **THEN** report the requested number and actual count in the message without `error.line`
+
 ### Requirement: Configuration references identify editable subjects
 JSON and TOML hits SHALL show the path, role (`member`, `element`, `root`), shape (`scalar`, `mapping`, `sequence`) and container `child_count`, including zero. Only members have key names. JSON `path` uses decoded keys and zero-based indices. Mark `path_ambiguous` if a path is not unique, including duplicate ancestors or off-page duplicates. A reference identifies the occurrence, not its key or value token.
 
@@ -184,7 +208,7 @@ Only JSON and TOML SHALL support configuration paths and configuration reference
 
 #### Scenario: JSON-shaped YAML
 - **WHEN** a YAML file contains `{"port":80}`
-- **THEN** a path lookup for `port` fails, but a syntax listing returns syntax references
+- **THEN** a path lookup for `port` explains the JSON/TOML restriction and suggests syntax or lines, while a syntax listing returns syntax references
 - **AND** the caller can use a fresh syntax reference with its base or explicitly address lines to edit the file
 
 ### Requirement: Page the occurrences before adding context

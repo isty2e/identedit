@@ -107,7 +107,7 @@ impl Operand {
 
     fn source_error(&self, cause: IdenteditError) -> IdenteditError {
         match cause {
-            IdenteditError::GuardedInput { .. } => cause,
+            IdenteditError::GuardedInput { .. } => cause.at_file(&self.binding.file),
             _ => cause.with_origins([self.origin(FileScope::Source)]),
         }
     }
@@ -148,7 +148,7 @@ impl<'a> SeenSources<'a> {
         if let Some(other) = self.0.insert(key, first) {
             let mut operands = [other, first];
             operands.sort_unstable_by_key(|o| o.position);
-            return Err(invalid("Distinct paths refer to the same file")
+            return Err(invalid("Distinct paths refer to the same file; check all aliases and choose one path for that file")
                 .with_origins(operands.map(|o| o.origin(FileScope::Source))));
         }
         Ok(())
@@ -208,7 +208,7 @@ impl FixedPlan {
                 {
                     return Err(operand
                         .binding
-                        .version_mismatch(expected, group.original.base)
+                        .version_mismatch()
                         .with_origins([operand.origin(FileScope::Entry)]));
                 }
                 group.operands.push(operand);
@@ -327,7 +327,7 @@ impl PlannedSource {
 
     pub(crate) fn version_mismatch(&self, snapshot: &SourceSnapshot) -> IdenteditError {
         match &self.action {
-            Action::Check => self.binding().version_mismatch(self.base, snapshot.base),
+            Action::Check => self.binding().version_mismatch(),
             Action::Text { result, .. } => IdenteditError::StaleText {
                 path: self.binding().file.clone(),
                 expected: self.base,
@@ -406,7 +406,9 @@ impl PlannedSource {
         };
         let output = render(snapshot.text()?, splices, inverse)?;
         if blake3::hash(output.as_bytes()) != *result {
-            return Err(invalid("Rendered bytes do not match the planned result"));
+            return Err(invalid(
+                "Rendered bytes do not match the planned result; check the plan's provenance and rebuild from confirmed targets",
+            ));
         }
         Ok(Some(output))
     }
@@ -448,12 +450,14 @@ pub(super) fn render_parts<'a, T>(
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0;
     for (std::ops::Range { start, end }, replacement, part) in parts {
-        let untouched = text
-            .get(cursor..start)
-            .ok_or_else(|| invalid("Invalid splice order or offset"))?;
-        let removed = text
-            .get(start..end)
-            .ok_or_else(|| invalid("Invalid splice extent"))?;
+        let untouched = text.get(cursor..start).ok_or_else(|| {
+            invalid(
+                "Invalid splice order or offset; check the edits against the original byte ranges",
+            )
+        })?;
+        let removed = text.get(start..end).ok_or_else(|| {
+            invalid("Invalid splice extent; check the edit against the original byte range")
+        })?;
         output.push_str(untouched);
         let offset = output.len();
         output.push_str(replacement);

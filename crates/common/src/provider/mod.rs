@@ -14,6 +14,13 @@ pub enum ConfigFormat {
 }
 
 impl ConfigFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Json => "JSON",
+            Self::Toml => "TOML",
+        }
+    }
+
     /// Treat bare CR as LF in TOML documents without changing source byte offsets.
     pub fn parser_text(self, text: &str) -> Cow<'_, str> {
         if self == Self::Toml

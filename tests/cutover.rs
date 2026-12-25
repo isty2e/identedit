@@ -49,6 +49,9 @@ fn missing_operands_survive_the_io_error_without_lossy_conversion() {
             );
             if args[0] == "preview" {
                 assert_eq!(error["origins"][0]["file"].to_string(), expected);
+                assert!(error.get("file").is_none());
+            } else {
+                assert_eq!(error["file"].to_string(), expected);
             }
         }
     }
@@ -225,6 +228,24 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
     ] {
         write(&[&["--current"][..], flags].concat());
     }
+    let text = [
+        "--json",
+        "--current",
+        "--boundary",
+        "end",
+        "--insert",
+        "--text",
+    ];
+    let missing = String::from_utf8(write(&text)).unwrap();
+    let empty = String::from_utf8(write(&[&text[..], &[""]].concat())).unwrap();
+    assert!(
+        missing.contains("--text") && !missing.contains("explicit empty"),
+        "{missing}"
+    );
+    assert!(
+        empty.contains("--text") && empty.contains("explicit empty"),
+        "{empty}"
+    );
     for (command, value) in [
         (&["preview"][..], "- [x] item"),
         (&["write", "--save-inverse", "undo"], "--no-diff"),
@@ -457,7 +478,10 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
             "--delete",
         ],
     ] {
-        let response = failure(run(args));
+        let output = run(args);
+        let raw = std::str::from_utf8(&output.stdout).unwrap();
+        assert_eq!(raw.matches(r#""file":"#).count(), 1, "{raw}");
+        let response = failure(output);
         let error = &response["error"];
         assert_eq!(error["type"], "ambiguous_target");
         assert_eq!(error["file"], file);
@@ -523,10 +547,23 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         fs::read_to_string(file).unwrap(),
         "def f(): pass\n".repeat(17) + "def h(): pass\ndef g(): pass\n"
     );
-    let stale = failure(run(&[
-        "read", file, "--json", "--base", base, "--lines", "18-",
-    ]));
-    assert_eq!(stale["error"]["type"], "precondition_failed");
+    for (command, selection) in [
+        ("read", &["--lines", "18-"][..]),
+        ("read", &["--kind", "function_definition", "--name", "g"]),
+        (
+            "preview",
+            &["--ref", reference.as_str().unwrap(), "--delete"],
+        ),
+    ] {
+        let args = [&[command, file, "--json", "--base", base][..], selection].concat();
+        let stale = failure(run(&args));
+        assert_eq!(stale["error"]["type"], "precondition_failed");
+        let message = stale["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("--base") && !message.contains(selection[0]),
+            "{message}"
+        );
+    }
     let other = dir.path().join("y.py");
     fs::write(&other, "def different(): pass").unwrap();
     let missing = run(&[
@@ -540,6 +577,10 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
     ]);
     let cause = common::text_failure(missing);
     assert!(cause.starts_with("failed: target_missing"), "{cause}");
+    assert!(
+        cause.contains("--kind") && cause.contains("--name"),
+        "{cause}"
+    );
     let injected = common::text_failure(run(&[
         "read",
         file,
@@ -571,12 +612,35 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
     let page = read_file(file, &["--lines", "1-5", "--show-anchors"]);
     assert_eq!(page["lines"], json!(["one", "two", "three", "four"]));
     let base = page["base"].as_str().unwrap();
-    assert_eq!(
-        failure(run(&[
-            "write", "--json", file, "--base", base, "--lines", "1-5", "--delete"
-        ]))["status"],
-        "rejected"
-    );
+    for (target, action, pointer) in [
+        ("1-5", &["--delete"][..], "/target"),
+        ("1", &["--move-before", "5"], "/op/gap/before"),
+        ("1", &["--move-after", "5"], "/op/gap/after"),
+    ] {
+        let edit = [
+            &["write", file, "--base", base, "--lines", target][..],
+            action,
+        ]
+        .concat();
+        let response = failure(run(&[&edit[..], &["--json"]].concat()));
+        assert_eq!(response["status"], "rejected");
+        let error = &response["error"];
+        assert_eq!(error["file"], file);
+        assert!(error.get("line").is_none());
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":format!("/files/0/edits/0{pointer}")}])
+        );
+        let text = common::text_failure(run(&edit));
+        assert!(text.contains(error["message"].as_str().unwrap()), "{text}");
+        for term in ["--lines", action[0], "Line 5", "4 lines"] {
+            assert!(text.contains(term), "{text}");
+        }
+        assert!(
+            !text.contains("/files/") && !text.contains("input="),
+            "{text}"
+        );
+    }
     let a = &page["anchors"];
     let first = a[0].as_str().unwrap();
     let last = a[3].as_str().unwrap();
@@ -646,6 +710,12 @@ fn edits_pin_exact_endpoints_even_when_the_read_page_was_clipped() {
             &request,
         ));
         assert_eq!(rejected["error"]["type"], "invalid_request");
+        assert!(
+            rejected["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("within this object")
+        );
         assert_eq!(
             rejected["error"]["origins"],
             json!([{"input":0,"pointer":"/files/0/edits/0"}])
@@ -775,12 +845,81 @@ fn a_zero_byte_stream_is_not_an_instruction_to_erase_source() {
                 "",
             ));
             assert_eq!(error["status"], "rejected");
+            assert!(error["error"].get("file").is_none());
+            let message = error["error"]["message"].as_str().unwrap();
+            let input = if source == "-" {
+                "stdin".to_owned()
+            } else {
+                json!(source).to_string()
+            };
+            assert!(
+                message.contains(&input)
+                    && message.contains("--text-file")
+                    && message.contains("producer"),
+                "{message}"
+            );
+            assert!(!message.contains("--empty-text"), "{message}");
+            assert!(
+                !message.contains("--output") && !message.contains("--save-inverse"),
+                "{message}"
+            );
             assert!(!output.exists());
             assert_eq!(fs::read_to_string(&file).unwrap(), original);
         }
         let invalid = run(&[args.as_slice(), &["--text", ""]].concat());
         assert_eq!(invalid.status.code(), Some(2));
         assert!(invalid.stdout.is_empty());
+    }
+    let base = read_file(file.to_str().unwrap(), &["--base-only"]);
+    let token = base["base"].as_str().unwrap();
+    for (flags, hint, allows_empty) in [
+        (
+            &["--base", token, "--lines", "1", "--replace"][..],
+            "--delete",
+            true,
+        ),
+        (
+            &["--base", token, "--lines", "1", "--insert-after"],
+            "blank line",
+            true,
+        ),
+        (
+            &["--current", "--boundary", "end", "--insert"],
+            "spaces",
+            false,
+        ),
+        (
+            &["--current", "--config-path", "setting", "--replace"],
+            r#"--text '""'"#,
+            false,
+        ),
+        (
+            &[
+                "--current",
+                "--kind",
+                "function_definition",
+                "--name",
+                "f",
+                "--scoped-regex",
+                "f",
+            ],
+            "regex",
+            true,
+        ),
+    ] {
+        let args = [
+            &["preview", "--json", file.to_str().unwrap()][..],
+            flags,
+            &["--text-file", "-"],
+        ]
+        .concat();
+        let result = failure(stdin(&args, ""));
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("stdin") && message.contains(hint),
+            "{message}"
+        );
+        assert_eq!(message.contains("--empty-text"), allows_empty, "{message}");
     }
     for value in ["-", "- [x] item\n", "--no-diff", " \t\n"] {
         let via_file = success(stdin(

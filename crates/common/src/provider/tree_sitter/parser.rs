@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 use crate::error::IdenteditError;
-use crate::provider::{node_text, normalize_bare_cr_for_parser};
+use crate::provider::{ConfigFormat, node_text, normalize_bare_cr_for_parser};
 
 use super::Provider;
 use super::catalog::LanguageSpec;
@@ -25,7 +25,7 @@ impl Grammar {
 
     pub(super) fn json() -> Self {
         Self {
-            language: tree_sitter_json::LANGUAGE.into(),
+            language: ConfigFormat::Json.language(),
             name: Provider::Json.name(),
             normalize_bare_cr: false,
         }
@@ -53,15 +53,28 @@ impl Grammar {
         let mut parser = Parser::new();
         parser
             .set_language(&self.language)
-            .map_err(|error| IdenteditError::LanguageSetup {
+            .map_err(|error| IdenteditError::ParserUnavailable {
+                provider: self.name,
                 message: error.to_string(),
             })?;
         parser
             .parse(source, None)
-            .ok_or_else(|| IdenteditError::ParseFailure {
+            .ok_or_else(|| IdenteditError::ParserUnavailable {
                 provider: self.name,
                 message: "Tree-sitter returned no syntax tree".to_string(),
             })
+    }
+}
+
+impl ConfigFormat {
+    /// Keep syntax errors in the tree for checks on supplied values and rendered edits.
+    pub fn parse_tree(self, text: &str) -> Result<Tree, IdenteditError> {
+        Grammar {
+            language: self.language(),
+            name: self.name(),
+            normalize_bare_cr: self == Self::Toml,
+        }
+        .parse_tree(text.as_bytes())
     }
 }
 

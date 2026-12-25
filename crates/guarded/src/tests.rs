@@ -78,7 +78,11 @@ fn preview_restoration(inverse: &FixedPlan, files: &[(&SourceSnapshot, &str)]) -
 }
 
 fn error_body(error: IdenteditError) -> Value {
-    let mut response = serde_json::to_value(crate::error_response::error_response(&error)).unwrap();
+    let mut response = serde_json::to_value(crate::error_response::error_response(
+        &error,
+        Default::default(),
+    ))
+    .unwrap();
     response["error"].take()
 }
 
@@ -1309,21 +1313,26 @@ fn a_gap_conflicts_with_both_logical_edges_and_the_interior_in_either_order() {
     let after = |n| insert(n, "insert_after");
     let edge = |at: &str| json!({"target":{"boundary":at},"op":{"type":"insert","text":"x"}});
     let range = json!({"target":{"lines":[1,2]},"op":{"type":"delete"}});
-    for (source, left, right) in [
-        ("", edge("start"), edge("end")),
-        ("a\nb", before(1), edge("start")),
-        ("a\nb", after(2), edge("end")),
-        ("a\nb", after(1), before(2)),
-        ("a\nb", edge("start"), replace(1, "a")),
-        ("a\nb", after(1), replace(1, "a")),
-        ("a\nb", after(1), delete(2)),
-        ("a\nb\n", edge("end"), replace(2, "B")),
-        ("a\nb", before(2), range),
-        ("\nb", before(1), replace(1, "")),
+    for (source, left, right, same_gap) in [
+        ("", edge("start"), edge("end"), true),
+        ("a\nb", before(1), edge("start"), true),
+        ("a\nb", after(2), edge("end"), true),
+        ("a\nb", after(1), before(2), true),
+        ("a\nb", edge("start"), replace(1, "a"), false),
+        ("a\nb", after(1), replace(1, "a"), false),
+        ("a\nb", after(1), delete(2), false),
+        ("a\nb\n", edge("end"), replace(2, "B"), false),
+        ("a\nb", before(2), range, false),
+        ("\nb", before(1), replace(1, ""), false),
     ] {
         fs::write(&file, source).unwrap();
         for pair in [[left.clone(), right.clone()], [right, left]] {
             let error = plan(&file, pair.into()).unwrap_err();
+            assert_eq!(
+                error.to_string().contains("intended order"),
+                same_gap,
+                "{error}"
+            );
             let IdenteditError::GuardedInput { origins, .. } = error else {
                 panic!("{error}")
             };

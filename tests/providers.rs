@@ -922,7 +922,12 @@ fn malformed_sources_fail_structural_reads_and_writes_in_the_selected_provider()
             let result = failure(run_identedit(args));
             let error = &result["error"];
             assert_eq!(error["type"], "parse_failure", "{extension}: {result}");
-            assert_eq!(error["stage"], "source");
+            assert!(error.get("stage").is_none());
+            assert!(error.get("candidates").is_none());
+            let message = error["message"].as_str().unwrap();
+            for term in ["unsupported", "--base", "--lines"] {
+                assert!(message.contains(term), "{message}");
+            }
             assert!(
                 error["message"].as_str().unwrap().contains(provider),
                 "{result}"
@@ -1036,6 +1041,13 @@ fn headers_can_switch_dialects_and_report_joint_rejection_without_a_spurious_spa
             fs::read_to_string(path).unwrap().trim_end(),
             after.trim_end()
         );
+        if !valid {
+            let report = failure(run_identedit(&[
+                "read", path, "--list", "--lines", "1-", "--json",
+            ]));
+            assert_eq!(report["error"]["type"], "parse_failure");
+            assert!(report["error"].get("line").is_none());
+        }
     }
 }
 

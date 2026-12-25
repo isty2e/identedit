@@ -6,8 +6,44 @@ use identedit_common::Error;
 use identedit_common::path::PathValue;
 use serde::Serialize;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ErrorContext {
+    pub(crate) edit: Option<EditFlags>,
+    pub(crate) save_option: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EditFlags {
+    pub(crate) site: &'static str,
+    pub(crate) operation: &'static str,
+    pub(crate) body: Option<&'static str>,
+}
+
+impl EditFlags {
+    fn label(self, cause: &IdenteditError, scope: Option<FileScope>) -> Option<String> {
+        match cause {
+            IdenteditError::FilePreconditionFailed { .. } if scope == Some(FileScope::Entry) => {
+                Some("--base".into())
+            }
+            IdenteditError::Common(
+                Error::ParseFailure { .. } | Error::ParserUnavailable { .. },
+            )
+            | IdenteditError::NoProvider
+            | IdenteditError::TargetMissingSelector { .. }
+            | IdenteditError::AmbiguousTargetSelector { .. } => Some(self.site.into()),
+            _ if scope.is_some() => None,
+            _ => Some(match self.body {
+                Some(body) => format!("{} {} {body}", self.site, self.operation),
+                None => format!("{} {}", self.site, self.operation),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorResponse<'a> {
+    #[serde(skip)]
+    inline: bool,
     #[serde(flatten)]
     outcome: Option<&'a GuardedFailure>,
     error: ErrorBody<'a>,
@@ -32,7 +68,9 @@ struct ErrorBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     matches_proposed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stage: Option<&'static str>,
+    file: Option<&'a PathValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
 }
 
 impl ErrorResponse<'_> {
@@ -80,9 +118,6 @@ impl ErrorResponse<'_> {
             text.push('\n');
         }
         text.push_str(error.r#type);
-        if let Some(stage) = error.stage {
-            write!(text, " (stage={stage})").unwrap();
-        }
         text.push_str(": ");
         for ch in error.message.chars() {
             match ch {
@@ -98,7 +133,7 @@ impl ErrorResponse<'_> {
         if let Some(matches) = error.matches_proposed {
             writeln!(text, "matches_proposed={matches}").unwrap();
         }
-        for origin in error.origins {
+        for origin in error.origins.iter().filter(|_| !self.inline) {
             write!(
                 text,
                 "input={} pointer={}",
@@ -122,36 +157,95 @@ impl ErrorResponse<'_> {
     }
 }
 
-pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
-    let mut stage = None;
+pub(crate) fn error_response(error: &IdenteditError, context: ErrorContext) -> ErrorResponse<'_> {
+    let mut line = None;
     let mut matches_proposed = None;
     let kind = match error {
         IdenteditError::PlanPublication {
             output,
             installation,
+            cause,
             source,
         } => {
-            use crate::error::PlanInstallation;
-            let mut response = error_response(source);
-            let published = match installation {
-                PlanInstallation::NotInstalled => Some(false),
-                PlanInstallation::Unconfirmed => None,
-                PlanInstallation::Installed => Some(true),
+            use crate::error::{PlanInstallation, PublicationCause};
+            let mut response = error_response(source, context);
+            let (published, check) = match installation {
+                PlanInstallation::NotInstalled => {
+                    (Some(false), "Plan installation not attempted. ")
+                }
+                PlanInstallation::Unconfirmed => (
+                    None,
+                    "Plan installation uncertain; inspect the output before taking further action. ",
+                ),
+                PlanInstallation::Installed => (
+                    Some(true),
+                    "Plan installed before a later failure; inspect the saved plan and targets before using it. ",
+                ),
             };
             response.error.publication = Some(Publication {
                 output: PathValue(output),
                 published,
             });
+            if *cause == PublicationCause::Output {
+                if matches!(installation, PlanInstallation::NotInstalled) {
+                    response
+                        .error
+                        .message
+                        .insert_str(0, "Check the output path, which may already exist. ");
+                }
+                if let Some(option) = context.save_option {
+                    response.error.message = format!("{option}: {}", response.error.message);
+                }
+            }
+            response.error.message.insert_str(0, check);
             return response;
         }
         IdenteditError::GuardedFailure { outcome, source } => {
-            let mut response = error_response(source);
+            let mut response = error_response(source, context);
             response.outcome = Some(outcome);
+            match outcome {
+                GuardedFailure::Rejected => {}
+                GuardedFailure::RolledBack { .. } => response
+                    .error
+                    .message
+                    .insert_str(0, "Check the restored files before continuing. "),
+                GuardedFailure::RollbackFailed { .. } => response.error.message.insert_str(
+                    0,
+                    "Inspect unresolved files first; do not repeat or undo the batch blindly. ",
+                ),
+            }
             return response;
         }
-        IdenteditError::GuardedInput { source, origins } => {
-            let mut response = error_response(source);
+        IdenteditError::InputContext { label, source } => {
+            let mut response = error_response(source, Default::default());
+            response.error.message = format!("{label}: {}", response.error.message);
+            return response;
+        }
+        IdenteditError::GuardedInput {
+            source,
+            origins,
+            file,
+        } => {
+            let mut response = error_response(source, context);
             response.error.origins = origins;
+            response.error.file = file.as_ref();
+            let origin_target = match origins.as_slice() {
+                [origin] => origin.target(),
+                _ => None,
+            };
+            let target = file
+                .as_ref()
+                .or_else(|| origin_target.map(|(path, _)| path));
+            if let Some(file) = target
+                && !source.names_path(file)
+            {
+                response.error.message = format!("{file}: {}", response.error.message);
+            }
+            if let Some(edit) = context.edit
+                && let Some(flags) = edit.label(source, origin_target.map(|(_, scope)| scope))
+            {
+                response.error.message = format!("{flags}: {}", response.error.message);
+            }
             return response;
         }
 
@@ -160,12 +254,12 @@ pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
         IdenteditError::Common(Error::PathChanged { .. }) => "path_changed",
         IdenteditError::HardLinked { .. } => "hard_linked",
         IdenteditError::LinkCountUnavailable { .. } => "link_count_unavailable",
-        IdenteditError::Common(Error::ParseFailure { .. }) => {
-            stage = Some("source");
+        IdenteditError::Common(Error::ParseFailure { line: detected, .. }) => {
+            line = *detected;
             "parse_failure"
         }
-        IdenteditError::NoProvider { .. } => "no_provider",
-        IdenteditError::Common(Error::LanguageSetup { .. }) => "parse_failure",
+        IdenteditError::NoProvider => "no_provider",
+        IdenteditError::Common(Error::ParserUnavailable { .. }) => "parser_unavailable",
         IdenteditError::InvalidRequest { .. }
         | IdenteditError::Common(Error::InvalidRequest { .. }) => "invalid_request",
         IdenteditError::TargetMissingSelector { .. } => "target_missing",
@@ -179,7 +273,30 @@ pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
             "precondition_failed"
         }
     };
+    let message = match error {
+        IdenteditError::Common(Error::ParseFailure {
+            provider, message, ..
+        }) => {
+            let location = line.map(|n| format!(" at line {n}")).unwrap_or_default();
+            format!(
+                "{provider}: {message}{location}. Valid syntax may be unsupported. Inspect the source with read --lines; guard an explicit line edit with --base from that read"
+            )
+        }
+        IdenteditError::AmbiguousTargetSelector {
+            selector,
+            candidates,
+            details: None,
+        } => {
+            format!(
+                "Duplicate configuration key at {selector} ({candidates} matches). Use read --list --kind member --context 0 --json and confirm the intended entry, including its parents"
+            )
+        }
+        IdenteditError::InvalidRequest { message }
+        | IdenteditError::Common(Error::InvalidRequest { message }) => message.clone(),
+        _ => error.to_string(),
+    };
     ErrorResponse {
+        inline: context.edit.is_some(),
         outcome: None,
         error: ErrorBody {
             candidates: match error {
@@ -187,11 +304,12 @@ pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
                 _ => None,
             },
             r#type: kind,
-            message: error.to_string(),
+            message,
             origins: &[],
             publication: None,
             matches_proposed,
-            stage,
+            file: None,
+            line,
         },
     }
 }
@@ -199,6 +317,23 @@ pub(crate) fn error_response(error: &IdenteditError) -> ErrorResponse<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_parser_failures_do_not_blame_source_syntax() {
+        let cause = IdenteditError::from(Error::ParserUnavailable {
+            provider: "TOML",
+            message: "no syntax tree".into(),
+        })
+        .with_context("--list")
+        .at_file(std::path::Path::new("config.toml"));
+        let response = error_response(&cause, Default::default());
+        let error = &serde_json::to_value(&response).unwrap()["error"];
+        assert_eq!(error["type"], "parser_unavailable");
+        assert_eq!(error["file"], "config.toml");
+        assert!(error.get("line").is_none() && error.get("stage").is_none());
+        let text = response.text().unwrap();
+        assert!(text.contains("TOML") && text.contains("build"), "{text}");
+    }
 
     #[test]
     fn guarded_errors_do_not_inherit_assumptions_from_legacy_apply() {
@@ -227,7 +362,8 @@ mod tests {
                 outcome: crate::error::GuardedFailure::Rejected,
                 source: Box::new(cause.into()),
             };
-            let response = serde_json::to_value(error_response(&error)).unwrap();
+            let response =
+                serde_json::to_value(error_response(&error, Default::default())).unwrap();
             let error = &response["error"];
             let message = error["message"].as_str().unwrap();
 
@@ -254,8 +390,9 @@ mod tests {
                 unresolved: vec![PathValue(path.as_os_str().to_owned())],
             },
         };
-        let result = serde_json::to_value(error_response(&error)).unwrap();
-        let text = error_response(&error).text().unwrap();
+        let response = error_response(&error, Default::default());
+        let text = response.text().unwrap();
+        let result = serde_json::to_value(response).unwrap();
         assert!(
             text.starts_with(&format!(
                 "rollback_failed\nunresolved: {}\nrestored: {}\nio_error:",

@@ -38,8 +38,106 @@ fn multi_file_filters_keep_empty_results_but_failures_discard_every_partial_resu
     ] {
         let result = failure(list(a, b));
         assert_eq!(result["error"]["type"], kind);
+        let operand = if kind == "parse_failure" {
+            &bad
+        } else {
+            &missing
+        };
+        assert_eq!(result["error"]["file"], json!(operand));
+        let message = result["error"]["message"].as_str().unwrap();
+        assert_eq!(
+            message.contains("--list"),
+            kind == "parse_failure",
+            "{message}"
+        );
         assert!(result.get("files").is_none());
         assert!(!result.to_string().contains("def target"));
+    }
+    let failure = failure(run_identedit(&[
+        "read",
+        "--json",
+        "--base-only",
+        first.to_str().unwrap(),
+        missing.to_str().unwrap(),
+    ]));
+    assert_eq!(failure["error"]["file"], json!(missing));
+    assert!(failure.get("files").is_none());
+}
+
+#[test]
+fn an_invalid_file_operand_appears_once_in_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [".", dir.path().to_str().unwrap()] {
+        for args in [
+            &["read", "--json", path][..],
+            &[
+                "preview",
+                "--json",
+                path,
+                "--current",
+                "--boundary",
+                "end",
+                "--insert",
+                "--text",
+                "!",
+            ],
+        ] {
+            let report = failure(run_identedit(args));
+            let message = report["error"]["message"].as_str().unwrap();
+            assert_eq!(
+                message.matches(&json!(path).to_string()).count(),
+                1,
+                "{message}"
+            );
+            assert!(!message.contains("--insert"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn syntax_detections_use_read_line_numbers_without_exposing_recovered_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.py");
+    let path = file.to_str().unwrap();
+    for end in ["\r", "\r\n", "\n"] {
+        let source = format!("def ok(): pass{end}x = 1{end}def broken(: pass{end}");
+        fs::write(path, &source).unwrap();
+        let report = failure(run_identedit(&[
+            "read",
+            path,
+            "--kind",
+            "function_definition",
+            "--name",
+            "ok",
+            "--json",
+        ]));
+        assert_eq!(report["error"]["type"], "parse_failure");
+        assert_eq!(report["error"]["line"], 3);
+        assert_eq!(report["error"]["file"], path);
+        assert!(report.get("files").is_none());
+        let lines = read_file(path, &["--lines", "3"]);
+        assert_eq!(lines["lines"], json!(["def broken(: pass"]));
+        let base = lines["base"].as_str().unwrap();
+        let saved = dir.path().join("out");
+        let result = failure(run_identedit(&[
+            "plan",
+            path,
+            "--base",
+            base,
+            "--ref",
+            "bad",
+            "--delete",
+            "--json",
+            "-o",
+            saved.to_str().unwrap(),
+        ]));
+        assert_eq!(result["error"]["type"], "parse_failure");
+        assert_eq!(result["error"]["line"], 3);
+        assert!(!saved.exists());
+        success(run_identedit(&[
+            "preview", "--json", path, "--base", base, "--lines", "3", "--delete",
+        ]));
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
 }
 

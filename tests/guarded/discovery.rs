@@ -253,7 +253,14 @@ fn all_headers_and_the_operand_must_name_the_same_source() {
     let alias = "./a/f name";
     let file = receipt(run(&[alias]));
     assert_eq!(file["files"][0]["file"], alias);
-    assert!(!run(&["f name"]).status.success());
+    let mismatch = crate::common::failure(run(&["f name"]));
+    let error = &mismatch["error"];
+    assert_eq!(error["type"], "invalid_request");
+    assert!(error.get("file").is_none());
+    assert!(
+        error["message"].as_str().unwrap().contains("--from-diff"),
+        "{error}"
+    );
 
     for headers in [
         "diff --git b/a/f name a/a/f name\n--- b/a/f name\t\n+++ a/a/f name\t",
@@ -433,6 +440,59 @@ fn invalid_rows_and_directives_report_the_original_diff_line_and_no_partial_resu
             message.contains("line 10") && message.contains(hint),
             "{message}"
         );
+    }
+}
+
+#[test]
+fn diff_inputs_are_not_target_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let path = missing.to_str().unwrap();
+    let aux = super::common::failure(run_identedit(&["read", "--json", "--from-diff", path]));
+    assert!(aux["error"].get("file").is_none());
+    assert!(
+        aux["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--from-diff")
+    );
+    let diff = format!("--- {path}\n+++ {path}\n@@\n-x\n+y\n");
+    let report = super::common::failure(run_identedit_with_stdin(
+        &["read", "--json", "--from-diff", "-"],
+        &diff,
+    ));
+    assert_eq!(report["error"]["type"], "io_error");
+    assert_eq!(report["error"]["file"], path);
+    assert!(
+        !report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--from-diff"),
+        "{report}"
+    );
+
+    let target = dir.path().join("source");
+    fs::write(&target, "x\n").unwrap();
+    let report = super::common::failure(run_identedit_with_stdin(
+        &[
+            "read",
+            "--json",
+            "--from-diff",
+            "-",
+            target.to_str().unwrap(),
+        ],
+        &diff,
+    ));
+    let error = &report["error"];
+    assert_eq!(error["type"], "io_error");
+    assert!(error.get("file").is_none(), "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("--from-diff") && message.contains("header"),
+        "{message}"
+    );
+    for name in [&target, &missing] {
+        assert!(message.contains(&json!(name).to_string()), "{message}");
     }
 }
 

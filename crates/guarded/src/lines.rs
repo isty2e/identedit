@@ -56,16 +56,23 @@ impl<'a> Lines<'a> {
         self.text[span.start..span.end].trim_end_matches(['\r', '\n'])
     }
 
-    fn resolve(&self, target: &LineRange) -> Result<std::ops::Range<usize>, IdenteditError> {
+    fn resolve(
+        &self,
+        target: &LineRange,
+        role: &str,
+    ) -> Result<std::ops::Range<usize>, IdenteditError> {
         let [first, last] = target.endpoints();
         if last > self.spans.len() {
-            return Err(invalid(format!("Line {last} is outside the file")));
+            return Err(invalid(format!(
+                "{role}Line {last} is outside the file ({} lines). Read the numbered lines again and confirm the range",
+                self.spans.len()
+            )));
         }
         if let LineRange::Anchors(anchors) = target {
             for anchor in anchors {
                 if compute_line_hash(self.content(anchor.line() - 1)) != *anchor.hash() {
                     return Err(invalid(format!(
-                        "Anchor {anchor} does not match the original line"
+                        "{role}Anchor {anchor} does not match the original line. Use read --show-anchors and confirm the target before taking fresh anchors"
                     )));
                 }
             }
@@ -77,7 +84,7 @@ impl<'a> Lines<'a> {
         Ok(match gap {
             LineGap::Boundary(edge) => edge.offset(0, self.spans.len()),
             LineGap::At(lines, edge) => {
-                let row = self.resolve(&lines)?;
+                let row = self.resolve(&lines, "Insertion point: ")?;
                 edge.offset(row.start, row.end)
             }
         })
@@ -99,10 +106,10 @@ impl<'a> Lines<'a> {
     ) -> Result<(), IdenteditError> {
         let at = |gap| self.gap(gap).map(|i| i..i);
         let (rows, write) = match edit {
-            LineEdit::Replace(lines, text) => (self.resolve(&lines)?, Write::Replace(text)),
-            LineEdit::Delete(lines) => (self.resolve(&lines)?, Write::Delete(Role::Edit)),
+            LineEdit::Replace(lines, text) => (self.resolve(&lines, "")?, Write::Replace(text)),
+            LineEdit::Delete(lines) => (self.resolve(&lines, "")?, Write::Delete(Role::Edit)),
             LineEdit::Cut(lines) => {
-                let rows = self.resolve(&lines)?;
+                let rows = self.resolve(&lines, "Move source: ")?;
                 // Exclude the last terminator and any separator the deletion may consume.
                 let block = &self.text[self.offset(rows.start)..self.content_end(rows.end - 1)];
                 fragments.insert(position, block);
@@ -139,6 +146,7 @@ impl<'a> Lines<'a> {
                     pair[0].position,
                     pair[1].position,
                     self.offset(pair[1].rows.start),
+                    pair[0].rows.is_empty() && pair[1].rows.is_empty(),
                 ));
             }
         }

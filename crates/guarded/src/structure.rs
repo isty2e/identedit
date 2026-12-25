@@ -136,7 +136,9 @@ impl<'tree> Occurrences<'tree> {
 
     pub(crate) fn root(&self) -> Result<Option<usize>, IdenteditError> {
         if self.config.is_none() {
-            return Err(unsupported("Configuration paths require JSON or TOML"));
+            return Err(unsupported(
+                "Configuration paths require JSON or TOML. Inspect syntax with read --list --lines 1- or read numbered lines and edit with --base and --lines",
+            ));
         }
         match self.children.get(&None).map(Vec::as_slice) {
             None | Some([]) => Ok(None),

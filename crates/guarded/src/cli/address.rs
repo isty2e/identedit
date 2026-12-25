@@ -27,21 +27,31 @@ pub(super) fn kind(value: &str) -> Result<String, String> {
     }
 }
 
+fn config_path(path: &str) -> Result<ConfigPath, String> {
+    ConfigPath::parse(path).map_err(|e| format!("--config-path: {e}"))
+}
+
 impl Addresses {
     pub(super) fn single(self, pinned: bool) -> Result<Option<Address>, String> {
         Ok(Some(
             match (self.config_path, self.reference, self.kind, self.name) {
                 (None, None, None, None) => return Ok(None),
-                (Some(path), None, None, None) => {
-                    Address::ConfigPath(ConfigPath::parse(&path).map_err(|e| e.to_string())?)
-                }
+                (Some(path), None, None, None) => Address::ConfigPath(config_path(&path)?),
                 (None, Some(token), None, None) if pinned => Address::Reference(token),
-                (None, Some(_), None, None) => return Err("--ref requires --base".into()),
+                (None, Some(_), None, None) => {
+                    return Err(
+                        "--ref requires --base from the same read --json as the reference".into(),
+                    );
+                }
                 (None, None, Some(kind), Some(name)) => Address::Selector { kind, name },
                 (None, None, ..) => {
                     return Err("Pair --kind and --name, or use read --list for filtering".into());
                 }
-                _ => return Err("Choose only one structural address".into()),
+                _ => {
+                    return Err(
+                        "Choose one of --config-path, --ref or the pair --kind and --name".into(),
+                    );
+                }
             },
         ))
     }
@@ -49,9 +59,7 @@ impl Addresses {
     pub(super) fn inventory(self, exclude: Vec<String>, paged: bool) -> Result<Selection, String> {
         let scope = match (self.config_path, self.reference, self.kind, self.name) {
             (_, Some(_), ..) => return Err("--ref selects one occurrence; omit --list".into()),
-            (Some(path), None, None, None) => {
-                Scope::Children(ConfigPath::parse(&path).map_err(|e| e.to_string())?)
-            }
+            (Some(path), None, None, None) => Scope::Children(config_path(&path)?),
             (Some(_), ..) => {
                 return Err("Choose --config-path or a file-wide --kind/--name search".into());
             }
@@ -59,6 +67,16 @@ impl Addresses {
             (None, None, kind, name) => Scope::Search { kind, name },
         };
         Ok(Selection::List { scope, exclude })
+    }
+}
+
+impl Address {
+    pub(super) fn flags(&self) -> &'static str {
+        match self {
+            Self::Reference(_) => "--ref",
+            Self::ConfigPath(_) => "--config-path",
+            Self::Selector { .. } => "--kind --name",
+        }
     }
 }
 

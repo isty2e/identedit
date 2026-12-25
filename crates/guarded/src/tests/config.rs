@@ -160,6 +160,15 @@ fn missing_branches_keep_first_use_order_and_leaf_origins_across_requests() {
     }
 }
 
+fn shared_gap_origins(result: Result<FixedPlan, IdenteditError>) -> Vec<Origin> {
+    let message = result.as_ref().unwrap_err().to_string();
+    assert!(
+        message.contains("insertion") && message.contains("order"),
+        "{message}"
+    );
+    rejected_origins(result)
+}
+
 #[test]
 fn a_raw_boundary_or_move_still_conflicts_with_every_creation_at_that_gap() {
     let dir = tempfile::tempdir().unwrap();
@@ -182,7 +191,7 @@ fn a_raw_boundary_or_move_still_conflicts_with_every_creation_at_that_gap() {
         entry(&dir.path().join("a.toml"), edits),
     ]);
     assert_eq!(
-        rejected_origins(result),
+        shared_gap_origins(result),
         [
             Origin::new(0, "/files/0/edits/0"),
             Origin::new(0, "/files/1/edits/0"),
@@ -216,9 +225,12 @@ fn a_new_key_does_not_make_a_duplicate_original_unambiguous() {
         plan_requests(&input, &[remove_second, add, upsert(json!(["a"]), "0")]).unwrap_err(),
     );
     assert_eq!(error["type"], "ambiguous_target");
+    assert_eq!(error["file"], json!(input.binding.file));
+    assert!(error.get("candidates").is_none());
+    assert!(error.get("base").is_none());
     assert_eq!(
         error["origins"],
-        json!([{"input":2,"pointer":"/files/0/edits/0"}])
+        json!([{"input":2,"pointer":"/files/0/edits/0/target"}])
     );
 }
 
@@ -440,7 +452,13 @@ fn toml_separators_follow_survivors_and_keep_array_appends_exclusive() {
     );
     for edits in both_orders(append, header) {
         let input = original(&dir, "a.toml", "[[items]]\nid=1");
-        assert_eq!(conflict_inputs(&input, &edits), [0, 1]);
+        assert_eq!(
+            shared_gap_origins(plan_requests(&input, &edits)),
+            [
+                Origin::new(0, "/files/0/edits/0"),
+                Origin::new(1, "/files/0/edits/0")
+            ]
+        );
         let input = original(&dir, "a.toml", "[[items]]\nid=1\n");
         check(
             &input,

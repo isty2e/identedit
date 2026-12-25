@@ -255,7 +255,13 @@ fn an_empty_code_span_can_locate_a_gap_but_cannot_be_moved() {
     let bad = json!({"version":1,"files":[{"file":script,"base":file["base"],"edits":[
         {"target":empty,"op":{"type":"move","destination":0,"gap":{"boundary":"end"},"prefix":"!"}}
     ]}]});
-    assert_eq!(rejected(bad)["type"], "invalid_request");
+    let error = rejected(bad);
+    assert_eq!(error["type"], "invalid_request");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0/edits/0"}])
+    );
+    assert_eq!(error["file"], json!(script));
     assert_eq!(fs::read_to_string(&script).unwrap(), source);
     let request = json!({"version":1,"files":[
         {"file":code,"base":"current","edits":[{"target":{"selector":{"kind":"function_definition","name":"f"}},"op":{
@@ -306,19 +312,56 @@ fn a_move_distinguishes_the_failed_source_from_the_edit_that_requested_it() {
         (attempt(a, broken), &alias, "/files/0"),
     ] {
         assert_eq!(error["type"], "parse_failure");
-        assert_eq!(error["stage"], "source");
+        assert!(error.get("stage").is_none());
+        assert!(error.get("file").is_none());
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&json!(file).to_string()),
+            "{error}"
+        );
+        assert_eq!(error["line"], 1);
         assert_eq!(
             error["origins"],
             json!([{"input":0,"pointer":pointer,"file":file,"scope":"source"}])
         );
     }
 
-    let missing = attempt(a, "def h(): pass\n");
-    assert_eq!(missing["type"], "target_missing");
+    let missing = attempt(b, b);
+    assert_eq!(missing["file"], json!(from));
     assert_eq!(
         missing["origins"],
-        json!([{"input":0,"pointer":"/files/1/edits/0"}])
+        json!([{"input":0,"pointer":"/files/1/edits/0/target"}])
     );
+    let base = read(&["--base-only", to.to_str().unwrap()])["files"][0]["base"].clone();
+    for (error, kind) in [
+        (attempt(a, "def h(): pass\n"), "target_missing"),
+        (attempt(a, &b.repeat(2)), "ambiguous_target"),
+    ] {
+        assert_eq!(error["type"], kind);
+        assert_eq!(error["file"], json!(alias));
+        assert_eq!(error.get("base").is_some(), kind == "ambiguous_target");
+        assert_eq!(
+            error.get("candidates").is_some(),
+            kind == "ambiguous_target"
+        );
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":"/files/1/edits/0/op/gap/before"}])
+        );
+    }
+    let mut stale = request;
+    stale["files"][2]["base"] = base;
+    let error = rejected(stale);
+    assert_eq!(error["type"], "precondition_failed");
+    assert!(error.get("file").is_none());
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/2","file":to,"scope":"entry"}])
+    );
+    assert_eq!(fs::read_to_string(&from).unwrap(), a);
+    assert_eq!(fs::read_to_string(&to).unwrap(), b.repeat(2));
 }
 
 #[test]
@@ -336,6 +379,12 @@ fn moving_to_an_alias_of_the_cut_boundary_reports_one_origin() {
     assert_eq!(
         error["origins"],
         json!([{"input":0,"pointer":"/files/1/edits/0"}])
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not touch")
     );
     assert!(error["message"].as_str().unwrap().contains("13"), "{error}");
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
@@ -379,6 +428,8 @@ fn a_match_conflicts_with_the_same_node_through_an_alias_in_input_order() {
         {"target":{"reference":selected["nodes"][0]["reference"]},"op":{"type":"delete"}}
     ]});
     let error = rejected(json!({"version":1,"files":files}));
+    assert_eq!(error["file"], json!(file));
+    assert!(error["message"].as_str().unwrap().contains("separate"));
     assert_eq!(
         error["origins"],
         json!([
@@ -488,7 +539,10 @@ fn an_explicit_move_gap_does_not_need_a_valid_original_tree() {
     request["files"][0]["edits"] = json!([{"target":{"selector":{"kind":"function_definition","name":"bad"}},"op":{"type":"delete"}}]);
     let error = rejected(request.clone());
     assert_eq!(error["type"], "parse_failure");
-    assert_eq!(error["stage"], "source");
+    assert_eq!(
+        error["origins"],
+        json!([{"input":0,"pointer":"/files/0","file":alias,"scope":"source"}])
+    );
     assert_eq!(fs::read_to_string(&from).unwrap(), source);
     assert_eq!(fs::read_to_string(&to).unwrap(), broken);
 

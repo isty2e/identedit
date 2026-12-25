@@ -21,7 +21,7 @@ pub(super) struct ResolvedWrite<T = Content> {
 }
 
 impl<T> ResolvedWrite<T> {
-    fn is_gap(&self) -> bool {
+    pub(super) fn is_gap(&self) -> bool {
         // An empty line still has a replacement claim at its content position.
         self.span.is_empty() && self.logical_end.is_none()
     }
@@ -61,18 +61,32 @@ impl<T> ResolvedWrite<T> {
     }
 }
 
-pub(super) fn conflict(a: EditPosition, b: EditPosition, gap: usize) -> IdenteditError {
+pub(super) fn conflict(
+    a: EditPosition,
+    b: EditPosition,
+    gap: usize,
+    both_gaps: bool,
+) -> IdenteditError {
     if a == b {
-        return invalid(format!("Move destination at byte {gap} touches its source"))
+        return invalid(format!("Move destination at byte {gap} touches its source; choose a gap that does not touch the source range"))
             .with_origins([a.origin()]);
     }
-    overlap(vec![a, b])
+    write_conflict(vec![a, b], both_gaps)
 }
 
-fn overlap(mut positions: Vec<EditPosition>) -> IdenteditError {
+fn write_conflict(positions: Vec<EditPosition>, only_gaps: bool) -> IdenteditError {
+    let reason = if only_gaps {
+        "Edits share an insertion boundary; combine the insertions in the intended order"
+    } else {
+        "Edits overlap or touch an insertion boundary; combine the changes or choose separate, non-touching ranges"
+    };
+    conflicting(positions, reason)
+}
+
+pub(super) fn conflicting(mut positions: Vec<EditPosition>, reason: &str) -> IdenteditError {
     positions.sort_unstable();
     positions.dedup();
-    invalid("Edits overlap or share an insertion boundary").with_origins(
+    invalid(reason).with_origins(
         positions
             .into_iter()
             .map(EditPosition::origin)
@@ -106,7 +120,8 @@ impl<'a> BoundEdits<'a> {
         let mut config = Vec::new();
         let mut receives_code = false;
         for (position, edit) in edits {
-            let locate = |e: IdenteditError| e.with_origins([position.origin()]);
+            let path = edit.address_path();
+            let locate = |e: IdenteditError| e.with_origins([position.at(path)]);
             match edit {
                 TextEdit::Line(edit) => {
                     lines
@@ -138,19 +153,18 @@ impl<'a> BoundEdits<'a> {
                 config = super::config::resolve(text, &catalog, format, tree, nodes)?;
             } else {
                 for (position, address, op) in nodes {
-                    catalog
+                    let id = catalog
                         .index(&address)
-                        .and_then(|id| {
-                            expand(
-                                text,
-                                position,
-                                catalog.occurrences.nodes[id].spans[0],
-                                op,
-                                &mut literal,
-                                fragments,
-                            )
-                        })
-                        .map_err(|e| e.with_origins([position.origin()]))?;
+                        .map_err(|e| e.with_origins([position.at(op.address_path())]))?;
+                    expand(
+                        text,
+                        position,
+                        catalog.occurrences.nodes[id].spans[0],
+                        op,
+                        &mut literal,
+                        fragments,
+                    )
+                    .map_err(|e| e.with_origins([position.origin()]))?;
                 }
             }
             ReportScope::structural(Some(parsed.provider))
@@ -187,6 +201,7 @@ impl<'a> BoundEdits<'a> {
                     line.position,
                     w.position,
                     line.span.start.max(w.span.start),
+                    line.is_gap() && w.is_gap(),
                 ));
             }
         }
@@ -236,11 +251,15 @@ fn expand<'a>(
         NodeOp::Replace(text) => emit(span.start..span.end, Content::Edit(text)),
         NodeOp::Delete => emit(span.start..span.end, Content::Edit(String::new())),
         NodeOp::Append(_) | NodeOp::ReplaceOrCreate(_) => {
-            return Err(invalid("This operation requires a configuration target"));
+            return Err(invalid(
+                "This operation requires a configuration target; select an entry in JSON or TOML",
+            ));
         }
         NodeOp::Cut => {
             if selected.is_empty() {
-                return Err(invalid("Cannot move an empty code span"));
+                return Err(invalid(
+                    "Cannot move an empty code span; inspect the ranges with read --list --lines and select a nonempty node",
+                ));
             }
             fragments.insert(position, selected);
             emit(span.start..span.end, Content::Cut);
@@ -252,7 +271,9 @@ fn expand<'a>(
         NodeOp::ScopedRegex(regex, replacement) => {
             let mut matches = regex.captures_iter(selected).peekable();
             if matches.peek().is_none() {
-                return Err(invalid("Scoped regex did not match the selected node"));
+                return Err(invalid(
+                    "Scoped regex did not match the selected node; read that node and check the pattern against its text",
+                ));
             }
             for captures in matches {
                 let hit = captures.get(0).unwrap();
@@ -276,6 +297,7 @@ pub(super) fn order_writes<T>(raw: &mut [ResolvedWrite<T>]) -> Result<(), Idente
                 pair[0].position,
                 pair[1].position,
                 pair[1].span.start,
+                pair[0].is_gap() && pair[1].is_gap(),
             ));
         }
     }
@@ -299,10 +321,15 @@ fn check_config<T>(
     external: &[ResolvedWrite<T>],
 ) -> Result<(), IdenteditError> {
     for other in external {
-        let mut positions: Vec<_> = touching(config, other).map(|w| w.position).collect();
+        let mut positions = Vec::new();
+        let mut only_gaps = other.is_gap();
+        for write in touching(config, other) {
+            positions.push(write.position);
+            only_gaps &= write.is_gap();
+        }
         if !positions.is_empty() {
             positions.push(other.position);
-            return Err(overlap(positions));
+            return Err(write_conflict(positions, only_gaps));
         }
     }
     Ok(())

@@ -1,6 +1,6 @@
 use std::fmt::Write;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use identedit_common::path::PathValue;
 use identedit_common::{Span, source_line_spans};
@@ -84,7 +84,7 @@ impl Args {
         let read = self.prepare()?;
         Ok(match read.execute(json) {
             Ok(output) => output,
-            Err(error) => Output::failure(error, json, false),
+            Err(error) => Output::failure(error, json, false, Default::default()),
         })
     }
 
@@ -202,12 +202,15 @@ impl Read {
     fn execute(self, json: bool) -> Result<Output, IdenteditError> {
         match self {
             Self::Diff(diff_input, file) => {
-                let bytes = diff_input.read()?;
-                let input =
-                    std::str::from_utf8(&bytes).map_err(|_| invalid("Expected a UTF-8 diff"))?;
-                let diff = Diff::parse(input)?;
-                let source = diff.source(file.as_deref())?;
-                let text = source.text()?;
+                let locate = |error| diff_input.context("--from-diff", error);
+                let bytes = diff_input.read().map_err(locate)?;
+                let input = std::str::from_utf8(&bytes)
+                    .map_err(|_| locate(invalid("Expected a UTF-8 diff")))?;
+                let diff = Diff::parse(input).map_err(locate)?;
+                let file = diff.target(file.as_deref()).map_err(locate)?;
+                let source = read_source(file)?;
+                diff.check_headers(&source.binding).map_err(locate)?;
+                let text = source.text().map_err(|e| e.at_file(&source.binding.file))?;
                 let lines: Vec<_> = source_line_spans(text)
                     .map(|span| line_text(text, span))
                     .collect();
@@ -229,7 +232,7 @@ impl Read {
                 view,
             } => read_files(files, json, |source| {
                 if let Some(base) = base {
-                    source.check(base)?;
+                    source.check(base).map_err(|e| e.with_context("--base"))?;
                 }
                 if let SourceView::Nodes(reader) = &view {
                     return reader.read(source, &page, anchors);
@@ -249,6 +252,10 @@ impl Read {
     }
 }
 
+fn read_source(path: &Path) -> Result<SourceSnapshot, IdenteditError> {
+    SourceSnapshot::read(path).map_err(|e| e.at_file(path))
+}
+
 fn read_files(
     paths: Vec<PathBuf>,
     json: bool,
@@ -256,9 +263,9 @@ fn read_files(
 ) -> Result<Output, IdenteditError> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let source = SourceSnapshot::read(&path)?;
+        let source = read_source(&path)?;
         files.push(ReadFile {
-            view: view(&source)?,
+            view: view(&source).map_err(|e| e.at_file(&path))?,
             file: source.binding.file,
             base: source.base.to_string(),
         });

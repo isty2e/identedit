@@ -186,6 +186,7 @@ fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_reque
     for args in [&plan[..], &review] {
         let conflict = rejected(run_identedit_with_stdin(args, &request.to_string()));
         assert_eq!(conflict["type"], "invalid_request");
+        assert!(conflict.get("file").is_none());
         assert!(conflict.get("publication").is_none());
         assert_eq!(
             conflict["origins"],
@@ -492,6 +493,12 @@ fn a_byte_preserving_move_still_requires_the_requested_inverse() {
     assert!(committed.get("diff").is_none());
     let before = fs::read(&undo).unwrap();
     let conflict = rejected(save());
+    assert!(
+        conflict["message"]
+            .as_str()
+            .unwrap()
+            .contains("--save-inverse")
+    );
     assert_eq!(
         conflict["publication"],
         json!({"output":undo,"published":false})
@@ -665,6 +672,25 @@ fn pinned_digest_is_compared_before_locking_targets() {
     let mismatch = rejected(apply());
     assert_eq!(mismatch["type"], "invalid_request");
     assert!(mismatch.get("origins").is_none());
+    assert!(mismatch.get("file").is_none());
+    let message = mismatch["message"].as_str().unwrap();
+    assert!(
+        message.contains("--expect") && message.contains(&json!(saved).to_string()),
+        "{message}"
+    );
+    let actual = blake3::hash(&fs::read(&saved).unwrap()).to_string();
+    for token in [digest, &actual] {
+        assert!(!mismatch.to_string().contains(&token[..12]));
+    }
+    let text = super::common::text_failure(run_identedit_with_stdin(
+        &["preview", "--diff", "--plan", "-", "--expect", digest],
+        "not a plan",
+    ));
+    assert!(
+        text.contains("stdin") && text.contains("--expect") && text.contains("review"),
+        "{text}"
+    );
+    assert!(!text.contains(digest));
     // A concurrently spawned process can still hold a copy of the handle.
     fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);
@@ -929,6 +955,16 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     ]));
     assert_eq!(entry["type"], "precondition_failed");
     assert_eq!(source["type"], entry["type"]);
+    for failure in [&entry, &source] {
+        assert!(failure.get("file").is_none());
+        assert!(!failure.to_string().contains("v1:"));
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains("confirm the target")
+        );
+    }
     assert_eq!(
         entry["origins"],
         json!([{"input":1,"pointer":"/files/0","file":file,"scope":"entry"}])
@@ -1086,9 +1122,17 @@ fn output_must_be_a_new_file_and_never_a_target() {
 
     let invalid = dir.path().join("missing").join(".");
     for path in [&file, &empty, &saved, &invalid] {
-        for result in [plan_to(&file, path), write_with_inverse(&file, path)] {
+        for (result, option) in [
+            (plan_to(&file, path), "--output"),
+            (write_with_inverse(&file, path), "--save-inverse"),
+        ] {
+            let error = rejected(result);
+            assert!(
+                error["message"].as_str().unwrap().contains(option),
+                "{error}"
+            );
             assert_eq!(
-                rejected(result)["publication"],
+                error["publication"],
                 json!({"output":path,"published":false})
             );
         }

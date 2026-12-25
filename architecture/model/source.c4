@@ -12,6 +12,8 @@ model {
 
         Structural reads and edits use `Provider::for_path` in `crates/common/src/provider/tree_sitter.rs`. Match the resolved filename against bundled grammars and parse the original before selecting a node. No match returns `no_provider` for the file. Lines and file edges need no parser.
 
+        A required parser that cannot start or returns no tree gives `parser_unavailable`. An error tree for the original gives `parse_failure` before selection. Walk that tree for the first error or missing node below the root. Use the original line spans to locate it, without inventing an EOF line or choosing between two rejected header grammars. Checks on proposed bytes have separate outcomes in [[reports.report]].
+
         For `read --from-diff`, `guarded::discovery::parse` requires at least one hunk per section. `append_blocks` checks that each hunk contributes a change. Report missing hunk headers and row prefixes at their input positions.
 
         Strip a BOM only at the start of the diff. A range prefix requires two checked counts. A bare blank record needs room in both counts. Count LF or CRLF data records before splitting logical rows. Labels and localized end markers contribute no rows.
@@ -20,7 +22,7 @@ model {
 
         A diff header is literal text, not a JSON path. Bare hunks can use an explicit non-Unicode file argument. In a unified header, one tab separates the path from an optional timestamp. Reject extra fields. In an update directive or an explicit operand, a tab belongs to the path. This input grammar is independent of the output check in [[execution.preflight]].
 
-        Reject the entire diff if any block has identical removed and added rows, including changes to line endings alone. Validate all sections and resolve one source before searching.
+        Reject the entire diff if any block has identical removed and added rows, including changes to line endings alone. `Diff::target` chooses the explicit operand or the first section’s path. After reading that file, `Diff::check_headers` verifies that every header names it before searching. Report a bad header as part of the diff, not as a failed read of the target.
 
         `guarded::discovery` searches the original for each block. Match removed rows or, for insertions, all adjacent context on each supplied side of a gap.
       """

@@ -163,15 +163,9 @@ impl Binding {
         Ok(())
     }
 
-    pub(crate) fn version_mismatch(
-        &self,
-        expected: BaseToken,
-        actual: BaseToken,
-    ) -> IdenteditError {
+    pub(crate) fn version_mismatch(&self) -> IdenteditError {
         IdenteditError::FilePreconditionFailed {
             path: self.file.clone(),
-            expected_hash: expected.to_string(),
-            actual_hash: actual.to_string(),
         }
     }
 
@@ -224,15 +218,14 @@ impl Binding {
             Some(std::env::current_dir().map_err(|e| IdenteditError::io(Path::new("."), e))?)
         };
         let resolved = resolve_entry(file).map_err(|error| match error.kind() {
-            io::ErrorKind::InvalidInput => invalid(format!("File {}: {error}", PathValue(file))),
+            io::ErrorKind::InvalidInput => invalid(error.to_string()),
             _ => IdenteditError::io(file, error),
         })?;
         let metadata = fs::symlink_metadata(&resolved).map_err(|e| IdenteditError::io(file, e))?;
         if !metadata.is_file() {
-            return Err(invalid(format!(
-                "Expected a regular file, not a symbolic link or directory: {}",
-                PathValue(file)
-            )));
+            return Err(invalid(
+                "Expected a regular file, not a symbolic link or directory",
+            ));
         }
         Ok(Self {
             file: PathValue(file.as_os_str().to_owned()),
@@ -332,12 +325,12 @@ impl SourceSnapshot {
 
     pub(crate) fn text(&self) -> Result<&str, IdenteditError> {
         std::str::from_utf8(&self.bytes)
-            .map_err(|_| invalid(format!("Expected UTF-8 text: {}", self.binding.file)))
+            .map_err(|_| invalid("Expected UTF-8 text; check the file encoding or use read --base-only for a byte version"))
     }
 
     pub(crate) fn check(&self, expected: BaseToken) -> Result<(), IdenteditError> {
         if self.base != expected {
-            return Err(self.binding.version_mismatch(expected, self.base));
+            return Err(self.binding.version_mismatch());
         }
         Ok(())
     }

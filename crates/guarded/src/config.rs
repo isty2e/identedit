@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use tree_sitter::Tree;
 
-use super::compose::{ResolvedWrite, conflict, order_writes};
+use super::compose::{ResolvedWrite, conflict, conflicting, order_writes};
 use super::invalid;
 use super::nodes::{Address, Catalog, Lookup};
 use super::plan::render_parts;
@@ -20,6 +20,13 @@ mod settings;
 mod validate;
 
 type Write = ResolvedWrite<String>;
+
+fn setting_conflict(a: EditPosition, b: EditPosition) -> IdenteditError {
+    conflicting(
+        vec![a, b],
+        "Configuration edits conflict; choose one final state for the setting and its descendants",
+    )
+}
 
 #[derive(Default)]
 struct Changes<'a> {
@@ -62,7 +69,7 @@ impl<'a> Changes<'a> {
             if let Some(&id) = by_name.get(&(owner, name.as_str())) {
                 let key = &self.keys[id];
                 if leaf || key.value.is_some() {
-                    return Err(conflict(key.source.position, source.position, 0));
+                    return Err(setting_conflict(key.source.position, source.position));
                 }
                 owner = Key::New(id);
             } else {
@@ -130,7 +137,11 @@ struct EditSource<'a> {
 }
 
 impl EditSource<'_> {
-    fn error(&self, mut error: IdenteditError) -> IdenteditError {
+    fn error(&self, error: IdenteditError) -> IdenteditError {
+        self.error_at(error, "")
+    }
+
+    fn error_at(&self, mut error: IdenteditError, path: &str) -> IdenteditError {
         if let Address::ConfigPath(query) = self.address
             && let IdenteditError::InvalidRequest { message }
             | IdenteditError::Common(identedit_common::Error::InvalidRequest { message }) =
@@ -138,7 +149,7 @@ impl EditSource<'_> {
         {
             *message = format!("Config path {query}: {message}");
         }
-        error.with_origins([self.position.origin()])
+        error.with_origins([self.position.at(path)])
     }
 }
 
@@ -161,11 +172,12 @@ fn bind<'a>(
             address,
         };
         let locate = |e| source.error(e);
+        let lookup = |e| source.error_at(e, op.address_path());
         let (id, change) = if let NodeOp::ReplaceOrCreate(text) = op {
             let Address::ConfigPath(query) = address else {
                 return Err(locate(invalid("Creation requires a path")));
             };
-            match catalog.config_lookup(query).map_err(locate)? {
+            match catalog.config_lookup(query).map_err(lookup)? {
                 Lookup::Hit(id) => (id, Change::Replace(text)),
                 Lookup::Missing { parent, first } => {
                     match doc.format {
@@ -182,21 +194,21 @@ fn bind<'a>(
                 }
             }
         } else {
-            let id = catalog.index(address).map_err(locate)?;
+            let id = catalog.index(address).map_err(lookup)?;
             let change = match op {
                 NodeOp::Replace(text) => Change::Replace(text),
                 NodeOp::Delete => Change::Delete,
                 NodeOp::Append(text) => Change::Append(text),
                 _ => {
                     return Err(locate(invalid(
-                        "Unsupported operation on a configuration entry",
+                        "Unsupported operation on a configuration entry; use replace, delete or append to a sequence",
                     )));
                 }
             };
             (id, change)
         };
         if let Some((other, _)) = changes.entries.insert(id, (source, change)) {
-            return Err(conflict(other.position, *position, 0));
+            return Err(setting_conflict(other.position, *position));
         }
     }
 
@@ -217,7 +229,7 @@ fn bind<'a>(
             if let Some((other, Change::Delete | Change::Replace(_))) =
                 changes.entries.get(&ancestor)
             {
-                return Err(conflict(other.position, source.position, 0));
+                return Err(setting_conflict(other.position, source.position));
             }
         }
     }
@@ -247,7 +259,9 @@ pub(super) fn resolve(
         if entries.settings[id].parent.is_none()
             && matches!(change, Change::Replace(_) | Change::Delete)
         {
-            return Err(locate(invalid("A document root has no parent entry")));
+            return Err(locate(invalid(
+                "A document root has no parent entry; choose a child to replace or delete, or edit explicit lines",
+            )));
         }
         let (range, replacement) = match change {
             Change::Replace(text) => {
@@ -286,7 +300,7 @@ pub(super) fn resolve(
             if let Some(w) = writes[..existing].get(next)
                 && (w.span.start < at || w.span == (at..at))
             {
-                return Err(conflict(w.position, item.position, at));
+                return Err(conflict(w.position, item.position, at, w.is_gap()));
             }
             if format == ConfigFormat::Toml {
                 parts.placements.insert(item.position, (at, index));

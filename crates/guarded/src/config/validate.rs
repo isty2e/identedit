@@ -1,5 +1,4 @@
 use super::layout::confinement::one_value;
-use super::layout::safety::{config_format_name, parse_with_errors};
 use super::layout::toml::comment_hides_text;
 use super::{Change, Changes, Contributions, Document, EditPosition, IdenteditError, Key, invalid};
 use crate::structure::{Definition, Occurrences, Shape, Subject, from_tree};
@@ -99,10 +98,12 @@ fn check_rendered(
     output: &str,
     parts: &Contributions<'_>,
 ) -> Result<(), IdenteditError> {
-    let tree = parse_with_errors(doc.format, output)?;
+    let tree = doc.format.parse_tree(output)?;
     let error = if tree.root_node().has_error() {
-        let name = config_format_name(doc.format);
-        invalid(format!("The edited document has invalid {name} syntax"))
+        let name = doc.format.name();
+        invalid(format!(
+            "The edited document has invalid {name} syntax; check the supplied values and how the edits combine"
+        ))
     } else {
         let Err(error) = check_values(doc, changes, output, parts, &tree) else {
             return Ok(());
