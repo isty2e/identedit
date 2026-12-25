@@ -7,11 +7,15 @@ Show people and scripts what happened after an immediate edit or a saved plan, r
 ## Requirements
 
 ### Requirement: Select the output on each command
-`read`, `preview`, `write`, `plan` and `apply` SHALL default to text on terminals, in pipes and under redirection. Each SHALL accept `--json` to select structured output only. Neither output choice SHALL change input selection or the edits. Only `preview` SHALL accept `--diff`. Only `preview`, `write` and `apply` SHALL accept `--no-diff`, with or without `--json`.
+`read`, `preview`, `write`, `plan` and `apply` SHALL default to text on terminals, in pipes and under redirection. Each SHALL accept `--json` to select structured output only. Neither output choice SHALL change input selection or the edits. Only `preview` SHALL accept `--diff`. Only `preview`, `plan --preview`, `write` and `apply` SHALL accept `--no-diff`, with or without `--json`.
 
 #### Scenario: A literal flag in the edit
 - **WHEN** a caller supplies `--text=--json` to a valid write and pipes its output
 - **THEN** the replacement is the literal string `--json` and the receipt is text unless the caller also passes the separate `--json` flag
+
+#### Scenario: Saving without a preview has no diff to suppress
+- **WHEN** a caller supplies `plan --request - -o edit.plan --no-diff` without `--preview`
+- **THEN** the command exits 2 before reading stdin or creating a plan
 
 #### Scenario: Incompatible views
 - **WHEN** a caller combines `preview --request - --json` with `--diff` or `--color never`
@@ -97,7 +101,7 @@ At cutover the CLI SHALL reject `patch`, `edit`, `merge`, the development `guard
 - **THEN** the command exits 2 without reading stdin, saving an inverse or changing targets
 
 ### Requirement: Preview a request or a saved plan
-`preview` SHALL accept exactly one input form: a target with edit flags, one or more `--request` inputs, or a single `--plan PATH`. It SHALL reject incomplete or mixed forms, `--expect` without `--plan`, and plan or inverse output options before reading files or stdin. It SHALL NOT infer the form from a path or its contents. A JSON preview SHALL report `source: "request"` without `plan_digest` for a fresh request or `source: "plan"` with `plan_digest` for a saved plan.
+`preview` SHALL accept exactly one input form: a target with edit flags, one or more `--request` inputs, or a single `--plan PATH`. It SHALL reject incomplete or mixed forms, `--expect` without `--plan`, and plan or inverse output options before reading files or stdin. It SHALL NOT infer the form from a path or its contents. For this command, JSON SHALL report `source: "request"` without `plan_digest` for a fresh request or `source: "plan"` with `plan_digest` for a saved plan.
 
 #### Scenario: Compare immediate and saved previews
 - **WHEN** a caller previews a request, saves it with `plan` and previews the saved plan under the same bindings, effects and checkers
@@ -112,7 +116,7 @@ At cutover the CLI SHALL reject `patch`, `edit`, `merge`, the development `guard
 - **THEN** `preview --plan` still shows A, but a fresh `write` with the same target base reads B
 
 ### Requirement: Separate preview from completion
-`preview` SHALL report the checked proposal without changing targets, publishing a plan, staging replacements or reserving a write. `write` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. In JSON, only preview success SHALL carry `would_change`; only commit success SHALL carry `changed`.
+`preview` SHALL report the checked proposal without changing targets, publishing a plan, staging replacements or reserving a write. `write` and `apply` SHALL report `committed` only after the entire batch succeeds. For the same resolved versions, fixed effects and checks, immediate and deferred execution SHALL agree on the edit effect. In JSON, only successful `preview` and `plan --preview` SHALL carry `would_change`; only commit success SHALL carry `changed`.
 
 #### Scenario: One predicate for every target
 - **WHEN** a caller tests `status == "committed"` on JSON for a line, node, config, boundary, text move or mixed batch
@@ -131,12 +135,20 @@ Preview and check-only sources SHALL use shared locks without requiring write ac
 - **AND** a text commit reports contention until the reader releases its lock
 
 ### Requirement: Lead text reports with the outcome
-Default text for `preview`, `write` and `apply` SHALL lead with the phase and net effect. For one file, put the effect and path on that line. For a batch give changes (including zero) out of all checked files, then list each in `file_effects` order by its first spelling. Distinguish proposed from committed changes and unchanged text from check only. Omit edit versions and parser metadata. `plan` SHALL give only planned status, saved path and full digest.
+Default text for `preview`, `write` and `apply` SHALL lead with the phase and net effect. For one file, put the effect and path on that line. For a batch give changes (including zero) out of all checked files, then list each in `file_effects` order by its first spelling. Distinguish proposed from committed changes and unchanged text from check only. Omit edit versions and parser metadata. Plain `plan` SHALL give only planned status, saved path and full digest.
 
 #### Scenario: A batch with two identical basenames
 - **WHEN** a text preview checks a binary dependency and sets the same edition in `a/Cargo.toml` and `b/Cargo.toml`, changing only the first
 - **THEN** the report says one of three files would change, names both paths with distinct effects and identifies the dependency as check only
 - **AND** committing with `--no-diff` reports one change and the same three paths without a patch
+
+### Requirement: Report a saved proposal
+On success, `plan --preview` SHALL append the preview report to the plain `planned` line without repeating the digest. In JSON, a successful `plan` SHALL return `status: "planned"`, `output` and `plan_digest`. With `--preview` only, add `would_change`, `checked_files`, `change_count`, `file_effects` and the requested `diff` at the top level. Use the same effects, versions, diagnostics and diff as `preview --plan` for the same plan, inputs, checkers and view. Omit `source`.
+
+#### Scenario: Saving a checked no-op
+- **WHEN** `plan --preview --json` saves a byte-preserving edit with a check-only dependency
+- **THEN** `status` is `planned`, `would_change` is false, both rows carry `input_base` and `diff.text` is empty
+- **AND** `--no-diff` omits only `diff` in JSON and only the patch in text
 
 ### Requirement: Count net effects by input file
 JSON preview and commit SHALL list every distinct checked source once in `file_effects`. Each row identifies the `file`. Its `effect` is `check_only` for a check without text edits, `same_bytes` for edits that reproduce the input bytes, or `different_bytes` for edits that change them. `checked_files` SHALL count all rows, `change_count` only `different_bytes`. The phase's flag SHALL be true exactly when `change_count` is positive.
@@ -161,7 +173,7 @@ JSON preview and commit SHALL list every distinct checked source once in `file_e
 - **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Return the file version for the reported phase
-Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and saved previews return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. Use the verified original under the phase's key for `same_bytes` and `check_only`. `--no-diff` preserves the token. Text output, `preview --diff` and failures, including either rollback outcome, SHALL NOT return these fields.
+Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and saved previews, including `plan --preview`, return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. Use the verified original under the phase's key for `same_bytes` and `check_only`. `--no-diff` preserves the token. Text output, `preview --diff` and failures, including either rollback outcome, SHALL NOT return these fields.
 
 #### Scenario: An inverse restores the original version
 - **WHEN** a saved edit changes a file from version A to B and its inverse restores A
@@ -272,7 +284,7 @@ For each file, checked diagnostics SHALL give `total` before limiting, the first
 - **AND** the second lists its finding even with `--no-diff`
 
 ### Requirement: Keep optional views separate from outcomes
-JSON preview and commit SHALL include the full, uncolored text diff in `diff.text` unless suppressed. They SHALL NOT emit `diff.file_moves`. Default text SHALL end with the same complete uncolored diff. `--no-diff` SHALL omit only the diff in either format, preserving any inverse receipt. Only `preview --diff` selects patch-only stdout on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
+Preview (including `plan --preview`) and commit SHALL include the full uncolored diff at the end of default text and in JSON `diff.text` unless suppressed. JSON SHALL NOT emit `diff.file_moves`. `--no-diff` SHALL omit only the diff in either format, preserving any inverse receipt. Only `preview --diff` selects patch-only stdout on success. With `--color never` its bytes SHALL equal `diff.text`, including for line and code moves. Bounded summaries SHALL report totals and omissions.
 
 #### Scenario: A cross-file move in both views
 - **WHEN** a batch moves a block of lines between files and checks a binary file
@@ -289,7 +301,7 @@ JSON preview and commit SHALL include the full, uncolored text diff in `diff.tex
 - **THEN** the first file retains the finding and the second retains its reason for unavailability
 
 ### Requirement: Emit unambiguous unified paths
-For changed bytes, `preview`, `write` and `apply` SHALL use the first spelling in both `---` and `+++`: unquoted UTF-8 followed by tab and LF. Keep internal spaces. Reject empty paths, ASCII controls (including DEL), and an ASCII space or double quote at either end. Reject the whole batch with `invalid_request` at that source before staging, publishing an inverse or emitting a diff. Skip this check for `--no-diff`, plan creation, checks and unchanged bytes.
+For changed bytes, `preview`, `plan --preview`, `write` and `apply` SHALL use the first spelling in both `---` and `+++`: unquoted UTF-8 followed by tab and LF. Keep internal spaces. Reject empty paths, ASCII controls (including DEL), and an ASCII space or double quote at either end. Reject the whole batch with `invalid_request` at that source before staging, publishing a plan or inverse or emitting a diff. Skip this check for `--no-diff`, plain `plan`, checks and unchanged bytes.
 
 #### Scenario: A tab in the name of a changed file
 - **WHEN** a request or saved plan would change `base<TAB>other` and a sibling `base` exists
@@ -478,6 +490,11 @@ A detected failure to encode, write or flush required output SHALL take preceden
 - **WHEN** a write commits an append but stdout has no reader when the receipt is sent
 - **THEN** the command exits 3, the text was appended once and the fallback on a working stderr identifies `committed`
 - **AND** losing the response to a read also yields 3 but does not suggest any mutation
+
+#### Scenario: The review cannot be delivered after a successful save
+- **WHEN** `plan --preview` publishes the plan but cannot deliver its report
+- **THEN** the command exits 3, leaves the plan in place and does not modify targets
+- **AND** a working stderr identifies `planned` and advises inspection before retrying
 
 #### Scenario: The failure response itself is lost
 - **WHEN** a transaction reports `rollback_failed` and writing its error JSON fails partway through

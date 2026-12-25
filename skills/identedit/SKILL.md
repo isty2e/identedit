@@ -5,15 +5,16 @@ description: "Edit code and configuration with file-version checks. Use for repe
 
 # Identedit
 
-Check `identedit preview --help` first if unsure which binary is installed. Use this skill with the CLI that has `read`, `preview`, `write`, `plan` and `apply`. For a version mismatch, [switch the binary and guidance together](references/protocol.md#migration-and-rollback).
+Check `identedit plan --help` for `--preview` if unsure which binary is installed. For a version mismatch, [switch the binary and guidance together](references/protocol.md#migration-and-rollback).
 
 ## Choose the operation
 
 All five commands default to text, even in a pipe. Add `--json` to the command for structured output, including execution errors. Use it **before** a write if you’ll need file versions. Never repeat a write to get JSON.
 
+- **Commit now** with `write FILE …` or `write --request edits.json` for a batch. No saved plan, `jq` or undo setup is required.
 - **Inspect** with `read`. To require what you saw, reuse that file’s `base`. It covers the resolved path and every byte, including line endings and undisplayed content. Never invent a token or silently replace a failed guard with `--current`.
-- **Try an edit** with `preview`. **Commit a fresh request** with `write`. Each call rereads its inputs. Use `--current` only when you want a fresh lookup, not proof that your earlier observation still holds.
-- **Commit exactly what you reviewed:** `plan -o` saves a new file. Review with `preview --plan` and commit with `apply`. Supply the saved `--expect` digest to both. Only `write` and `apply` accept `--save-inverse`.
+- **Try an edit** with `preview` without saving anything. A later `write` rereads the request and `--text-file`. A target `--base` doesn’t freeze the body. Use `--current` only for a fresh lookup.
+- **Commit exactly what you reviewed:** `plan --preview -o PATH` checks the edits and saves a new plan. Review the result, then `apply PATH --expect DIGEST` with the full `plan_digest` from that successful save. Only `write` and `apply` accept `--save-inverse`.
 
 For one edit, use `FILE (--base TOKEN | --current) TARGET OPERATION`. For multiple edits or files use [versioned JSON](references/protocol.md#requests) with `--request PATH`, repeatable. All edits address the originals, never earlier edits in the batch. Use existing files only.
 
@@ -57,15 +58,15 @@ printf '{"port":8000}\n' > settings.json &&
 printf '%s\n' '{"version":1,"files":[{"file":"settings.json","base":"current","edits":[
   {"target":{"config_path":{"path":["port"]}},"op":{"type":"replace","text":"8080"}}
 ]}]}' > request.json &&
-identedit plan --json --request request.json -o edit.plan > saved.json &&
-digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
-identedit preview --plan edit.plan --expect "$digest"
+identedit plan --preview --json --request request.json -o edit.plan > review.json &&
+digest=$(jq -er 'select(.status == "planned") | .plan_digest' review.json) &&
+jq -r '.file_effects[], .diff.text' review.json
 ```
 
 Check which files would change, the diagnostics and the diff against the surrounding source. Successful edits don’t list individual input ranges or regex match counts. Use `--no-diff` only for changes you’ve reviewed or checked separately. `preview --diff --color never` prints just the patch on stdout, with warnings and any plan digest on stderr. Preview doesn’t reserve a write. If you accept the changes:
 
 ```bash
-identedit apply --json edit.plan --expect "$digest" --save-inverse undo.plan > result.json &&
+identedit apply --json edit.plan --expect "$digest" --no-diff --save-inverse undo.plan > result.json &&
 jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result.json
 ```
 

@@ -12,9 +12,9 @@ model {
 
         Reconstruct [[plans.text]] in stored order without repeating lookups or request conflict checks. Reject a mismatch. Observations use these buffers but do not decide admission.
 
-        For each changed result, verify that the locked file has exactly one hard link. Reject a shared file or an inconclusive count before staging or saving an inverse. This also applies to saved plans, including undo.
+        For each changed result, verify that the locked file has exactly one hard link. Reject a shared file or an inconclusive count before staging or saving any plan. This also applies to saved plans, including undo.
 
-        If the requested result includes a diff, check the first spelling of every file whose bytes change. Bind a `DiffPath` to its checked buffers or reject the batch before staging or publishing an inverse. The plan stores the original spellings, not this view-specific check.
+        If the requested result includes a diff, check the first spelling of every file whose bytes change. Bind a `DiffPath` to its checked buffers or reject the batch before staging or publishing a forward or inverse plan. The plan stores the original spellings, not this view-specific check.
 
         If a commit will replace any target, require a usable identity for every locked source, including checks and unchanged text, before preparation. Preview and commits without replacements do not require this proof.
 

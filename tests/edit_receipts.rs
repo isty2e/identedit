@@ -61,6 +61,29 @@ fn a_batch_reports_the_version_of_each_file_at_the_observed_phase() {
             json!(check)
         )
     );
+    for (name, flags, expected) in [
+        ("full", &[][..], text.as_str()),
+        ("brief", &["--no-diff"][..], summary),
+    ] {
+        let path = dir.path().join(name);
+        let args = [
+            "plan",
+            "--preview",
+            "--request",
+            "-",
+            "-o",
+            path.to_str().unwrap(),
+        ];
+        let planned = text_success(run_identedit_with_stdin(
+            &[&args[..], flags].concat(),
+            &request,
+        ));
+        let digest = blake3::hash(&fs::read(&path).unwrap());
+        assert_eq!(
+            planned,
+            format!("planned: {} plan_digest={digest}\n{expected}", json!(path))
+        );
+    }
     let committed = success(run_identedit_with_stdin(
         &["write", "--json", "--request", "-", "--no-diff"],
         &request,
@@ -117,7 +140,7 @@ fn structured_output_is_one_line_even_for_multiline_diffs_and_errors() {
         success(output)
     };
     let plan = run(&[
-        &["plan", "--json", "-o", saved.to_str().unwrap()][..],
+        &["plan", "--preview", "--json", "-o", saved.to_str().unwrap()][..],
         &edit,
     ]
     .concat());
@@ -129,6 +152,7 @@ fn structured_output_is_one_line_even_for_multiline_diffs_and_errors() {
         "--expect",
         plan["plan_digest"].as_str().unwrap(),
     ]);
+    assert_eq!(plan["diff"], checked["diff"]);
     assert_eq!(checked["diff"], applied["diff"]);
     assert!(
         applied["diff"]["text"]
@@ -235,6 +259,22 @@ fn a_no_op_reports_the_syntax_check_and_publishes_only_to_a_new_path() {
     let run = |cmd: &str, flags: &[&str]| run_identedit(&[&[cmd][..], &edit, flags].concat());
     let patch = run("preview", &["--diff"]);
     assert!(patch.status.success() && patch.stdout.is_empty() && patch.stderr.is_empty());
+    let path = dir.path().join("forward");
+    let flags = ["--preview", "--json", "-o", path.to_str().unwrap()];
+    let no_op = success(run("plan", &flags));
+    assert_eq!(no_op["would_change"], false);
+    assert_eq!(no_op["diff"], json!({"text":""}));
+    assert_eq!(no_op["file_effects"][0]["effect"], "same_bytes");
+    let saved = fs::read(&path).unwrap();
+    let conflict = failure(run("plan", &flags));
+    assert_eq!(
+        conflict["error"]["publication"],
+        json!({"output":path,"published":false})
+    );
+    for key in ["diff", "would_change", "file_effects", "plan_digest"] {
+        assert!(conflict.get(key).is_none());
+    }
+    assert_eq!(fs::read(path).unwrap(), saved);
     let flags = ["--no-diff", "--save-inverse", u];
     let result = text_success(run("write", &flags));
     let saved = fs::read(u).unwrap();

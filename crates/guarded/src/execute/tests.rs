@@ -78,7 +78,7 @@ fn a_parent_that_cannot_be_opened_for_sync_blocks_the_whole_batch() {
 
     if can_open {
         // Privileged processes may retain read access.
-        assert_eq!(result.unwrap().change_count, 2);
+        assert_eq!(result.unwrap().report.change_count, 2);
     } else {
         let cause = file_cause(result.unwrap_err(), &b, 1, "source");
         assert!(matches!(

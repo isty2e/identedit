@@ -1,12 +1,12 @@
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use clap::builder::{MapValueParser, PathBufValueParser, TypedValueParser, ValueParserFactory};
 use serde::Serialize;
 
 use crate::error::IdenteditError;
-use crate::execute::{Mode, Receipt, execute};
+use crate::execute::{EffectReport, Mode, Receipt, execute};
 use crate::plan::{FixedPlan, LoadedPlan, PublishedPlan};
 use identedit_common::diff::ColorMode;
 
@@ -60,7 +60,7 @@ fn plan_output() -> impl TypedValueParser<Value = PathBuf> {
 
 #[derive(Debug, clap::Args)]
 pub struct ReportOptions {
-    /// Return a compact JSON receipt with file versions, or an execution error, on stdout.
+    /// Return a compact JSON receipt or execution error on stdout. File effects include versions.
     #[arg(long)]
     json: bool,
     /// Omit only the diff. Use for changes reviewed separately or paths unsuitable for diff headers.
@@ -82,6 +82,18 @@ pub struct CommitOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Commit one flag edit or a batch of --request inputs now. Findings do not prevent writes.
+    #[command(
+        after_help = "Use FILE (--base TOKEN | --current) TARGET OPERATION [BODY] or repeat --request PATH.
+No plan or undo setup is required. A successful no-op is still committed.
+Use --json for file_effects and result_base. Never repeat a write to recover a missing receipt."
+    )]
+    Write {
+        #[command(flatten)]
+        edits: Box<edits::Args>,
+        #[command(flatten)]
+        options: CommitOptions,
+    },
     /// Read numbered lines, structural matches, file versions or possible locations for a diff.
     #[command(
         after_help = "Use --list --lines N near a code line or --list --lines 1- for all syntax nodes.
@@ -93,8 +105,8 @@ Use --from-diff PATH to inspect a failed patch. Choose the target yourself befor
     Read(Box<read::Args>),
     /// Check a fresh edit or a saved plan without writing.
     #[command(
-        after_help = "Use FILE (--base TOKEN | --current) TARGET OPERATION [BODY], repeat --request PATH,
-or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current --kind function_definition --name f --delete"
+        after_help = "Use the same edits as write or give --plan PATH [--expect DIGEST].
+A later write reads the request and replacement text again. Use plan --preview to freeze the edit."
     )]
     Preview {
         #[command(flatten)]
@@ -114,25 +126,22 @@ or give --plan PATH [--expect DIGEST]. Example: identedit preview a.py --current
         #[arg(long, value_enum, value_name = "WHEN")]
         color: Option<ColorMode>,
     },
-    /// Commit one flag edit or a batch of --request inputs now. Findings do not prevent writes.
+    /// Save a private plan without editing targets. Add --preview to check and show the proposal.
     #[command(
-        after_help = "Use the same request as preview. A successful no-op is still committed.
-Use --json for file_effects and result_base. Never repeat a write to recover a missing receipt."
+        after_help = "Use the same edits as write. For example: identedit plan --preview --request edits.json -o edit.plan
+On plan, --no-diff requires --preview. Check the edits separately if you omit the diff.
+After a successful save, use the full plan_digest with apply PATH --expect DIGEST.
+If reviewing separately, pass that digest to preview --plan PATH --expect DIGEST too."
     )]
-    Write {
-        #[command(flatten)]
-        edits: Box<edits::Args>,
-        #[command(flatten)]
-        options: CommitOptions,
-    },
-    /// Save a private plan without editing targets. Keep plan_digest for preview and apply.
     Plan {
         /// New plan file (./- for a file named -). Never replaces an existing entry.
         #[arg(short, long, value_name = "PATH", value_parser = plan_output())]
         output: PathBuf,
-        /// Return a compact JSON receipt or execution error on stdout.
+        /// Check the fixed edits before saving and include their effects, diagnostics and diff.
         #[arg(long)]
-        json: bool,
+        preview: bool,
+        #[command(flatten)]
+        report: ReportOptions,
         #[command(flatten)]
         edits: Box<edits::Args>,
     },
@@ -154,11 +163,30 @@ Use --json for file_effects and result_base. Never repeat a write to recover a m
 struct PlanResponse<'a> {
     #[serde(flatten)]
     receipt: PublishedPlan<'a>,
+    #[serde(flatten)]
+    preview: Option<PlanPreview<'a>>,
+}
+
+#[derive(Serialize)]
+struct PlanPreview<'a> {
+    would_change: bool,
+    #[serde(flatten)]
+    report: EffectReport<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<TextDiff>,
 }
 
 #[derive(Serialize)]
 struct TextDiff {
     text: String,
+}
+
+impl TextDiff {
+    fn for_report(receipt: &Receipt<'_>, include_diff: bool) -> Option<Self> {
+        include_diff.then(|| Self {
+            text: receipt.render_diff(ColorMode::Never),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -190,19 +218,15 @@ impl Command {
             Self::Plan {
                 output,
                 edits,
-                json,
+                preview,
+                report,
             } => {
-                let result = edits
-                    .required()?
-                    .inputs()
-                    .and_then(|inputs| FixedPlan::bind_and_publish(inputs, &output));
-                match result {
-                    Ok(receipt) if json => Output::json("planned", true, &PlanResponse { receipt }),
-                    Ok(receipt) => {
-                        Output::text("planned", true, receipt.text("planned"), Ok(String::new()))
-                    }
-                    Err(error) => Output::failure(error.into_edit_failure(), json, true),
+                if report.no_diff && !preview {
+                    return Err("--no-diff requires --preview on plan".into());
                 }
+                save_plan(edits.required()?, &output, preview, &report).unwrap_or_else(|error| {
+                    Output::failure(error.into_edit_failure(), report.json, true)
+                })
             }
             Self::Preview {
                 edits,
@@ -237,6 +261,46 @@ impl Command {
             } => Source::Saved(plan, Some(expect)).commit(options),
         })
     }
+}
+
+fn save_plan(
+    requests: edits::Requests,
+    output: &Path,
+    preview: bool,
+    options: &ReportOptions,
+) -> Result<Output, IdenteditError> {
+    let inputs = requests.inputs()?;
+    let include_diff = !options.no_diff;
+    let plan;
+    let (receipt, checked) = if preview {
+        plan = FixedPlan::bind(inputs)?;
+        let checked = execute(&plan, Mode::Preview, include_diff)?;
+        (plan.publish(output)?, Some(checked))
+    } else {
+        (FixedPlan::bind_and_publish(inputs, output)?, None)
+    };
+
+    if !options.json {
+        let text = receipt.text("planned").and_then(|line| match checked {
+            Some(review) => review.text(line, None),
+            None => Ok(line),
+        });
+        return Ok(Output::text("planned", true, text, Ok(String::new())));
+    }
+    let preview = checked.map(|review| {
+        let diff = TextDiff::for_report(&review, include_diff);
+        let (would_change, report) = review.into_preview();
+        PlanPreview {
+            would_change,
+            report,
+            diff,
+        }
+    });
+    Ok(Output::json(
+        "planned",
+        true,
+        &PlanResponse { receipt, preview },
+    ))
 }
 
 impl Source {
@@ -277,13 +341,11 @@ impl Source {
             return Output::text(
                 status,
                 effectful,
-                receipt.text(plan_digest),
+                receipt.text(String::new(), plan_digest),
                 Ok(String::new()),
             );
         }
-        let diff = include_diff.then(|| TextDiff {
-            text: receipt.render_diff(ColorMode::Never),
-        });
+        let diff = TextDiff::for_report(&receipt, include_diff);
         Output::json(
             status,
             effectful,

@@ -140,8 +140,18 @@ fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_reque
     ]});
     let output = saved.to_str().unwrap();
     let plan = ["plan", "--json", "--request", "-", "-o", output];
+    let review = [
+        "plan",
+        "--preview",
+        "--json",
+        "--request",
+        "-",
+        "-o",
+        output,
+    ];
     for args in [
         &plan[..],
+        &review,
         &["preview", "--json", "--request", "-"],
         &[
             "write",
@@ -173,15 +183,18 @@ fn a_hard_link_blocks_changed_bytes_even_when_the_other_name_is_not_in_the_reque
         "input=0 pointer=\"/files/1\" file={} scope=source\ninput=0 pointer=\"/files/2\" file={} scope=source\n",
         json!(b), json!(alias)
     )), "{message}");
-    let conflict = rejected(run_identedit_with_stdin(&plan, &request.to_string()));
-    assert_eq!(conflict["type"], "invalid_request");
-    assert_eq!(
-        conflict["origins"],
-        json!([
-            {"input":0,"pointer":"/files/1","file":b,"scope":"source"},
-            {"input":0,"pointer":"/files/2","file":alias,"scope":"source"}
-        ])
-    );
+    for args in [&plan[..], &review] {
+        let conflict = rejected(run_identedit_with_stdin(args, &request.to_string()));
+        assert_eq!(conflict["type"], "invalid_request");
+        assert!(conflict.get("publication").is_none());
+        assert_eq!(
+            conflict["origins"],
+            json!([
+                {"input":0,"pointer":"/files/1","file":b,"scope":"source"},
+                {"input":0,"pointer":"/files/2","file":alias,"scope":"source"}
+            ])
+        );
+    }
     assert!(!saved.exists());
     assert_eq!(fs::read(&a).unwrap(), b"x\n");
     assert_eq!(fs::read(&b).unwrap(), b"y\n");
@@ -211,17 +224,40 @@ fn hard_linked_no_ops_and_binary_checks_survive_a_mixed_commit() {
         ]}
     ]});
     let name = saved.to_str().unwrap();
-    let plan = receipt(run_identedit_with_stdin(
-        &["plan", "--json", "--request", "-", "-o", name],
-        &request.to_string(),
+    let request = request.to_string();
+    let plain = dir.path().join("plain");
+    receipt(run_identedit_with_stdin(
+        &[
+            "plan",
+            "--json",
+            "--request",
+            "-",
+            "-o",
+            plain.to_str().unwrap(),
+        ],
+        &request,
     ));
-    let result = receipt(run_identedit(&[
+    let plan = receipt(run_identedit_with_stdin(
+        &["plan", "--preview", "--json", "--request", "-", "-o", name],
+        &request,
+    ));
+    assert_eq!(plan["file_effects"][0]["effect"], "same_bytes");
+    assert_eq!(plan["file_effects"][1]["effect"], "check_only");
+    fs::write(&check, [0xfe]).unwrap();
+    let apply = [
         "apply",
         "--json",
         name,
         "--expect",
         plan["plan_digest"].as_str().unwrap(),
-    ]));
+    ];
+    assert_eq!(
+        rejected(run_identedit(&apply))["type"],
+        "precondition_failed"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+    fs::write(&check, [0xff]).unwrap();
+    let result = receipt(run_identedit(&apply));
     assert_eq!(result["change_count"], 1);
     assert_eq!(fs::read(&target).unwrap(), b"old!");
     assert_eq!(fs::read(&same).unwrap(), b"x\nx\n");

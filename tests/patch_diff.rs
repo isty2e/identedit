@@ -131,7 +131,7 @@ fn unchanged_line_preview_is_empty() {
 
 #[cfg(unix)]
 #[test]
-fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication() {
+fn unrepresentable_header_rejects_the_batch_before_commit_or_plan_publication() {
     use common::{failure, success};
     use serde_json::json;
 
@@ -163,8 +163,18 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
         "plan",
     ]));
     let digest = plan["plan_digest"].as_str().unwrap();
+    let combined = [
+        "plan",
+        "--preview",
+        "--json",
+        "--request",
+        "request",
+        "-o",
+        "checked",
+    ];
     for args in [
         &["preview", "--json", "--request", "request"][..],
+        &combined,
         &[
             "write",
             "--json",
@@ -187,8 +197,25 @@ fn unrepresentable_header_rejects_the_batch_before_commit_or_inverse_publication
         assert_eq!(error["status"], "rejected");
         assert_eq!(error["error"]["type"], "invalid_request");
         assert_eq!(error["error"]["origins"][0]["file"], name);
+        assert!(error["error"].get("publication").is_none());
         assert!(error.get("diff").is_none());
     }
+    assert!(!root.join("checked").exists());
+    let planned = success(run(&[&combined[..], &["--no-diff"]].concat()));
+    assert_eq!(planned["status"], "planned");
+    assert_eq!(planned["change_count"], 2);
+    assert_eq!(planned["file_effects"][1]["file"], name);
+    assert!(planned.get("diff").is_none());
+    let saved = success(run(&[
+        "preview",
+        "--json",
+        "--no-diff",
+        "--plan",
+        "checked",
+        "--expect",
+        planned["plan_digest"].as_str().unwrap(),
+    ]));
+    assert_eq!(planned["file_effects"], saved["file_effects"]);
     for (source, path) in [("--request", "request"), ("--plan", "plan")] {
         let error = common::text_failure(run(&["preview", source, path, "--diff"]));
         assert_eq!(error, common::text_failure(run(&["preview", source, path])));

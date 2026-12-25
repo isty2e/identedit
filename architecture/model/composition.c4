@@ -10,7 +10,7 @@ model {
       description """
         Resolve request-local indices before grouping. Bind each original once and check every guard. Collect incoming text moves before deciding which files need only checks. Resolve both ends before composing either file, even for opposite transfers. Reject the batch or emit one [[plans.fixed]]. A syntax finding about the result is not a planning failure.
 
-        Before publishing a forward plan, check for duplicate files across the batch, then require one hard link at each resolved path whose composed bytes differ. Keep this observation out of the plan. Preview and commit check the locked files in [[execution.preflight]].
+        `FixedPlan::compose` checks for duplicate files across the batch. Plain `plan` checks for one hard link at each path whose final bytes differ. For `plan --preview`, preview and commit, [[execution.preflight]] checks the locked files instead. Keep the link count out of the plan.
       """
     }
 

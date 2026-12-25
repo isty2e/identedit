@@ -6,19 +6,24 @@ use identedit_common::Span;
 use identedit_common::diff::ColorMode;
 
 impl Receipt<'_> {
-    pub(crate) fn text(&self, digest: Option<blake3::Hash>) -> serde_json::Result<String> {
+    pub(crate) fn text(
+        &self,
+        mut text: String,
+        digest: Option<blake3::Hash>,
+    ) -> serde_json::Result<String> {
         let preview = matches!(self.outcome, Outcome::Preview { .. });
         let change = if preview { "would change" } else { "changed" };
-        let mut text = format!("{}: ", self.status());
-        if let [row] = self.file_effects.as_slice() {
+        let report = &self.report;
+        write!(text, "{}: ", self.status()).unwrap();
+        if let [row] = report.file_effects.as_slice() {
             row.write_text(&mut text, change)?;
-        } else if self.change_count == 0 {
-            writeln!(text, "no changes ({} files checked)", self.checked_files).unwrap();
+        } else if report.change_count == 0 {
+            writeln!(text, "no changes ({} files checked)", report.checked_files).unwrap();
         } else {
             writeln!(
                 text,
                 "{} of {} files {change}",
-                self.change_count, self.checked_files
+                report.change_count, report.checked_files
             )
             .unwrap();
         }
@@ -33,8 +38,8 @@ impl Receipt<'_> {
         {
             text.push_str(&plan.text("inverse")?);
         }
-        if self.file_effects.len() > 1 {
-            for row in &self.file_effects {
+        if report.file_effects.len() > 1 {
+            for row in &report.file_effects {
                 text.push_str("  ");
                 row.write_text(&mut text, change)?;
             }
@@ -48,7 +53,7 @@ impl Receipt<'_> {
         if let Some(digest) = digest {
             writeln!(text, "plan_digest={digest}").unwrap();
         }
-        for row in &self.file_effects {
+        for row in &self.report.file_effects {
             let Observations::Structural { diagnostics, .. } = &row.observations else {
                 continue;
             };

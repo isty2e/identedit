@@ -8,6 +8,8 @@ model {
     codec = operation "Save or load" {
       summary "Publish without replacement. Compare the expected digest against the buffer being decoded."
       description """
+        For `plan --preview`, `save_plan` in `crates/guarded/src/cli.rs` passes one [[plans.fixed]] to [[execution.preflight]] and then to `FixedPlan::publish`. Release the shared locks after checking. No save starts if preview fails. A failed save discards the checked report. After success, render it alongside the publication receipt without loading the file again.
+
         For forward and inverse plans, check that the output name is free, then recheck every target binding to exclude aliases. Stage privately beside the output. Never replace an existing entry, including a dangling link.
 
         Supply [[reports.diagnostic]] with `NotInstalled` on failure before the install call, `Unconfirmed` on an error from the call itself, or `Installed` once it succeeds, even if directory sync then fails. Never retry the install or remove the output on error.

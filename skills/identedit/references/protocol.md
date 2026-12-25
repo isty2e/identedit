@@ -1,6 +1,6 @@
 # CLI and protocol reference
 
-Use `read` to inspect files, `preview` to check an edit, `write` to commit a fresh request, `plan` to save fixed edits, and `apply` to commit a saved plan or inverse. For a complete example, see [review a batch](transactions.md#review-a-batch).
+Use `write` for a fresh edit or batch, `read` to inspect files and `preview` to try an edit without saving. To commit exactly what you review, use `plan --preview` followed by `apply`. See [review a batch](transactions.md#review-a-batch).
 
 ## Command forms
 
@@ -13,6 +13,7 @@ identedit preview REQUEST [REPORT | --diff [--color WHEN]]
 identedit preview --plan PATH [--expect DIGEST] [REPORT | --diff [--color WHEN]]
 identedit write REQUEST [--save-inverse PATH] [REPORT]
 identedit plan REQUEST -o PATH [--json]
+identedit plan --preview REQUEST -o PATH [REPORT]
 identedit apply PATH --expect DIGEST [--save-inverse PATH] [REPORT]
 ```
 
@@ -122,13 +123,14 @@ With an external generator, keep the `&&` after the generation step. Testing a p
 
 Check the exit code first. The default text starts with the outcome. A one-file edit names the file on that line. A batch reports how many files would change or changed and lists every file. `unchanged` means the edit reproduced the original bytes. `check only` means no edit targeted the file.
 
-A successful `plan` prints the saved path and full digest without a diff. A saved preview labels the digest it reviewed; `apply` labels the one it applied. Use the separately labeled `inverse:` path and digest for undo.
+Plain `plan` prints only the `planned` line with the saved path and full digest. `plan --preview` adds the preview summary, file effects, diagnostics and diff after that line. The targets haven’t changed. `preview --plan` labels the digest it read; `apply` labels the one it applied. Use the separately labeled `inverse:` path and digest for undo.
 
 On exit 0 with `--json`:
 
 | Command | `status` | What to inspect |
 | --- | --- | --- |
 | `plan` | `planned` | `output`, `plan_digest` (BLAKE3 of the exact saved bytes) |
+| `plan --preview` | `planned` | The same save fields plus `would_change`, `checked_files`, `change_count`, `file_effects` and optional `diff` at the top level. No `source`. |
 | `preview` | `preview` | `would_change`; `source: "request"` without a digest, or `source: "plan"` with `plan_digest` |
 | `write`, `apply` | `committed` | `changed`; `apply` also reports the consumed `plan_digest`. Both report `inverse.output` and `inverse.plan_digest` only when requested. |
 
@@ -136,7 +138,7 @@ For JSON preview and commit, `file_effects` has one row per resolved path in loc
 
 Each row carries one token you can use with `--base`:
 
-- `preview`, including `--plan`: `input_base` for the original, not the proposal.
+- `plan --preview` and `preview` (fresh or saved): `input_base` for the original, not the proposal.
 - Successful `write` or `apply`, including undo: `result_base` for the bytes installed or, for `same_bytes` and `check_only`, the bytes verified.
 
 The token covers the resolved path and complete file, including line endings. It’s neither a plan digest nor a guarantee that the file is still current. [Check the target before reusing a version](transactions.md#continue-from-a-file-version).
@@ -180,9 +182,9 @@ To stop on findings, review the saved plan’s JSON preview first. Decide separa
 
 The full uncolored unified diff comes last in text and appears in `diff.text` in JSON. `--no-diff` omits only the diff in either format. On success `preview --diff` prints only the diff on stdout, possibly zero bytes. Stderr carries `plan_digest=D` for a saved plan and `diagnostic:` summaries for findings or unavailable checks. Only this view takes `--color always|auto|never` (default `auto`). `never` gives the exact bytes of `diff.text`. Hunk numbers count LF, not standalone CR; don’t use them as line addresses.
 
-A diff header uses the first path you supplied for each file whose bytes change. Check the entire path, not just the file name. It must be Unicode and contain no ASCII control characters (including tabs, newlines and DEL). An ASCII space or double quote is allowed inside the path but not at either end. Saving a plan, checking a file and making a byte-for-byte no-op require no header.
+A diff header uses the first path you supplied for each file whose bytes change. Check the entire path, not just the file name. It must be Unicode and contain no ASCII control characters (including tabs, newlines and DEL). An ASCII space or double quote is allowed inside the path but not at either end. Plain `plan`, checks and byte-for-byte no-ops require no header.
 
-If any header would be invalid, `preview`, `write` and `apply` reject the batch before writing files or saving an inverse. Use `--no-diff` to skip **all** headers and hunks, even for files with ordinary names. Omit `--diff` and `--color` when previewing this way. Check the listed paths and review the replacement text separately before committing.
+If any header would be invalid, `preview`, `plan --preview`, `write` and `apply` reject the batch before writing files or saving a plan. Use `--no-diff` to skip **all** headers and hunks, even for files with ordinary names. Check the listed paths and review the replacement text separately before committing. Plain `plan` rejects `--no-diff`.
 
 ## Errors and exit codes
 
@@ -226,7 +228,7 @@ Keep the binary, scripts and [v0.9.0 skill](https://github.com/isty2e/identedit/
 | `--symbol` or JSON `symbol` | No qualified-name lookup. `--name` and `selector.name` take [glob patterns](structural-pipeline.md), so copying a name can select a different node. List by kind or line with `--json` and reuse the chosen `reference` with its `base`. |
 | `patch --dry-run` or JSON dry run | `preview` with new flags or `--request`. **Never just remove the dry-run option.** |
 | Immediate `patch` | `write` with an explicit base or current lookup and separate text source. |
-| `edit --json`, `merge`, `apply --dry-run` | Keep requests. Repeat `--request` on `plan -o`, review via `preview --plan`, commit via `apply` with the saved `--expect` digest. |
+| `edit --json`, `merge`, `apply --dry-run` | Keep requests. Repeat `--request` on `plan --preview -o PATH`, review the result, then `apply PATH --expect DIGEST` with the saved digest. |
 | `patch --from-diff`, `edit --from-diff` | [Run discovery again](failed-diff-handoff.md) with `read --from-diff`. |
 | JSON and TOML: `--set-value`, creation, `--append-value` | `--replace`, `--replace-or-create`, `--append` plus `--text` or `--text-file`. In requests, use an array of path segments. TOML creation uses [fixed insertion points](config-path-patching.md#rules) instead of sorting keys or grouping them with comments. |
 | `grammar install` or inferred matches in unknown formats | Remove the installation step. Use [bundled parsers or lines](languages.md#migrating-from-external-grammars). |

@@ -1,6 +1,6 @@
 # Plans, undo and recovery
 
-Use `write` for a fresh request. Use `plan` when the bytes you apply must match a review. Keep the original [requests](protocol.md#requests) to combine or revise them later. A saved plan fixes the paths, file versions and edits, not a search to run again.
+Use `write --request request.json` to commit a batch now. `preview` checks it without saving, but a later `write` reads the request and replacement text again. To review fixed edits, use `plan --preview` and then `apply`. Keep the original [requests](protocol.md#requests) to combine or revise them later.
 
 Keep plans, diffs and receipts private. An inverse can contain deleted secrets. Choose **new** plan paths outside the target list. `plan -o` and `--save-inverse` never overwrite an existing entry. Redirecting stdout saves the result, not a plan. Use `--json` to capture either a receipt or an execution error on stdout.
 
@@ -30,21 +30,20 @@ jq -es '.[0].files as $text | .[1].files[0] as $guard |
       {target:{selector:{kind:"function_definition",name:"timeout"}}, op:{type:"scoped_regex", pattern:"return 10", replacement:"return 30"}}
     ]}),
     ($guard | {file, base, edits:[]})
-  ]}' page.json guard.json > request.json &&
-identedit preview --request request.json
+  ]}' page.json guard.json > request.json
 ```
 
-This preview checks the request without saving it. To freeze the edit, save it and check the save receipt **before** using the output path. A failed save can leave an older, valid plan at that path.
+`plan --preview` checks the whole batch before saving it. It reports the proposal it checked, without reading the plan back. Use the digest only after a successful save. A failed save can leave an older, valid plan at that path.
 
 ```bash
-identedit plan --json --request request.json -o change.plan > saved.json &&
-digest=$(jq -er 'select(.status == "planned") | .plan_digest' saved.json) &&
-identedit preview --json --plan change.plan --expect "$digest" > review.json &&
-jq -e 'select(.status == "preview" and .source == "plan") |
-  {plan_digest, would_change, file_effects, diff}' review.json
+identedit plan --preview --json --request request.json -o change.plan > review.json &&
+digest=$(jq -er 'select(.status == "planned") | .plan_digest' review.json) &&
+jq -r '.file_effects[], .diff.text' review.json
 ```
 
 Review all three paths. Expect `different_bytes` for `client.py` and `notes.txt`, `check_only` for `dependency.bin`, and both changes from 10 to 30 in `diff.text`. Inspect the [diagnostics](protocol.md#syntax-diagnostics) on `client.py`. Findings and unavailable checks don’t block writes. A plan fixes which checker to use, not its version or findings. An older plan that requests an external grammar still applies its fixed edits, but that check is unavailable.
+
+To save and review separately, use `plan` without `--preview`, then `preview --plan change.plan --expect "$digest"`. Pass the digest from the save to **both** preview and apply. Otherwise another plan could occupy the path just during review.
 
 ## Apply a saved plan
 
@@ -126,7 +125,7 @@ Read the changed inputs and decide whether to rebuild the request. For stale **t
 - Keep the original working directory for relative target paths, including during undo. Every spelling must still resolve to its bound path. A byte-identical file in another checkout won’t do. An identical replacement at the same path between commands can match. Final symlinks and distinct paths to the same underlying file in one batch are rejected.
 - If `a` and `b` are hard links to one file, replacing `a` would leave `b` with the old bytes. Even if you name only `a`, `plan`, `preview`, `write` and `apply` require a link count of one for each file whose bytes would change. This includes undo. You can still read a shared file, check it or leave its bytes unchanged.
 - Replacing a file can change its owner, access control list (ACL) or extended attributes, even if undo or automatic recovery restores the original bytes.
-- Preview takes shared locks and releases them before returning. A commit takes fresh locks: shared for checks, exclusive with read/write access for text edits, even on a no-op. If any file needs replacement, the filesystem must supply stable identities for **every** input.
+- Preview releases its shared locks before `plan --preview` saves the plan. A file can change in the meantime. `apply` rechecks the paths and versions, including check-only inputs. A commit takes fresh locks: shared for checks, exclusive with read/write access for text edits, even on a no-op. If any file needs replacement, the filesystem must supply stable identities for **every** input.
 - The writer prepares all replacements and publishes any requested inverse before replacing a target. It rechecks the whole batch before the first replacement and each target before replacing it. Another writer can still ignore a lock and change a file after the last check. Other processes can see intermediate states. There is no crash recovery.
 
 The file version doesn’t include the link count. The writer checks the count under lock before preparing replacements. It checks again after saving any inverse, finishing with the first file to replace. It rechecks each later file just before replacing it. A new link during preparation can therefore leave a saved inverse but no target changes. The check relies on accurate filesystem metadata and can miss a link created after the final check.
@@ -139,7 +138,7 @@ First check the [exit code and error channel](protocol.md#errors-and-exit-codes)
 - `rolled_back`: the writer verified restoration of every visible replacement. See `restored`.
 - `rollback_failed`: inspect every `unresolved` path, even if the contents look original. A late sync or verification may have failed. `restored` lists the verified restorations.
 
-Recovery works backward through visible replacements. It won’t overwrite a file if it can’t verify its installed identity and bytes. It continues with independent files. Recovery lists bound paths, not potentially redirected aliases. Read these paths and plan output names as [JSON path values](protocol.md#file-names). Keep the original plan bytes: reformatting the JSON changes the digest.
+Automatic recovery doesn’t require `--save-inverse`. It works backward through visible replacements and won’t overwrite a file if it can’t verify its installed identity and bytes. It continues with independent files. Recovery lists bound paths, not potentially redirected aliases. Read these paths and plan output names as [JSON path values](protocol.md#file-names). Keep the original plan bytes: reformatting the JSON changes the digest.
 
 Unlike applying an undo plan, automatic recovery can restore a verified file even if its link count changed or is unavailable. It restores the bytes at the bound path, not the link relationships. Another name added to the edited file can retain the edits.
 

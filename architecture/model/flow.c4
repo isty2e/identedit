@@ -14,7 +14,7 @@ model {
   source.snapshot -> composition.bound 'Original bytes per path'
   composition.bound -> plans.fixed 'Check operations and freeze effects'
   composition.failure -> reports.render 'Reject with original positions'
-  composition.planner -> execution.preflight 'preview / write: in memory'
+  composition.planner -> execution.preflight 'preview / plan --preview / write: in memory'
   plans.fixed -> execution.checked 'Recheck under locks'
   execution.preflight -> plans.inverse 'Collect inverse edits on request'
   execution.writer -> plans.codec 'Publish requested inverse before writes'
