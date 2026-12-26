@@ -79,34 +79,53 @@ fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
 #[test]
 fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() {
     let dir = tempfile::tempdir().unwrap();
-    for (extension, source, query, count) in [
+    for (extension, source, kind, query, count) in [
         (
             "py",
             "def target(): return 0\nclass Box:\n    def target(self): return 1\nclass Box:\n    def target(self): return 2\n",
+            "function_definition",
             "target",
             3,
         ),
         (
             "py",
             "class Box:\n    def target(self): return 1\nclass Box:\n    def target(self): return 2\n",
+            "function_definition",
             "target",
             2,
         ),
         (
             "cs",
             "class Box { int target(int x) { return x; } string target(string x) { return x; } }\n",
+            "method_declaration",
             "target",
+            2,
+        ),
+        (
+            "cs",
+            "class C { void M() { var a = (load: 1, save: 2); var b = (save: 3, other: 4); } }\n",
+            "tuple_expression",
+            "save",
+            2,
+        ),
+        (
+            "scss",
+            "@include foo($a: 1, $b: 2);\n@include bar($b: 3, $c: 4);\n",
+            "arguments",
+            "$b",
             2,
         ),
         (
             "lua",
             "function api.v1.target() return 1 end\n",
+            "function_declaration",
             "v1.target",
             0,
         ),
         (
             "py",
             "class Box:\n    def target(self): return 1\n",
+            "function_definition",
             "Box.target",
             0,
         ),
@@ -114,11 +133,6 @@ fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() 
         let file = dir.path().join(format!("fixture.{extension}"));
         let file = file.to_str().unwrap();
         fs::write(file, source).unwrap();
-        let kind = match extension {
-            "py" => "function_definition",
-            "cs" => "method_declaration",
-            _ => "function_declaration",
-        };
         let mut expected = None;
         for args in [
             &["read", file, "--json", "--kind", kind, "--name", query][..],

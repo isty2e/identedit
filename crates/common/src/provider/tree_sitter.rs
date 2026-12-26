@@ -314,6 +314,50 @@ mod tests {
                 &["x", "y"],
             ),
             ("f.lua", "function f(a,b) end\n", "parameters", &["a", "b"]),
+            (
+                "f.cs",
+                "class C { void M() { var t = (1, save: F(inner: 2), pair: (x: 3, y: 4)); } }",
+                "tuple_expression",
+                &["save", "pair"],
+            ),
+            (
+                "f.scss",
+                "@include foo(1, $save: mix(3, 5), $other: 4);",
+                "arguments",
+                &["$save", "$other"],
+            ),
+            (
+                "f.hs",
+                "type family F a where { F Int = Bool; F Char = Double }\n",
+                "equations",
+                &["F", "F"],
+            ),
+            (
+                "f.cs",
+                "class C { unsafe ~C(\n#if false\nint a, int b, params int[] rest\n#endif\n) {} }",
+                "parameter_list",
+                &["a", "b", "rest"],
+            ),
+            (
+                "f.cs",
+                "class C { void M(int a, int b) {} }",
+                "parameter_list",
+                &[],
+            ),
+            ("f.sql", "UPDATE t SET a = b;", "assignment", &["a"]),
+            (
+                "f.cs",
+                "class C { void M() { F(x: 1); } }",
+                "argument_list",
+                &[],
+            ),
+            ("f.php", "<?php f(x: 1);", "arguments", &[]),
+            (
+                "f.swift",
+                "let t = (a: 1, b: 2)\n",
+                "tuple_expression",
+                &["a", "b"],
+            ),
             ("f.zsh", "echo \"${n[1]:-abc}\"\n", "expansion", &["n"]),
         ] {
             let nodes = parse(Path::new(file), source.as_bytes()).unwrap();

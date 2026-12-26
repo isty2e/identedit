@@ -55,6 +55,11 @@ Searchable names SHALL use nonempty grammar `name` fields, including inherited n
 - **WHEN** Lua parses `x, y = 1, 2` with a variable list under `assignment_statement`
 - **THEN** the assignment exposes both `x` and `y`
 
+#### Scenario: Inherited names on separate list items
+- **WHEN** a C# tuple is `(1, save: F(inner: 2), other: 3)`
+- **THEN** its `tuple_expression` exposes `save` and `other` in order, not `inner`
+- **AND** the same rule gives `$a` and `$b` for the `arguments` of SCSS `@include foo(1, $a: 2, $b: 3);`
+
 #### Scenario: A Swift return type and a function name
 - **WHEN** Swift declares `func open() -> Cache { Cache() }` and `func resetCache() {}`
 - **THEN** a `function_declaration` query for `*Cache` selects only `resetCache`

@@ -141,11 +141,18 @@ fn collect_name_fields<'tree>(
 ) {
     fields.extend(node.children_by_field_id(id, cursor));
 
-    // The singular lookup can follow an inherited field through a visible node,
-    // e.g. a Lua assignment's variable_list. The cursor stops at that node.
-    if let Some(first) = node.child_by_field_id(id.get())
+    if let Some(item) = inherited_name_item_kind(node) {
+        // Each direct item owns at most one name. The first can be unnamed.
+        fields.extend(
+            node.named_children(cursor)
+                .filter(|child| child.kind() == item)
+                .filter_map(|child| child.child_by_field_id(id.get())),
+        );
+    } else if let Some(first) = node.child_by_field_id(id.get())
         && !fields.contains(&first)
     {
+        // The singular lookup can reach a group behind one visible node,
+        // e.g. a Lua assignment’s variable_list. The cursor stops at that node.
         let mut owner = node;
         while let Some(child) = owner.child_with_descendant(first)
             && child != first
@@ -156,9 +163,27 @@ fn collect_name_fields<'tree>(
             fields.extend(owner.children_by_field_id(id, cursor));
         }
         fields.push(first);
-        fields.sort_by_key(Node::start_byte);
-        fields.dedup();
+    } else {
+        return;
     }
+    fields.sort_by_key(Node::start_byte);
+    fields.dedup();
+}
+
+// These lists inherit names through repeated aliases. Matching just the child
+// kind would also collect unrelated names, e.g. ordinary call arguments.
+fn inherited_name_item_kind(node: Node<'_>) -> Option<&'static str> {
+    let (language, item) = match node.kind() {
+        "tuple_expression" => (tree_sitter_c_sharp::LANGUAGE.into(), "argument"),
+        "arguments" => (tree_sitter_scss::language(), "argument"),
+        "equations" => (tree_sitter_haskell::LANGUAGE.into(), "equation"),
+        // Only unsafe finalizers alias their conditional parameters in C#.
+        "parameter_list" if node.grammar_id() != node.kind_id() => {
+            (tree_sitter_c_sharp::LANGUAGE.into(), "parameter")
+        }
+        _ => return None,
+    };
+    node.language().eq(&language).then_some(item)
 }
 
 fn searchable_names(fields: &[Node<'_>], source: &[u8], swift: bool) -> Option<Vec<String>> {
