@@ -22,6 +22,8 @@ Cargo may fetch the [JSON](https://github.com/tree-sitter/tree-sitter-json/commi
 
 For a published version, choose a matching archive and `.sha256` file from [GitHub Releases](https://github.com/isty2e/identedit/releases). Verify the checksum before extracting `identedit` onto your `PATH`. The release archives target x86-64 and ARM64 on Linux (GNU) and macOS. Use the documentation at the same tag as the binary.
 
+Run `identedit --notices` to read the [third-party licenses and notices](THIRD-PARTY-NOTICES.txt) offline. The executable includes the full text.
+
 ## Try an edit
 
 Use `write` to commit a single edit or `write --request edits.json` to commit [a batch across files](skills/identedit/references/protocol.md#requests) in one call. You don’t need a saved plan, `jq` or an undo file.
