@@ -5,7 +5,7 @@ description: "Use for version-checked edits, batches within or across files, JSO
 
 # Identedit
 
-`write` commits now; `preview` checks without saving. Text by default. For scripts or committed versions (`file_effects[].result_base`), request `--json` up front. Never repeat a write for JSON. Unsure of flags? `identedit COMMAND --help`. No `write`? Match skill and CLI first.
+`write` commits now; `preview` checks without saving. Text by default. For scripts or committed versions (`file_effects[].result_base`), request `--json` up front. Never repeat a write for JSON. Unsure of flags? `identedit COMMAND --help`. If the commands differ, check `identedit --version` and use the skill from that release.
 
 ## Edit existing files
 

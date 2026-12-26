@@ -1,19 +1,27 @@
-# Migrating to the current CLI
+# Migrating from Identedit 0.9.0 to 0.10.0
 
-Check `identedit write --help`. Both the v0.9.0 release and a source build can print `identedit 0.9.0`, but the release uses `patch` instead of `write`. Do not rely on `PATH` or the version string alone.
+**0.10.0 can’t apply 0.9.0 changesets.** Finish pending edits with 0.9.0 or start over with fresh reads after upgrading. Don’t reuse old handles, anchors, hashes or failed-patch handoffs to build new plans.
 
-Keep the binary, scripts, and [v0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) together until you switch. Finish old changesets with v0.9.0 or rebuild from fresh reads—never convert old handles, anchors, hashes, handoffs, or changesets into plans.
+Upgrade the CLI, scripts and agent skill together:
 
-When updating the agent, set aside any local changes and replace the entire `skills/identedit/` directory from the matching checkout. Copying files over the old skill leaves obsolete references in place. The [skill](../skills/identedit/SKILL.md) now ships with references for [requests](../skills/identedit/references/requests.md) and [results](../skills/identedit/references/results.md). The longer guides stay in the repository.
+1. Keep the old binary, scripts and [0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) for rollback.
+2. [Get the 0.10.0 CLI](../README.md#get-the-cli) and update your scripts using the table below.
+3. Save any local changes, then replace the entire `skills/identedit/` directory from the matching tag or checkout. Copying over the old skill leaves obsolete files in place. The [0.10.0 skill](../skills/identedit/SKILL.md) needs just two references: [requests](../skills/identedit/references/requests.md) and [results](../skills/identedit/references/results.md).
+4. Run `identedit --version` in the environment your scripts or agent use. It should print `identedit 0.10.0`.
 
-## v0.9.0 CLI mapping
+## Command changes
 
-In v0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. Now `--json` selects **output**. Pass requests via `--request PATH` or `--request -`. `apply` takes a saved plan.
+In 0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. In 0.10.0, commands print text by default. Use `--json` for **output**. Pass requests to `preview`, `write` or `plan` with `--request PATH` or `--request -`. `apply` takes a saved plan and its digest.
 
-| v0.9.0 caller | Current CLI |
+If `jq` fails because it received text, the edit may already have committed. [Inspect the targets and plans](plans.md#lost-receipt) before retrying.
+
+| 0.9.0 | 0.10.0 |
 | --- | --- |
+| `read FILE` (syntax by default) | `read FILE` now shows numbered lines. For all code nodes, use `read FILE --list --lines 1-` |
+| `read --json` with a query on stdin | Pass files and filters as arguments, e.g. `read FILE --list --kind KIND --json` |
 | `read --mode line --offset 8 --limit 8` | `read --lines 8-15` (`--show-anchors` if needed; `--list --lines 8` for syntax) |
-| `--symbol` / JSON `symbol` | No qualified-name lookup. `--name` / `selector.name` are [globs](syntax.md); list with `--json` and reuse `reference` + `base` |
+| Line `--at`, `--auto-repair`, `apply --repair` | [Use `--base B --lines START-END`](lines.md#read-a-page). If the file changed, read it again and select the new range. There’s no automatic repair |
+| Node `--at`, `--symbol` / JSON `symbol` | No qualified-name lookup. `--name` / `selector.name` are [globs](syntax.md). Pick a hit from `read FILE --list --lines N --json` and [reuse `--base B --ref R`](syntax.md#reuse-a-reference) |
 | `patch --dry-run` / JSON dry run | `preview` with new flags or `--request` (**never just drop `--dry-run`**) |
 | Immediate `patch` | `write` with `--base` or `--current` and explicit text source |
 | `edit --json`, `merge`, `apply --dry-run` | Repeat `--request` on `plan --preview -o PATH`, review, then `apply PATH --expect DIGEST` |
@@ -23,14 +31,18 @@ In v0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from 
 | YAML paths | Use a [syntax reference](syntax.md#reuse-a-reference) or [line range](lines.md) with `--base`. `--document-index` and `document_index` are rejected |
 | `--scoped-replacement` | `--text`, `--text-file`, or `--empty-text`; unknown captures fail |
 | Whole-file move | Rename separately, then read the new path (undo will not rename back). File-start insertion now precedes any BOM |
-| `.transaction.status`, `structure_changes`, `diff.file_moves` | Top-level `status`, per-file diagnostics, and `diff.text` |
+| Replacing one name of a hard-linked file | Changes now require a single link. [Inspect the links](scripting.md#inspect-hard-links) before deciding whether to separate one name |
+| `.transaction.status`, `structure_changes`, `locations`, `diff.file_moves` | Check top-level `status`, per-file diagnostics and the net diff in `diff.text`. The diff doesn’t identify individual edits |
+| `error.stage`, `error.request_pointers` | Branch on `error.type` (distinguish `parser_unavailable` from `parse_failure`). When present, [`error.origins`](scripting.md#trace-a-failure) identifies the failing input and address |
+
+**Syntax findings in the proposed result no longer block writes.** If you relied on 0.9.0 rejecting such edits, review the [per-file diagnostics](../skills/identedit/references/results.md#syntax-diagnostics) before applying a [saved plan](plans.md#review-a-batch). An unavailable check doesn’t mean the file passed.
 
 ## Earlier source builds with `write`
 
-- Replace `error.stage` with `error.type` (check `parser_unavailable` separately from `parse_failure`). Lookup pointers now identify the failed address, not just the edit.
-- Update callers to request `--json` with the new binary if scripts parse output (otherwise text output can break `jq` after a successful write—inspect targets and plans instead of repeating).
+Some development builds reported `identedit 0.9.0` but had `write` instead of `patch`. If you used one, check the output and error changes above as well as these differences:
+
 - Replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON. `.reference` is a string, `.subject.type` replaces `.selection`, and lists/ambiguity candidates emit `.first_range` + `.span_count` instead of `.spans` (use [single lookup](syntax.md#reuse-a-reference) for `spans`). `windows` moved to file level. Successful text reads omit references; text ambiguity errors append `ref=R`.
-- Replace `error.request_pointers` with `error.origins` and review diffs instead of `locations`. When [comparing preview and commit](plans.md#apply-a-saved-plan), drop only `input_base` (preview) and `result_base` (commit).
+- When [comparing preview and commit](plans.md#apply-a-saved-plan), drop only `input_base` (preview) and `result_base` (commit) from `file_effects`.
 - Named syntax hits and ambiguity candidates return `names` (array) instead of `name`; JSON/TOML members keep `name`.
 
 ## Migrating from external grammars
@@ -50,7 +62,8 @@ old=${IDENTEDIT_090:?Set IDENTEDIT_090 to the absolute path of the v0.9.0 execut
 new="$PWD/target/release/identedit"
 [[ "$old" = /* ]] &&
 test "$("$old" --version)" = 'identedit 0.9.0' &&
-"$old" patch --help > /dev/null && "$new" preview --help > /dev/null &&
+"$old" patch --help > /dev/null &&
+test "$("$new" --version)" = 'identedit 0.10.0' &&
 work=$(mktemp -d "${TMPDIR:-/tmp}/identedit.XXXXXXXX") && cd "$work" &&
 printf '{"port":8000}\n' > settings.json &&
 "$old" patch settings.json --config-path port --set-value 8080 --dry-run --diff &&
