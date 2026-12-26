@@ -11,6 +11,7 @@ use serde::Serialize;
 pub(crate) struct ErrorContext {
     pub(crate) edit: Option<EditFlags>,
     pub(crate) save_option: Option<&'static str>,
+    pub(crate) saved_plan: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -292,6 +293,11 @@ pub(crate) fn error_response(error: &IdenteditError, context: ErrorContext) -> E
             format!(
                 "Duplicate configuration key at {selector} ({candidates} matches). Use read --list --kind member --context 0 --json and confirm the intended entry, including its parents"
             )
+        }
+        IdenteditError::FilePreconditionFailed { .. } | IdenteditError::StaleText { .. }
+            if context.saved_plan =>
+        {
+            format!("{error}. Review any new plan and use its own digest with --expect")
         }
         IdenteditError::InvalidRequest { message }
         | IdenteditError::Common(Error::InvalidRequest { message }) => message.clone(),

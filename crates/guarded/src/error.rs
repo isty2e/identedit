@@ -86,7 +86,7 @@ pub(crate) enum IdenteditError {
     FilePreconditionFailed { path: PathValue },
 
     #[error(
-        "File {path} does not match the planned version. Read it again and confirm the target before rebuilding the plan"
+        "File {path} differs from the plan's input. matches_proposed compares only this file with its proposed bytes; it cannot confirm a batch commit. Read the file again and confirm the target before rebuilding"
     )]
     StaleText {
         path: PathValue,
