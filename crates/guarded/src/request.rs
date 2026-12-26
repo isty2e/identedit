@@ -171,7 +171,7 @@ pub(crate) enum Target {
     Boundary(String),
     Reference(String),
     Selector(#[serde(deserialize_with = "object_field")] Selector),
-    ConfigPath(#[serde(deserialize_with = "object_field")] ConfigPath),
+    ConfigPath(#[serde(deserialize_with = "config_path_field")] ConfigPath),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -205,6 +205,7 @@ pub(crate) enum Operation {
         text: String,
     },
     Move {
+        #[serde(deserialize_with = "destination_index")]
         destination: usize,
         gap: Gap,
         #[serde(
@@ -256,6 +257,14 @@ mod pattern {
             .parse()
             .map_err(serde::de::Error::custom)
     }
+}
+
+const DESTINATION_INDEX: &str = "a zero-based index into this request's files array";
+
+fn destination_index<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    usize::deserialize(d).map_err(|_| {
+        serde::de::Error::custom(format_args!("Move destination must be {DESTINATION_INDEX}"))
+    })
 }
 
 // Only omission means None. An explicit null must fail like any other wrong type.
@@ -533,7 +542,9 @@ impl Edit {
                 let receiver = files.get(destination).ok_or_else(|| {
                     position.problem(
                         "/op/destination",
-                        &format!("Missing destination entry {destination}; use a zero-based file index in this request"),
+                        &format!(
+                            "Missing destination entry {destination}; use {DESTINATION_INDEX}"
+                        ),
                     )
                 })?;
                 let (cut, insertion) = match site {
@@ -704,6 +715,14 @@ fn object<'a, T: Deserialize<'a>>(
             "Input {ordinal} ({location}): {e}. Check the version 1 request shape and values"
         ))
         .with_origins([Origin::new(ordinal, pointer)])
+    })
+}
+
+fn config_path_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigPath, D::Error> {
+    object_field(d).map_err(|cause| {
+        serde::de::Error::custom(format_args!(
+            r#"Invalid config_path (nested keys: {{"path":["a","b"]}}, literal key: {{"path":["a.b"]}}): {cause}"#
+        ))
     })
 }
 

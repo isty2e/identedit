@@ -336,11 +336,26 @@ All five commands SHALL identify the failed condition, the relevant input or opt
 - **THEN** the message labels them as relative to that object or omits them, rather than presenting them as coordinates in the whole request
 - **AND** a syntax error detected while decoding the whole request retains its whole-input coordinates
 
+#### Scenario: A filename in a move request
+- **WHEN** `destination` is a filename instead of an index
+- **THEN** explain that `destination` indexes this request's `files` array from zero
+
+#### Scenario: A dotted string in a request
+- **WHEN** `config_path` or its `path` member is the string `a.b`
+- **THEN** reject it and show the distinct forms `{"path":["a","b"]}` for nested keys and `{"path":["a.b"]}` for a literal key
+
+#### Scenario: A missing nested path with a literal alternative
+- **WHEN** `items[0].a.b` fails with `target_missing` and only `items[0]["a.b"]` matches when adjacent keys are joined with dots
+- **THEN** show that path for inspection without selecting it
+- **AND** do not suggest a path if a key along it is ambiguous or more than one complete alternative matches
+
 #### Scenario: A stale file version
 - **WHEN** a read guard, request base or planned version fails
 - **THEN** identify the file and advise reading again and confirming the target before rebuilding
 - **AND** return neither the expected nor the observed version, even in abbreviated form
 - **AND** keep `matches_proposed` only for a complete comparison with a planned text result, including a negative comparison
+- **AND** when present, explain that it compares only this file's bytes and cannot confirm a batch commit
+- **AND** for a saved plan, advise reviewing any replacement plan and using its own digest with `--expect`
 
 ### Requirement: Identify the file entry behind a source error
 When attribution is available, `error.origins` SHALL pair zero-based `input` with a JSON `pointer` within that request. Omit `error.request_pointers`. For a file error, include the supplied `file` and `scope` at `/files/i`: `entry` for a spelling or its base, `source` at the first entry for the whole file. Report both representatives of a duplicate-file conflict in input order. Retain shape and edit positions. Never invent a target.

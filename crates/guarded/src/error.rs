@@ -67,7 +67,10 @@ pub(crate) enum IdenteditError {
     #[error(
         "No target matched {selector}. Check the path or inspect available targets with read --list (for code, add --kind, --name or --lines)"
     )]
-    TargetMissingSelector { selector: String },
+    TargetMissingSelector {
+        selector: String,
+        literal_path: Option<crate::nodes::ConfigPath>,
+    },
 
     #[error(
         "Multiple targets matched {selector} ({candidates} candidates). If unsure, inspect with read FILE --base B --lines L-M. Use --base B --ref R with the reported base and chosen reference"
@@ -83,7 +86,7 @@ pub(crate) enum IdenteditError {
     FilePreconditionFailed { path: PathValue },
 
     #[error(
-        "File {path} does not match the planned version. Read it again and confirm the target before rebuilding the plan"
+        "File {path} differs from the plan's input. matches_proposed compares only this file with its proposed bytes; it cannot confirm a batch commit. Read the file again and confirm the target before rebuilding"
     )]
     StaleText {
         path: PathValue,

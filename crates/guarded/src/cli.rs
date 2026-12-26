@@ -238,6 +238,7 @@ impl Command {
                 let context = ErrorContext {
                     edit: requests.flags(),
                     save_option: Some("-o/--output"),
+                    saved_plan: false,
                 };
                 save_plan(requests, &output, preview, &report).unwrap_or_else(|error| {
                     Output::failure(error.into_edit_failure(), report.json, true, context)
@@ -339,6 +340,7 @@ impl Source {
                 Self::Saved(..) => None,
             },
             save_option: matches!(mode, Mode::CommitWithInverse(_)).then_some("--save-inverse"),
+            saved_plan: matches!(self, Self::Saved(..)),
         };
         let failure = |error: IdenteditError| {
             Output::failure(error.into_edit_failure(), json, effectful, context)

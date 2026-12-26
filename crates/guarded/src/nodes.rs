@@ -388,36 +388,37 @@ pub(super) enum Lookup {
 }
 
 impl Catalog<'_> {
-    pub(crate) fn describe(&self, id: usize, lines: &[Span], summarize: bool) -> Header {
+    fn setting(&self, id: usize) -> Option<SettingInfo> {
         let tree = &self.occurrences;
-        let node = &tree.nodes[id];
+        let Subject::Config { shape, .. } = tree.nodes[id].subject else {
+            return None;
+        };
+        let steps = self.steps.get_or_init(|| path_steps(tree));
+        let mut path = Vec::new();
+        let mut path_ambiguous = false;
+        for part in std::iter::once(id).chain(tree.ancestors(id)) {
+            path_ambiguous |= steps[part].ambiguous;
+            if tree.settings[part].parent.is_some() {
+                path.push(match tree.nodes[part].names.key() {
+                    Some(name) => PathToken::Key(name.to_owned()),
+                    None => PathToken::Index(steps[part].index),
+                });
+            }
+        }
+        path.reverse();
+        Some(SettingInfo {
+            path,
+            path_ambiguous,
+            child_count: (shape != Shape::Scalar).then(|| tree.children(id).len()),
+        })
+    }
+
+    pub(crate) fn describe(&self, id: usize, lines: &[Span], summarize: bool) -> Header {
+        let node = &self.occurrences.nodes[id];
         let range = first_range(lines, &node.spans[0]);
         let covering_lines = (matches!(node.subject, Subject::Syntax { .. })
             && node.spans[0].start != node.spans[0].end)
             .then(|| [range[0].line, range[1].line]);
-        let setting = match node.subject {
-            Subject::Syntax { .. } => None,
-            Subject::Config { shape, .. } => {
-                let steps = self.steps.get_or_init(|| path_steps(tree));
-                let mut path = Vec::new();
-                let mut path_ambiguous = false;
-                for part in std::iter::once(id).chain(tree.ancestors(id)) {
-                    path_ambiguous |= steps[part].ambiguous;
-                    if tree.settings[part].parent.is_some() {
-                        path.push(match tree.nodes[part].names.key() {
-                            Some(name) => PathToken::Key(name.to_owned()),
-                            None => PathToken::Index(steps[part].index),
-                        });
-                    }
-                }
-                path.reverse();
-                Some(SettingInfo {
-                    path,
-                    path_ambiguous,
-                    child_count: (shape != Shape::Scalar).then(|| tree.children(id).len()),
-                })
-            }
-        };
         Header {
             reference: self.scope.reference(id, node),
             subject: node.subject.clone(),
@@ -431,18 +432,67 @@ impl Catalog<'_> {
                     spans: node.spans.clone(),
                 }
             },
-            setting,
+            setting: self.setting(id),
             first_range: range,
             covering_lines,
+        }
+    }
+
+    fn dotted_alternative(&self, query: &ConfigPath) -> Option<ConfigPath> {
+        let tree = &self.occurrences;
+        let path = &query.path;
+        if !path
+            .windows(2)
+            .any(|pair| matches!(pair, [PathToken::Key(_), PathToken::Key(_)]))
+        {
+            return None;
+        }
+
+        // Follow only existing children. Different ways of grouping keys can lead
+        // to different entries, even if each path on its own is unambiguous.
+        let mut pending = vec![(tree.root().ok()??, path.as_slice())];
+        let mut found = None;
+        while let Some((id, remaining)) = pending.pop() {
+            let children = tree.children(id);
+            match remaining {
+                [] => {
+                    if found.replace(id).is_some() {
+                        return None;
+                    }
+                }
+                [PathToken::Index(index), rest @ ..] => {
+                    if let Some(&child) = children.get(*index)
+                        && tree.nodes[child].names.key().is_none()
+                    {
+                        pending.push((child, rest));
+                    }
+                }
+                [PathToken::Key(_), ..] => {
+                    for &child in children {
+                        if let Some(key) = tree.nodes[child].names.key()
+                            && let Some(rest) = after_dotted_key(remaining, key)
+                        {
+                            pending.push((child, rest));
+                        }
+                    }
+                }
+            }
+        }
+        let setting = self.setting(found?)?;
+        (!setting.path_ambiguous).then_some(ConfigPath { path: setting.path })
+    }
+
+    fn missing_config_path(&self, query: &ConfigPath) -> IdenteditError {
+        IdenteditError::TargetMissingSelector {
+            selector: format!("config-path={query}"),
+            literal_path: self.dotted_alternative(query),
         }
     }
 
     fn config_index(&self, path: &ConfigPath) -> Result<usize, IdenteditError> {
         match self.config_lookup(path)? {
             Lookup::Hit(id) => Ok(id),
-            Lookup::Missing { .. } => Err(IdenteditError::TargetMissingSelector {
-                selector: format!("config-path={path}"),
-            }),
+            Lookup::Missing { .. } => Err(self.missing_config_path(path)),
         }
     }
 
@@ -467,6 +517,7 @@ impl Catalog<'_> {
         let Some(first) = matches.next() else {
             return Err(IdenteditError::TargetMissingSelector {
                 selector: selector(),
+                literal_path: None,
             });
         };
         let Some(second) = matches.next() else {
@@ -502,9 +553,7 @@ impl Catalog<'_> {
 
         let tree = &self.occurrences;
         let path = &query.path;
-        let missing = || IdenteditError::TargetMissingSelector {
-            selector: format!("config-path={query}"),
-        };
+        let missing = || self.missing_config_path(query);
         let Some(mut current) = tree.root()? else {
             if path.is_empty() {
                 return Err(missing());
@@ -545,6 +594,18 @@ impl Catalog<'_> {
         }
         Ok(Lookup::Hit(current))
     }
+}
+
+fn after_dotted_key<'a>(mut path: &'a [PathToken], mut key: &str) -> Option<&'a [PathToken]> {
+    while let [PathToken::Key(part), rest @ ..] = path {
+        key = key.strip_prefix(part)?;
+        if key.is_empty() {
+            return Some(rest);
+        }
+        key = key.strip_prefix('.')?;
+        path = rest;
+    }
+    None
 }
 
 fn one_or_none(

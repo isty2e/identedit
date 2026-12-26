@@ -71,7 +71,9 @@ model {
 
         For a nonempty code span `[s,e)`, show the inclusive lines of bytes `s` and `e-1` from the original line index. Keep the range independent of windows, context and the reference. Omit it for gaps and settings. The caller can reuse or adjust it with the file's base for a line edit.
 
-        `Selection::select` in `crates/guarded/src/nodes.rs` works on the original. Syntax lists require a kind, name glob or explicit page. The configuration default shows the top level. A path lists direct children; a kind or name searches all depths. `Catalog::describe` checks duplicate siblings along the entire path, including ancestors outside the page.
+        `Selection::select` in `crates/guarded/src/nodes.rs` works on the original. Syntax lists require a kind, name glob or explicit page. The configuration default shows the top level. A path lists direct children; a kind or name searches all depths.
+
+        `Catalog::setting` checks duplicate siblings along the entire path, including ancestors outside the page. Both read results and `Catalog::dotted_alternative` use this check. After a failed path lookup, the latter can supply a unique literal spelling to [[reports.diagnostic]]. It never changes the selection or creation site.
 
         `crates/guarded/src/cli/read/nodes.rs` counts matches before paging. Keep a single lookup even off page. A gap belongs to the next byte’s line, the last line at EOF or the first page of an empty file. Count returned rows separately. Merge overlapping source windows across the file without merging hits. Both formats show the first range in one-based lines and zero-based bytes, ending exclusively. Text counts additional spans. In JSON, `Catalog::describe` reports the total span count for lists and ambiguity candidates, and all absolute spans for a single lookup. Paging changes visibility, not the range or count.
       """

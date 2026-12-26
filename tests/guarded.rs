@@ -117,6 +117,46 @@ fn rejected(request: Value) -> Value {
 }
 
 #[test]
+fn malformed_edit_operands_explain_the_request_format_before_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let paths = [
+        "config_path",
+        r#"{"path":["a","b"]}"#,
+        r#"{"path":["a.b"]}"#,
+    ];
+    for (edit, expected) in [
+        (
+            json!({"target":{"selector":{"kind":"function_definition","name":"f"}},
+                "op":{"type":"move","destination":"b.py","gap":{"boundary":"end"}}}),
+            ["destination", "zero-based", "files"],
+        ),
+        (
+            json!({"target":{"config_path":"a.b"},"op":{"type":"delete"}}),
+            paths,
+        ),
+        (
+            json!({"target":{"config_path":{"path":"a.b"}},"op":{"type":"delete"}}),
+            paths,
+        ),
+    ] {
+        let error = rejected(json!({"version":1,"files":[
+            {"file":missing,"base":"current","edits":[edit]}
+        ]}));
+        assert_eq!(error["type"], "invalid_request");
+        assert_eq!(
+            error["origins"],
+            json!([{"input":0,"pointer":"/files/0/edits/0"}])
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            expected.iter().all(|part| message.contains(part)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn repeated_inputs_bind_original_lines_once_per_path() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, check, request] = ["a", "b", "guard", "request"].map(|name| dir.path().join(name));

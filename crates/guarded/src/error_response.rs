@@ -11,6 +11,7 @@ use serde::Serialize;
 pub(crate) struct ErrorContext {
     pub(crate) edit: Option<EditFlags>,
     pub(crate) save_option: Option<&'static str>,
+    pub(crate) saved_plan: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +275,16 @@ pub(crate) fn error_response(error: &IdenteditError, context: ErrorContext) -> E
                 "{provider}: {message}{location}. Valid syntax may be unsupported. Inspect the source with read --lines; guard an explicit line edit with --base from that read"
             )
         }
+        IdenteditError::TargetMissingSelector {
+            selector,
+            literal_path: Some(path),
+        } => {
+            let quoted = path.to_string().replace('\'', "'\\''");
+            let object = inline_json(path).unwrap();
+            format!(
+                "No target matched {selector}. If you meant the literal dotted key, inspect it with read FILE --config-path='{quoted}' (request config_path: {object})"
+            )
+        }
         IdenteditError::AmbiguousTargetSelector {
             selector,
             candidates,
@@ -282,6 +293,11 @@ pub(crate) fn error_response(error: &IdenteditError, context: ErrorContext) -> E
             format!(
                 "Duplicate configuration key at {selector} ({candidates} matches). Use read --list --kind member --context 0 --json and confirm the intended entry, including its parents"
             )
+        }
+        IdenteditError::FilePreconditionFailed { .. } | IdenteditError::StaleText { .. }
+            if context.saved_plan =>
+        {
+            format!("{error}. Review any new plan and use its own digest with --expect")
         }
         IdenteditError::InvalidRequest { message }
         | IdenteditError::Common(Error::InvalidRequest { message }) => message.clone(),

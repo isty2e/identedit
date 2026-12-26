@@ -252,9 +252,13 @@ fn hard_linked_no_ops_and_binary_checks_survive_a_mixed_commit() {
         "--expect",
         plan["plan_digest"].as_str().unwrap(),
     ];
-    assert_eq!(
-        rejected(run_identedit(&apply))["type"],
-        "precondition_failed"
+    let stale = rejected(run_identedit(&apply));
+    assert_eq!(stale["type"], "precondition_failed");
+    assert!(stale.get("matches_proposed").is_none());
+    let message = stale["message"].as_str().unwrap();
+    assert!(
+        message.contains("--expect") && !message.contains("matches_proposed"),
+        "{message}"
     );
     assert_eq!(fs::read(&target).unwrap(), b"old");
     fs::write(&check, [0xff]).unwrap();
@@ -992,6 +996,11 @@ fn stale_text_is_rejected_even_if_the_proposal_is_already_present() {
         let error = rejected(preview());
         assert_eq!(error["type"], "precondition_failed");
         assert_eq!(error["matches_proposed"], current == b"!");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("matches_proposed") && message.contains("--expect"),
+            "{message}"
+        );
         assert_eq!(fs::read(&file).unwrap(), current);
     }
     fs::remove_file(&file).unwrap();

@@ -520,8 +520,8 @@ fn edit_failure(error: IdenteditError) -> Value {
 fn edit_failure_with_output(error: IdenteditError, save_option: Option<&'static str>) -> Value {
     let error = error.into_edit_failure();
     let context = crate::error_response::ErrorContext {
-        edit: None,
         save_option,
+        ..Default::default()
     };
     let response = crate::error_response::error_response(&error, context);
     let text = response.text().unwrap();
