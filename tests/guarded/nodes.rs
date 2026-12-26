@@ -361,7 +361,7 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
 #[test]
 fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("settings.json");
+    let file = dir.path().join("settings ref=example.json");
     let path = file.to_str().unwrap();
     let source = r#"{"a":{"x":1},
         "\u0061":{"y":2},
@@ -388,9 +388,10 @@ fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
     reject_path(path, &["a.y", "--lines", "2-"], "ambiguous_target");
     let ambiguous =
         crate::common::text_failure(run_identedit(&["read", path, "--config-path", "a.y"]));
-    assert!(ambiguous.contains("ambiguous_target"));
+    let (prefix, cause) = crate::common::split_text_path(&ambiguous, path);
+    assert_eq!(prefix, "failed: ambiguous_target: ");
     assert!(
-        !ambiguous.contains("base=") && !ambiguous.contains("ref=") && !ambiguous.contains(".."),
+        !cause.contains("base=") && !cause.contains("ref=") && !cause.contains(".."),
         "{ambiguous}"
     );
     reject_path(path, &["ports[0][0]"], "target_missing");
@@ -536,7 +537,7 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
 #[test]
 fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("imports.py");
+    let file = dir.path().join("imports--list.py");
     let path = file.to_str().unwrap();
     let plan = dir.path().join("edit.plan");
     let source = "from legacy import load, save; from current import save\n";
@@ -556,21 +557,27 @@ fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     ]));
     assert!(!plan.exists());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
-    assert!(!error.contains("from legacy") && !error.contains("from current"));
-    assert!(!error.contains("--list"));
-    assert!(
-        error.contains(r#"import_from_statement "load" "save" ref="#),
-        "{error}"
+    let (_, details) = crate::common::split_text_path(&error, path);
+    assert!(!details.contains("from legacy") && !details.contains("from current"));
+    assert!(!details.contains("--list"));
+    let (base, mut rows) = crate::common::text_candidates(details);
+    let (first, first_ref) = rows.next().unwrap();
+    let (second, reference) = rows.next().unwrap();
+    assert_eq!(rows.next(), None, "{error}");
+    assert_ne!(first_ref, reference);
+    let end = source.find(';').unwrap();
+    assert_eq!(
+        first,
+        format!(r#"1:0..1:{end} import_from_statement "load" "save""#)
     );
-
-    let base = error
-        .lines()
-        .find_map(|row| row.strip_prefix("base="))
-        .unwrap();
     let start = source.find("from current").unwrap();
-    let prefix = format!("1:{start}..");
-    let row = error.lines().find(|row| row.starts_with(&prefix)).unwrap();
-    let (_, reference) = row.rsplit_once(" ref=").unwrap();
+    assert_eq!(
+        second,
+        format!(
+            r#"1:{start}..1:{} import_from_statement "save""#,
+            source.trim_end().len()
+        )
+    );
     let write = || {
         run_identedit(&[
             "write",
@@ -596,7 +603,7 @@ fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
 #[test]
 fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("inline.toml");
+    let file = dir.path().join("inline ref=example.toml");
     let path = file.to_str().unwrap();
     let source = "x = {a.b=1, other=2, a.c=3}\ny.a.d=4\n";
     fs::write(path, source).unwrap();
@@ -613,11 +620,13 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     let message = crate::common::text_failure(run_identedit(&[
         "read", path, "--kind", "member", "--name", "a",
     ]));
+    let (base, rows) = crate::common::text_candidates(&message);
+    assert_eq!(base, error["base"]);
+    let first_row = listing.lines().nth(1).unwrap();
     assert!(
-        message.contains("+1 more") && message.contains("x.a"),
-        "{message}"
+        first_row.contains("+1 more") && first_row.contains("x.a"),
+        "{listing}"
     );
-    let rows = message.lines().filter_map(|row| row.rsplit_once(" ref="));
     let references = candidates.iter().map(|c| c["reference"].as_str().unwrap());
     assert!(
         rows.eq(listing.lines().skip(1).zip(references)),
