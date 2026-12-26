@@ -535,6 +535,40 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
 }
 
 #[test]
+fn structural_labels_keep_unicode_line_breaks_inside_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "a\u{85}b\u{2028}c\u{2029}d ref=x";
+    for (name, source, kind, label) in [
+        (
+            "targets.lua",
+            format!("k, xs[\"{key}\"] = 1, 2\nk, x = 3, 4\n"),
+            "assignment_statement",
+            r#""k" "xs[\"a\u0085b\u2028c\u2029d ref=x\"]""#,
+        ),
+        (
+            "settings.json",
+            json!({(key): 0, "other": 1}).to_string(),
+            "member",
+            r#"["a\u0085b\u2028c\u2029d ref=x"]"#,
+        ),
+    ] {
+        let file = dir.path().join(name);
+        let path = file.to_str().unwrap();
+        fs::write(path, source).unwrap();
+        let list = inspect_text(path, &["--list", "--kind", kind, "--name", "*"]);
+        let first = list.lines().nth(1).unwrap();
+        assert!(first.ends_with(label), "{list}");
+
+        let message = crate::common::text_failure(run_identedit(&[
+            "read", path, "--kind", kind, "--name", "*",
+        ]));
+        let (_, mut rows) = crate::common::text_candidates(&message);
+        let (summary, _) = rows.next().unwrap();
+        assert_eq!(summary, first);
+    }
+}
+
+#[test]
 fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("imports--list.py");

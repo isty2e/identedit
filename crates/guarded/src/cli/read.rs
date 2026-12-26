@@ -14,6 +14,7 @@ use crate::error::IdenteditError;
 use crate::invalid;
 use crate::nodes::Selection;
 use crate::source::{BaseToken, SourceSnapshot};
+use crate::text::inline_json;
 
 mod nodes;
 
@@ -284,13 +285,7 @@ impl Response<'_> {
     fn text(self) -> serde_json::Result<String> {
         let mut output = String::new();
         for file in self.files {
-            write!(
-                output,
-                "# {} base={}",
-                serde_json::to_string(&file.file)?,
-                file.base
-            )
-            .unwrap();
+            write!(output, "# {} base={}", inline_json(&file.file)?, file.base).unwrap();
             match file.view {
                 View::Base {} => output.push('\n'),
                 View::Lines { total, window } => {

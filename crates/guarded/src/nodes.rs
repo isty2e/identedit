@@ -10,6 +10,7 @@ use super::source::{BaseToken, SourceSnapshot};
 use crate::config::path::{PathToken, parse_config_path, path_tokens_display};
 use crate::error::IdenteditError;
 use crate::structure::{Names, Occurrence, Occurrences, Shape, Subject};
+use crate::text::{inline_json, push_single_line};
 use identedit_common::Span;
 use identedit_common::provider::Provider;
 
@@ -64,7 +65,7 @@ impl Header {
         match &self.subject {
             Subject::Syntax { .. } => {
                 for name in self.names.as_slice() {
-                    write!(output, " {}", serde_json::to_string(name)?).unwrap();
+                    write!(output, " {}", inline_json(name)?).unwrap();
                 }
             }
             Subject::Config { shape, .. } => {
@@ -78,7 +79,8 @@ impl Header {
                 if let Some(n) = setting.child_count {
                     write!(output, "[{n}]").unwrap();
                 }
-                write!(output, " {}", path_tokens_display(&setting.path)).unwrap();
+                output.push(' ');
+                push_single_line(output, &path_tokens_display(&setting.path));
                 if setting.path_ambiguous {
                     output.push_str(" (ambiguous path)");
                 }

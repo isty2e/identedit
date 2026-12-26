@@ -1,4 +1,34 @@
+use std::fmt::Write;
+
 use regex::Regex;
+use serde::Serialize;
+
+pub(crate) fn inline_json(value: &impl Serialize) -> serde_json::Result<String> {
+    let json = serde_json::to_string(value)?;
+    if !json.contains(needs_escape) {
+        return Ok(json);
+    }
+    let mut escaped = String::with_capacity(json.len());
+    push_single_line(&mut escaped, &json);
+    Ok(escaped)
+}
+
+fn needs_escape(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+pub(crate) fn push_single_line(output: &mut String, value: &str) {
+    // JSON quoting leaves some line separators literal. Keep existing escapes intact.
+    for ch in value.chars() {
+        match ch {
+            '\n' | '\r' | '\t' => output.extend(ch.escape_default()),
+            ch if needs_escape(ch) => {
+                write!(output, "\\u{:04x}", ch as u32).unwrap();
+            }
+            _ => output.push(ch),
+        }
+    }
+}
 
 pub(crate) fn validate_replacement(pattern: &Regex, replacement: &str) -> Result<(), String> {
     // Use the same interpolation grammar as Captures::expand, including greedy

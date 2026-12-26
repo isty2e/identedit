@@ -352,18 +352,22 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
 
 #[cfg(unix)]
 #[test]
-fn a_line_feed_in_a_file_name_stays_inside_one_header() {
+fn line_breaks_in_a_file_name_stay_inside_one_header() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("a\nb"), "text").unwrap();
+    let name = "a\nb\u{85}c\u{2028}d\u{2029}e";
+    fs::write(dir.path().join(name), "text").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
         .current_dir(dir.path())
-        .args(["read", "--base-only", "a\nb"])
+        .args(["read", "--base-only", name])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let header = String::from_utf8(output.stdout).unwrap();
     assert_eq!(header.lines().count(), 1);
-    assert!(header.starts_with("# \"a\\nb\" base="), "{header}");
+    assert!(
+        header.starts_with(r#"# "a\nb\u0085c\u2028d\u2029e" base="#),
+        "{header}"
+    );
 }
 
 #[test]
