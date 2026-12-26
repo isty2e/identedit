@@ -153,6 +153,7 @@ For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguo
 #### Scenario: A page hides a duplicate
 - **WHEN** 17 functions match a kind/name pair and only one intersects the requested page
 - **THEN** lookup still fails with 16 candidates, total 17 and one omitted
+- **AND** the text error gives `base=B` on its own line and shows how to list all matches on that base
 - **AND** an unpaged `--list` using the same filters and `--base` includes the omitted occurrence
 
 ### Requirement: Compact source windows

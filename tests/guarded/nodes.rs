@@ -557,6 +557,7 @@ fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     assert!(!plan.exists());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
     assert!(!error.contains("from legacy") && !error.contains("from current"));
+    assert!(!error.contains("--list"));
     assert!(
         error.contains(r#"import_from_statement "load" "save" ref="#),
         "{error}"

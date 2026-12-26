@@ -139,14 +139,18 @@ struct CandidateSummary {
 
 impl Candidates {
     pub(crate) fn write_text(&self, output: &mut String) -> serde_json::Result<()> {
-        write!(output, "base={}", self.base).unwrap();
-        if self.candidate_summary.omitted > 0 {
-            write!(output, " ({} omitted)", self.candidate_summary.omitted).unwrap();
-        }
-        output.push('\n');
+        writeln!(output, "base={}", self.base).unwrap();
         for candidate in &self.candidates {
             candidate.write_summary(output, "")?;
             writeln!(output, " ref={}", candidate.reference).unwrap();
+        }
+        if self.candidate_summary.omitted > 0 {
+            writeln!(
+                output,
+                "{} omitted. List all matches: read FILE --base B --list --kind K --name GLOB --json",
+                self.candidate_summary.omitted
+            )
+            .unwrap();
         }
         Ok(())
     }

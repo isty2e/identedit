@@ -499,7 +499,12 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
             "{text}"
         );
         assert_eq!(text.matches(base).count(), 1);
+        assert_eq!(
+            text.lines().find_map(|line| line.strip_prefix("base=")),
+            Some(base)
+        );
         assert!(text.contains("2 omitted"));
+        assert!(text.contains("read FILE --base B --list --kind K --name GLOB --json"));
         let rows: Vec<_> = text
             .lines()
             .filter_map(|row| row.rsplit_once(" ref="))
