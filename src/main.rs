@@ -10,6 +10,7 @@ use identedit_guarded::{Command, Output};
 #[command(
     name = "identedit",
     version,
+    args_conflicts_with_subcommands = true,
     about = "Read and edit files with explicit version checks"
 )]
 #[command(
@@ -20,33 +21,37 @@ Each command prints text by default. Use --json for machine-readable output.
 Exit 3 means output failed; inspect targets and saved artifacts before retrying an edit."
 )]
 struct Cli {
+    #[arg(long, help = "Print third-party licenses and notices")]
+    notices: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 fn main() -> ExitCode {
-    let output = match parse_command() {
-        Ok(command) => command.run().unwrap_or_else(|message| {
+    let output = match parse_cli() {
+        Ok(Cli { notices: true, .. }) => {
+            information("notices", include_str!("../THIRD-PARTY-NOTICES.txt").into())
+        }
+        Ok(Cli {
+            command: Some(command),
+            ..
+        }) => command.run().unwrap_or_else(|message| {
             usage(format!(
                 "error: {message}\n\nRun identedit <COMMAND> --help for usage.\n"
             ))
         }),
+        Ok(_) => usage(Cli::command().render_help().to_string()),
         Err(error) if error.use_stderr() => usage(error.to_string()),
-        Err(help) => Output {
-            code: 0,
-            status: "help",
-            effectful: false,
-            streams: Ok((help.to_string(), String::new())),
-        },
+        Err(help) => information("help", help.to_string()),
     };
     ExitCode::from(deliver(output, io::stdout().lock(), io::stderr().lock()))
 }
 
-fn parse_command() -> Result<Command, clap::Error> {
+fn parse_cli() -> Result<Cli, clap::Error> {
     let args = std::env::args_os().collect::<Vec<_>>();
     let suggest_equals = needs_text_hint(&args);
     let mut error = match Cli::try_parse_from(args) {
-        Ok(cli) => return Ok(cli.command),
+        Ok(cli) => return Ok(cli),
         Err(error) => error,
     };
 
@@ -75,6 +80,15 @@ fn needs_text_hint(args: &[OsString]) -> bool {
         cmd.get_arguments()
             .any(|arg| arg.get_long() == Some("text"))
     })
+}
+
+fn information(status: &'static str, text: String) -> Output {
+    Output {
+        code: 0,
+        status,
+        effectful: false,
+        streams: Ok((text, String::new())),
+    }
 }
 
 fn usage(message: String) -> Output {

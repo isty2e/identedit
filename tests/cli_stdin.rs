@@ -1,6 +1,6 @@
 mod common;
 
-use common::{failure, run_identedit, run_identedit_with_stdin, success};
+use common::{failure, run_identedit, run_identedit_with_stdin, success, text_success};
 use serde_json::json;
 use std::fs;
 
@@ -13,6 +13,40 @@ fn top_level_version_reports_package_version() {
         String::from_utf8(output.stdout).unwrap().trim(),
         concat!("identedit ", env!("CARGO_PKG_VERSION"))
     );
+}
+
+#[test]
+fn notices_print_the_embedded_document_as_plain_text() {
+    let expected = include_str!("../THIRD-PARTY-NOTICES.txt");
+    let notices = text_success(run_identedit(&["--notices"]));
+    assert!(!notices.is_empty());
+    assert_eq!(notices, expected);
+}
+
+#[test]
+fn notices_cannot_be_combined_with_json_or_an_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("target");
+    fs::write(&file, "original").unwrap();
+    for args in [
+        &["--notices", "--json"][..],
+        &[
+            "--notices",
+            "write",
+            file.to_str().unwrap(),
+            "--current",
+            "--boundary",
+            "end",
+            "--insert",
+            "--text",
+            "unexpected",
+        ],
+    ] {
+        let output = run_identedit(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(fs::read(file).unwrap(), b"original");
 }
 
 #[test]

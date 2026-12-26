@@ -495,6 +495,13 @@ Every structured success or error SHALL be one compact JSON object followed by L
 - **WHEN** a change adds two lines with trailing spaces
 - **THEN** the JSON occupies one line and decoding `diff.text` recovers the spaces and line breaks
 
+### Requirement: Read third-party notices from the executable
+The top-level `--notices` option SHALL appear in `--help` and print the complete embedded third-party licenses and attributions to stdout as plain text. It SHALL NOT require a network connection, a companion file or stdin. Reject `--json` and read or edit commands combined with `--notices` as usage errors before opening inputs.
+
+#### Scenario: Install only the executable
+- **WHEN** a user extracts just `identedit` from a release archive and runs `identedit --notices` offline
+- **THEN** stdout contains the notices for that build, stderr is empty and the process exits 0
+
 ### Requirement: Route command results by the chosen view
 The five read and edit commands SHALL exit 0 on success, 1 on input or execution failure and 2 on usage error, subject to delivery. Success SHALL use stdout for the selected result. Usage errors SHALL use stderr with empty stdout. Exit 1 SHALL return one typed error on stdout with `--json` and a text error on stderr with empty stdout otherwise, including `preview --diff`. Neither a diff nor success notices SHALL accompany an error. Exit 1 alone SHALL NOT imply that no effects occurred.
 
