@@ -6,23 +6,23 @@ Identedit is a command-line editor for coding agents and scripts. Change a funct
 
 ## Get the CLI
 
-These examples use the **source checkout**. The [v0.9.0 release](https://github.com/isty2e/identedit/tree/v0.9.0) has `patch` instead of `write`. Both builds can report `0.9.0`, so check `identedit write --help` before you start. For the release, use the docs at that tag or [migrate the CLI, scripts and skill together](guides/migration.md).
+These examples use **Identedit 0.10.0**. Run `identedit --version` to check your installation. For the 0.9.0 release, see the [earlier `patch` examples](https://github.com/isty2e/identedit/tree/v0.9.0) or [upgrade the CLI, scripts and agent skill together](guides/migration.md).
 
-From the repository root, with Rust 1.90 or newer, Cargo and a native compiler toolchain:
+**Prebuilt binary.** Look for a `v0.10.0` archive on [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the `.tar.gz` against its matching `.sha256` before extracting `identedit` onto your `PATH`. The archive contains only the executable. If there’s no matching archive, build from source.
+
+**Build from source.** With Rust 1.90 or newer, Cargo and a native compiler toolchain, run this from the repository root:
 
 ```bash
 cargo build --release --locked &&
 export PATH="$PWD/target/release:$PATH" &&
-identedit write --help
+identedit --version
 ```
 
 Cargo may fetch the pinned [JSON](https://github.com/tree-sitter/tree-sitter-json/commit/f1e41601eccfb5864e6eb90d23a2f21087f67d9f) and [Elixir](https://github.com/elixir-lang/tree-sitter-elixir/commit/cb32ccbe17c67037b09e31bf9beb22cdae6ed8e9) grammars from GitHub during the build. For a persistent install, run `cargo install --locked --path .`.
 
-This build includes the [third-party licenses and notices](THIRD-PARTY-NOTICES.txt). Read them offline with `identedit --notices`.
+Read the [third-party licenses and notices](THIRD-PARTY-NOTICES.txt) offline with `identedit --notices`.
 
-**Release archives.** Choose a matching `.tar.gz` and `.sha256` from [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the checksum before extracting `identedit` onto your `PATH`. The archive contains only the executable.
-
-**Agent setup.** If your agent supports directory skills, copy [`skills/identedit/`](skills/identedit/) from the same checkout or release tag as the executable on the agent’s `PATH`. For this build, all you need from the repository is [`SKILL.md`](skills/identedit/SKILL.md) and the two files in its `references/` directory.
+**Agent setup.** If your agent supports directory skills, copy the entire [`skills/identedit/`](skills/identedit/) directory from the same release tag or checkout as the executable on the agent’s `PATH`. When upgrading, [replace the old directory](guides/migration.md) so obsolete files don’t carry over.
 
 ## Try a scoped edit
 
