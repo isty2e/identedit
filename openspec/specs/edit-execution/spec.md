@@ -336,6 +336,14 @@ All five commands SHALL identify the failed condition, the relevant input or opt
 - **THEN** the message labels them as relative to that object or omits them, rather than presenting them as coordinates in the whole request
 - **AND** a syntax error detected while decoding the whole request retains its whole-input coordinates
 
+#### Scenario: A filename in a move request
+- **WHEN** `destination` is a filename instead of an index
+- **THEN** explain that `destination` indexes this request's `files` array from zero
+
+#### Scenario: A dotted string in a request
+- **WHEN** `config_path` or its `path` member is the string `a.b`
+- **THEN** reject it and show the distinct forms `{"path":["a","b"]}` for nested keys and `{"path":["a.b"]}` for a literal key
+
 #### Scenario: A stale file version
 - **WHEN** a read guard, request base or planned version fails
 - **THEN** identify the file and advise reading again and confirming the target before rebuilding
