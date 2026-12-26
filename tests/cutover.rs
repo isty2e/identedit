@@ -352,24 +352,28 @@ fn usage_errors_do_not_consume_inputs_or_publish_outputs() {
 
 #[cfg(unix)]
 #[test]
-fn a_line_feed_in_a_file_name_stays_inside_one_header() {
+fn line_breaks_in_a_file_name_stay_inside_one_header() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("a\nb"), "text").unwrap();
+    let name = "a\nb\u{85}c\u{2028}d\u{2029}e";
+    fs::write(dir.path().join(name), "text").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_identedit"))
         .current_dir(dir.path())
-        .args(["read", "--base-only", "a\nb"])
+        .args(["read", "--base-only", name])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let header = String::from_utf8(output.stdout).unwrap();
     assert_eq!(header.lines().count(), 1);
-    assert!(header.starts_with("# \"a\\nb\" base="), "{header}");
+    assert!(
+        header.starts_with(r#"# "a\nb\u0085c\u2028d\u2029e" base="#),
+        "{header}"
+    );
 }
 
 #[test]
 fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("x.py");
+    let path = dir.path().join("x\u{2028}--ref ref=example.py");
     let file = path.to_str().unwrap();
     for (bytes, total) in [("", 0), ("a\r\nb\n", 2)] {
         fs::write(file, bytes).unwrap();
@@ -379,13 +383,12 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         assert_eq!(page["lines"], json!([]));
         let text = run(&["read", file, "--lines", "12-"]);
         assert!(text.status.success());
+        let header = String::from_utf8(text.stdout).unwrap();
+        let (prefix, details) = common::split_text_path(&header, file);
+        assert_eq!(prefix, "# ");
         assert_eq!(
-            String::from_utf8(text.stdout).unwrap(),
-            format!(
-                "# {} base={} total={total}\n",
-                json!(file),
-                page["base"].as_str().unwrap()
-            )
+            details,
+            format!(" base={} total={total}\n", page["base"].as_str().unwrap())
         );
     }
     let original = "def f(): pass\n".repeat(18) + "def g(): pass\n";
@@ -494,15 +497,24 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
             .filter(|arg| *arg != "--json")
             .collect::<Vec<_>>();
         let text = common::text_failure(run(&text_args));
-        assert!(
-            text.contains("ambiguous_target") && text.contains(&json!(file).to_string()),
-            "{text}"
-        );
-        assert_eq!(text.matches(base).count(), 1);
-        assert!(text.contains("2 omitted"));
-        assert_eq!(text.matches(" function_definition \"f\"").count(), 16);
-        assert!(text.contains("16:0..16:13"));
-        assert!(!text.contains(expected[0]["reference"].as_str().unwrap()));
+        let (prefix, details) = common::split_text_path(&text, file);
+        assert!(prefix.contains("ambiguous_target"), "{text}");
+        assert_eq!(details.matches(base).count(), 1);
+        let (candidates, hint) = details.trim_end().rsplit_once('\n').unwrap();
+        let (reported_base, mut rows) = common::text_candidates(candidates);
+        assert_eq!(reported_base, base);
+        for (i, hit) in expected.iter().enumerate() {
+            let (summary, reference) = rows.next().unwrap();
+            let line = i + 1;
+            assert_eq!(
+                summary,
+                format!("{line}:0..{line}:13 function_definition \"f\"")
+            );
+            assert_eq!(reference, hit["reference"]);
+        }
+        assert!(hint.starts_with("2 omitted"));
+        assert!(hint.contains("read FILE --base B --list --kind K --name GLOB --json"));
+        assert_eq!(rows.next(), None, "{text}");
     }
     let listed = read_file(file, &[&["--base", base, "--list"][..], &query].concat());
     assert_eq!(listed, all);
@@ -559,8 +571,11 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         let stale = failure(run(&args));
         assert_eq!(stale["error"]["type"], "precondition_failed");
         let message = stale["error"]["message"].as_str().unwrap();
+        let (prefix, cause) = common::split_text_path(message, file);
         assert!(
-            message.contains("--base") && !message.contains(selection[0]),
+            prefix.starts_with("--base:")
+                && !prefix.contains(selection[0])
+                && !cause.contains(selection[0]),
             "{message}"
         );
     }

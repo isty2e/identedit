@@ -161,7 +161,7 @@ fn check_values(
         let mut wanted = Vec::new();
         if let Key::Original(Some(old)) = expected {
             let original = &before.nodes[old];
-            if original.name != actual.name {
+            if original.names.key() != actual.names.key() {
                 return Err(mismatch());
             }
             let change = changes.entries.get(&old);
@@ -222,7 +222,7 @@ fn check_values(
         } else {
             if let Key::New(id) = expected {
                 let key = &changes.keys[id];
-                if actual.name.as_deref() != Some(key.name) {
+                if actual.names.key() != Some(key.name) {
                     return Err(mismatch());
                 }
                 if key.value.is_some() {

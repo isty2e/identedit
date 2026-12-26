@@ -55,8 +55,9 @@ model {
         - `base: BaseToken`
         - `view: BaseOnly | Lines(LineWindow) | Structural | Changes(NonEmpty<BlockMatches>)`
         - `Structural = { total, view: Syntax | ConfigTop | ConfigChildren | ConfigSearch | Single, match_count, displayed_count, nodes: NodeHit[], windows: LineSlice[] }`
-        - `HitHeader = { reference: NodeRef, subject, name?, first_range, covering_lines? }`
-        - Configuration headers also carry `path: Segment[]`, `path_ambiguous: Bool` and, for a container, `child_count`.
+        - `HitHeader = { reference: NodeRef, subject, first_range, covering_lines? }`
+        - Syntax headers include `names: NonEmpty<Text>` when the node has searchable names.
+        - Configuration headers carry `path: Segment[]`, `path_ambiguous: Bool`, `name` for a member and `child_count` for a container.
         - `NodeHit = HitHeader` plus either `span_count` (list) or `spans: NonEmpty<ByteSpan>` (single), and `visibility: Full | Partial | OffPage`.
         - `BlockMatches = { source_hunk_index: Index, block_index: Index, change: Change, candidates: Candidate[] }`
         - `Change = Range(removed: NonEmpty<Text>, added: Text[]) | Insert(side: AfterLeft | BeforeRight | NoContext, added: NonEmpty<Text>)`
@@ -99,7 +100,7 @@ model {
 
         Use one half-open byte span for syntax, including YAML. Keep JSON and TOML configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
 
-        Only members can have key names. The provider returns the decoded key on the hit, independently of the reference. An empty string is a name.
+        `visit_nodes` in `crates/common/src/provider/tree_sitter/parser.rs` collects syntax names in source order, including inherited fields and repeated spellings. `Names` in `crates/guarded/src/structure.rs` keeps that list distinct from a single decoded configuration key. Only members have keys. An empty key is a name. The reference binds the source version, not these names as separate fields.
 
         Return the string with the subject. `subject.type` distinguishes syntax from configuration. Only the string goes back to [[composition.selection]] under the original base. The same reference can select a parent of a dotted key in a fresh process, even when another parent has identical spans and role.
 

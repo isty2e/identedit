@@ -29,7 +29,7 @@ fn multi_file_filters_keep_empty_results_but_failures_discard_every_partial_resu
     let response = success(list(&second, &first));
     assert_eq!(response["files"][0]["nodes"], json!([]));
     assert_eq!(response["files"][1]["file"], json!(second));
-    assert_eq!(response["files"][1]["nodes"][0]["name"], "target");
+    assert_eq!(response["files"][1]["nodes"][0]["names"], json!(["target"]));
     assert_eq!(response["files"][2], response["files"][0]);
     for (a, b, kind) in [
         (&bad, &missing, "parse_failure"),

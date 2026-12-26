@@ -32,9 +32,9 @@ Copy [the JSON `file` value](references/protocol.md#file-names) with its `base` 
 
 `read FILE...` prints numbered lines. `--lines 8-` reads through EOF. In JSON, line `i` in a page is `.first + i` for a zero-based index. An empty page has `first: null`; check `total` before assuming the file is empty. Use `read --base-only` for a binary check without decoding text.
 
-For [supported code](references/languages.md), use `read FILE --list --lines N` near the text or filter by `--kind` or `--name`. The grammar’s name field can be absent; it doesn’t establish a declaration. For JSON and TOML, `--list` shows the top level, `--list --config-path P` direct children, and kind/name filters search every depth.
+For [supported code](references/languages.md), use `read FILE --list --lines N` near the text or filter by `--kind` or `--name`. A node can have several names or none. Matching any name selects the **whole node** once. A match doesn’t establish a declaration. For JSON and TOML, `--list` shows the top level, `--list --config-path P` direct children, and kind/name filters search every depth.
 
-Without `--list`, a kind/name pair must match once in the whole file. Each step of a configuration path must be unique. Paging doesn’t resolve ambiguity. To see omitted kind/name candidates, repeat `--list --kind K --name GLOB --base TOKEN` without paging, using `error.base` as the token.
+Without `--list`, a kind/name pair must match once in the whole file. Paging doesn’t resolve ambiguity. If `ambiguous_target` lists candidates, [choose one](references/structural-pipeline.md#choose-a-candidate) with `--base B --ref R` from the error. If unsure, inspect `read FILE --base B --lines L-M` first. Each step of a configuration path must be unique.
 
 **Don’t copy a displayed name into `--name` or JSON `selector.name`.** Both take globs. Even a quoted `[Symbol.iterator]` can select `t`. Add `--context 0 --json` to the list. Inspect `windows`, `first_range` and `span_count`, then edit with the chosen `reference` and its file’s `base`. If you need all byte ranges, use `read FILE --base B --ref R --json` and inspect `spans`.
 

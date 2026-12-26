@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use super::observations::{Diagnostics, Finding, Observations, Reason};
 use super::{Effect, FileEffect, Outcome, Receipt};
+use crate::text::inline_json;
 use identedit_common::Span;
 use identedit_common::diff::ColorMode;
 
@@ -66,12 +67,7 @@ impl Receipt<'_> {
                 }
                 Diagnostics::Unavailable { reason } => format!("unavailable={}", reason.label()),
             };
-            writeln!(
-                text,
-                "diagnostic: {} {detail}",
-                serde_json::to_string(row.file)?
-            )
-            .unwrap();
+            writeln!(text, "diagnostic: {} {detail}", inline_json(row.file)?).unwrap();
         }
         Ok(text)
     }
@@ -84,7 +80,7 @@ impl FileEffect<'_> {
             Effect::SameBytes => "unchanged",
             Effect::DifferentBytes => change,
         };
-        write!(text, "{effect} {}", serde_json::to_string(self.file)?).unwrap();
+        write!(text, "{effect} {}", inline_json(self.file)?).unwrap();
         match &self.observations {
             Observations::OutOfScope => text.push('\n'),
             Observations::Structural {

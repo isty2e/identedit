@@ -412,7 +412,7 @@ impl Target {
             }
             Self::Reference(_) if matches!(base, Base::Current) => {
                 return Err(problem(&format!(
-                    "A node reference requires its observed base. Set /files/{}/base from the same read --json as the reference",
+                    "A node reference requires its observed base. Set /files/{}/base to the base shown with the reference in read --json or an ambiguity error",
                     file.index
                 )));
             }

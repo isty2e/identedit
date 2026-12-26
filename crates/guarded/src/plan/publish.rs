@@ -9,6 +9,7 @@ use tempfile::{Builder, NamedTempFile};
 use super::FixedPlan;
 use crate::error::{IdenteditError, PlanInstallation, PublicationCause};
 use crate::source::resolve_entry;
+use crate::text::inline_json;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -45,7 +46,7 @@ impl PublishedPlan<'_> {
     pub(crate) fn text(&self, label: &str) -> serde_json::Result<String> {
         Ok(format!(
             "{label}: {} plan_digest={}\n",
-            serde_json::to_string(&self.output)?,
+            inline_json(&self.output)?,
             self.plan_digest
         ))
     }

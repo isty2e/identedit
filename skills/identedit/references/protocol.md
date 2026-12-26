@@ -32,6 +32,8 @@ Only the exact token `-` selects stdin for a request, plan input, diff or text f
 
 A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--ref` requires it. Reads don’t take `--current`.
 
+For syntax hits and ambiguity candidates, read `names` (an array even for one name) instead of `name`. The array includes all names in source order, even when the glob matches only one. Unnamed nodes omit it. JSON and TOML members still return a single `name`, and requests still take one glob in `selector.name`.
+
 ## File names
 
 Copy `file` and `base` together from `read --json` into a request. Keep `file` as JSON. A Unicode name is a string, including any `./` prefix. Other names use one of these objects:
@@ -214,7 +216,7 @@ For example, entry 0 checks `./b.py`, and entry 1 moves a function from `a.py` b
 **Choose the next check.**
 
 - `precondition_failed`: read again and confirm the target. Reusing an old line number with a new base can change the wrong line. An `--expect` mismatch is `invalid_request`: check the trusted plan and reviewed digest. Review a replacement anew. Neither error returns the mismatched tokens.
-- `path_changed`: verify what the path names. For `resource_busy`, resolve contention first. For `ambiguous_target`, [inspect candidates](structural-pipeline.md#reuse-a-reference). A duplicate configuration ancestor can prevent a complete match.
+- `path_changed`: verify what the path names. For `resource_busy`, resolve contention first. For `ambiguous_target`, [choose a candidate](structural-pipeline.md#choose-a-candidate) using the base and reference in the error. A duplicate configuration ancestor can prevent a complete match.
 - `no_provider`: check the [supported filenames](languages.md). `parser_unavailable` means a required parser could not start or returned no tree. Check the build and bundled grammar.
 - `parse_failure`: the parser rejected the original, possibly because it doesn’t support the syntax. `error.line`, when present, is the one-based line of detection, not necessarily the cause. Inspect numbered lines with `read FILE --lines N-M`. For an explicit line edit, use that read’s base. No structural results are available. Proposal [diagnostics](#syntax-diagnostics) are separate.
 
@@ -231,7 +233,7 @@ If an earlier build emitted `error.stage`, switch to `error.type`. Check for `pa
 
 If your script parses output from an earlier source build, add `--json` before switching binaries. A successful write can be followed by a `jq` failure if it receives text. Inspect the targets and any saved plans instead of repeating the write. In v0.9.0, `edit --json`, `patch --json` and `apply --json` selected **input** from stdin. The current CLI takes requests via `--request PATH` or `--request -`; `apply` takes a saved plan.
 
-If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Text rows no longer contain JSON references.
+If you used an earlier source build, replace `--reference PATH` with `--base TOKEN --ref R`. Read fresh JSON: `.reference` is now a string and `.subject.type` replaces `.selection`. Lists and ambiguous kind/name candidates report `.first_range` and `.span_count` instead of `.spans`. To get every absolute byte range, [look up a single occurrence](structural-pipeline.md#reuse-a-reference). Source windows moved from each hit to its file. Successful text reads omit references. Text ambiguity errors include `ref=R` on each candidate row.
 
 For scripts that used earlier edit receipts, replace `error.request_pointers` with `error.origins` and review the diff instead of relying on `locations`. When [comparing preview and commit](transactions.md#apply-a-saved-plan), exclude only `input_base` from preview rows and `result_base` from commit rows. Comparing whole rows now fails even after a successful commit.
 

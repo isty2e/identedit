@@ -51,6 +51,7 @@ fn reopened(file: &Value, hit: &Value) -> Value {
     for key in [
         "reference",
         "name",
+        "names",
         "subject",
         "covering_lines",
         "first_range",
@@ -293,7 +294,7 @@ fn compact_hits_on_one_line_offer_both_the_shared_range_and_distinct_nodes() {
         assert!(!text.contains(hit["reference"].as_str().unwrap()));
     }
 
-    let f = hits.iter().find(|h| h["name"] == "f").unwrap();
+    let f = hits.iter().find(|h| h["names"] == json!(["f"])).unwrap();
     for (target, expected) in [
         (
             json!({"reference":f["reference"]}),
@@ -339,6 +340,7 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
             json!({"type":"config","role":role,"shape":shape})
         );
         assert_eq!(hit.get("name").map(|s| s.as_str().unwrap()), name);
+        assert!(hit.get("names").is_none());
         assert_eq!(page["windows"], json!([]));
         assert_eq!(parts(source, &reopened(&page, hit)["nodes"][0]), [text]);
     }
@@ -359,7 +361,7 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
 #[test]
 fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("settings.json");
+    let file = dir.path().join("settings ref=example.json");
     let path = file.to_str().unwrap();
     let source = r#"{"a":{"x":1},
         "\u0061":{"y":2},
@@ -386,9 +388,10 @@ fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
     reject_path(path, &["a.y", "--lines", "2-"], "ambiguous_target");
     let ambiguous =
         crate::common::text_failure(run_identedit(&["read", path, "--config-path", "a.y"]));
-    assert!(ambiguous.contains("ambiguous_target"));
+    let (prefix, cause) = crate::common::split_text_path(&ambiguous, path);
+    assert_eq!(prefix, "failed: ambiguous_target: ");
     assert!(
-        !ambiguous.contains("base=") && !ambiguous.contains(".."),
+        !cause.contains("base=") && !cause.contains("ref=") && !cause.contains(".."),
         "{ambiguous}"
     );
     reject_path(path, &["ports[0][0]"], "target_missing");
@@ -532,9 +535,109 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
 }
 
 #[test]
+fn structural_labels_keep_unicode_line_breaks_inside_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "a\u{85}b\u{2028}c\u{2029}d ref=x";
+    for (name, source, kind, label) in [
+        (
+            "targets.lua",
+            format!("k, xs[\"{key}\"] = 1, 2\nk, x = 3, 4\n"),
+            "assignment_statement",
+            r#""k" "xs[\"a\u0085b\u2028c\u2029d ref=x\"]""#,
+        ),
+        (
+            "settings.json",
+            json!({(key): 0, "other": 1}).to_string(),
+            "member",
+            r#"["a\u0085b\u2028c\u2029d ref=x"]"#,
+        ),
+    ] {
+        let file = dir.path().join(name);
+        let path = file.to_str().unwrap();
+        fs::write(path, source).unwrap();
+        let list = inspect_text(path, &["--list", "--kind", kind, "--name", "*"]);
+        let first = list.lines().nth(1).unwrap();
+        assert!(first.ends_with(label), "{list}");
+
+        let message = crate::common::text_failure(run_identedit(&[
+            "read", path, "--kind", kind, "--name", "*",
+        ]));
+        let (_, mut rows) = crate::common::text_candidates(&message);
+        let (summary, _) = rows.next().unwrap();
+        assert_eq!(summary, first);
+    }
+}
+
+#[test]
+fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("imports--list.py");
+    let path = file.to_str().unwrap();
+    let plan = dir.path().join("edit.plan");
+    let source = "from legacy import load, save; from current import save\n";
+    fs::write(path, source).unwrap();
+
+    let error = crate::common::text_failure(run_identedit(&[
+        "plan",
+        path,
+        "--current",
+        "--kind",
+        "import_from_statement",
+        "--name",
+        "save",
+        "--delete",
+        "-o",
+        plan.to_str().unwrap(),
+    ]));
+    assert!(!plan.exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    let (_, details) = crate::common::split_text_path(&error, path);
+    assert!(!details.contains("from legacy") && !details.contains("from current"));
+    assert!(!details.contains("--list"));
+    let (base, mut rows) = crate::common::text_candidates(details);
+    let (first, first_ref) = rows.next().unwrap();
+    let (second, reference) = rows.next().unwrap();
+    assert_eq!(rows.next(), None, "{error}");
+    assert_ne!(first_ref, reference);
+    let end = source.find(';').unwrap();
+    assert_eq!(
+        first,
+        format!(r#"1:0..1:{end} import_from_statement "load" "save""#)
+    );
+    let start = source.find("from current").unwrap();
+    assert_eq!(
+        second,
+        format!(
+            r#"1:{start}..1:{} import_from_statement "save""#,
+            source.trim_end().len()
+        )
+    );
+    let write = || {
+        run_identedit(&[
+            "write",
+            path,
+            "--json",
+            "--base",
+            base,
+            "--ref",
+            reference,
+            "--replace",
+            "--text",
+            "from updated import save",
+        ])
+    };
+    crate::common::success(write());
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        source.replace("current", "updated")
+    );
+    rejected(write(), "precondition_failed");
+}
+
+#[test]
 fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("inline.toml");
+    let file = dir.path().join("inline ref=example.toml");
     let path = file.to_str().unwrap();
     let source = "x = {a.b=1, other=2, a.c=3}\ny.a.d=4\n";
     fs::write(path, source).unwrap();
@@ -551,13 +654,18 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     let message = crate::common::text_failure(run_identedit(&[
         "read", path, "--kind", "member", "--name", "a",
     ]));
+    let (base, rows) = crate::common::text_candidates(&message);
+    assert_eq!(base, error["base"]);
+    let first_row = listing.lines().nth(1).unwrap();
     assert!(
-        message.contains("+1 more") && message.contains("x.a"),
+        first_row.contains("+1 more") && first_row.contains("x.a"),
+        "{listing}"
+    );
+    let references = candidates.iter().map(|c| c["reference"].as_str().unwrap());
+    assert!(
+        rows.eq(listing.lines().skip(1).zip(references)),
         "{message}"
     );
-    for row in listing.lines().skip(1) {
-        assert!(message.lines().any(|line| line == row), "{row}: {message}");
-    }
     for (candidate, count) in candidates.iter().zip([2, 1]) {
         assert_eq!(candidate["span_count"], count);
         assert_eq!(candidate["subject"]["type"], "config");

@@ -8,13 +8,13 @@ pub(super) struct Addresses {
     /// Select a JSON or TOML entry (e.g. services[0].name or [] for the root).
     #[arg(long, value_name = "PATH")]
     config_path: Option<String>,
-    /// Reuse a reference string from read --json. Requires --base.
+    /// Reuse a reference from read --json or an ambiguity error. Requires the matching --base.
     #[arg(long = "ref", value_name = "R")]
     reference: Option<String>,
     /// Match this exact syntax kind or configuration role.
     #[arg(long, value_parser = kind)]
     kind: Option<String>,
-    /// Match a glob, not a literal name. Pair with --kind for one match. Reuse a hit with --base and --ref.
+    /// Match any name by glob. Pair with --kind for one whole node. Reuse a hit with --base and --ref.
     #[arg(long, value_name = "GLOB")]
     name: Option<Pattern>,
 }
@@ -40,7 +40,7 @@ impl Addresses {
                 (None, Some(token), None, None) if pinned => Address::Reference(token),
                 (None, Some(_), None, None) => {
                     return Err(
-                        "--ref requires --base from the same read --json as the reference".into(),
+                        "--ref requires --base. Copy both from the same read --json result or ambiguity error".into(),
                     );
                 }
                 (None, None, Some(kind), Some(name)) => Address::Selector { kind, name },

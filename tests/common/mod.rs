@@ -26,6 +26,25 @@ pub fn text_failure(output: Output) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
+pub fn split_text_path<'a>(text: &'a str, path: &str) -> (&'a str, &'a str) {
+    let (prefix, rest) = text.split_at(text.find('"').unwrap());
+    let mut values = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+    assert_eq!(values.next().unwrap().unwrap(), path);
+    (prefix, &rest[values.byte_offset()..])
+}
+
+pub fn text_candidates(message: &str) -> (&str, impl Iterator<Item = (&str, &str)>) {
+    let mut rows = message.lines();
+    let base = rows
+        .find_map(|row| row.strip_prefix("base="))
+        .unwrap_or_else(|| panic!("missing candidate base: {message}"));
+    let rows = rows.map(|row| {
+        row.rsplit_once(" ref=")
+            .unwrap_or_else(|| panic!("missing reference: {row}"))
+    });
+    (base, rows)
+}
+
 pub fn success(output: Output) -> Value {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");

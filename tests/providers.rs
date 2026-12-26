@@ -59,7 +59,7 @@ fn check_fixture(
     for &(kind, expected_name) in inventory {
         assert!(
             nodes.iter().any(|node| node["subject"]["kind"] == kind
-                && expected_name.is_none_or(|s| node["name"] == s)),
+                && expected_name.is_none_or(|s| node["names"] == json!([s]))),
             "{name}: {kind} {expected_name:?}"
         );
     }
@@ -523,7 +523,7 @@ struct S { pub safe: bool }
         assert!(
             nodes
                 .iter()
-                .any(|node| node["subject"]["kind"] == kind && node["name"] == "safe"),
+                .any(|node| node["subject"]["kind"] == kind && node["names"] == json!(["safe"])),
             "{kind}"
         );
     }
@@ -1421,7 +1421,7 @@ fn filtered_edits_preserve_module_syntax_and_literal_line_endings() {
                 read_file(path, &["--list", "--kind", "arrow_function"])["match_count"],
                 1
             );
-            assert_eq!(file["nodes"][0]["name"], "View");
+            assert_eq!(file["nodes"][0]["names"], json!(["View"]));
         }
         let node = &file["nodes"][0];
         let receipt = replace(&file, node, &syntax_text(source, node).replace(old, new));
@@ -1561,7 +1561,7 @@ fn nameless_nodes_do_not_borrow_a_name_from_another_node() {
         let page = read_file(path, &["--list", "--kind", kind]);
         let nodes = page["nodes"].as_array().unwrap();
         assert!(!nodes.is_empty());
-        assert!(nodes.iter().all(|n| n.get("name").is_none()));
+        assert!(nodes.iter().all(|n| n.get("names").is_none()));
         assert_eq!(
             read_file(path, &["--list", "--kind", kind, "--name", "*"])["match_count"],
             0

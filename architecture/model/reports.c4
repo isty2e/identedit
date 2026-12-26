@@ -121,7 +121,9 @@ model {
 
         In text, lead with the recovery outcome, unresolved and restored paths and any publication state. Keep the cause, next check and evidence. Show positions for request and plan errors. For flags, name the options and keep equivalent request positions only in JSON. Escape control characters in the message. A saved inverse can pass preview after `rollback_failed` if the replacements remain in place. Neither the plan nor the preview establishes a commit.
 
-        For ambiguous kind/name pairs, return up to 16 matches in inventory order. Use the list fields from [[source.file]] but omit `visibility`. JSON includes the reference. Text shares `Header::write_text` with read and gives the observed base once. An ambiguous configuration ancestor can lack a complete candidate. Count all matches and omissions independently of the page. A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
+        For ambiguous kind/name pairs, return up to 16 matches in inventory order. Use the list fields from [[source.file]] but omit `visibility`. Count all matches and omissions independently of the page. Text reads and errors share `Header::write_summary`. Only `Candidates::write_text` appends `ref=R` to each row, using the same reference as JSON and one observed base for the file. An ambiguous configuration ancestor can lack a complete candidate.
+
+        A required source parse can fail before selection. Setup failure is distinct. Result findings belong to [[reports.report]]. Compare stale text only on a complete read of the verified path for a text effect, never a check. Equality proves neither completion nor authorship.
       """
     }
 

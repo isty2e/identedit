@@ -146,6 +146,8 @@ impl Hit {
             Visibility::Partial => " partial",
             Visibility::OffPage => " off_page",
         };
-        self.header.write_text(output, marker)
+        self.header.write_summary(output, marker)?;
+        output.push('\n');
+        Ok(())
     }
 }

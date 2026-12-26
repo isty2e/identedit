@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use crate::error::{GuardedFailure, IdenteditError};
 use crate::request::FileScope;
+use crate::text::{inline_json, push_single_line};
 use identedit_common::Error;
 use identedit_common::path::PathValue;
 use serde::Serialize;
@@ -95,7 +96,7 @@ impl ErrorResponse<'_> {
         };
         for (label, paths) in [("unresolved", unresolved), ("restored", restored)] {
             for path in paths {
-                write!(text, "\n{label}: {}", serde_json::to_string(path)?).unwrap();
+                write!(text, "\n{label}: {}", inline_json(path)?).unwrap();
             }
         }
         let error = &self.error;
@@ -108,7 +109,7 @@ impl ErrorResponse<'_> {
             write!(
                 text,
                 "\nplan {state}: {}",
-                serde_json::to_string(&publication.output)?
+                inline_json(&publication.output)?
             )
             .unwrap();
         }
@@ -119,16 +120,7 @@ impl ErrorResponse<'_> {
         }
         text.push_str(error.r#type);
         text.push_str(": ");
-        for ch in error.message.chars() {
-            match ch {
-                '\n' | '\r' | '\t' => text.extend(ch.escape_default()),
-                // The message can already contain JSON-quoted paths. Keep escapes valid there.
-                ch if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') => {
-                    write!(text, "\\u{:04x}", ch as u32).unwrap();
-                }
-                _ => text.push(ch),
-            }
-        }
+        push_single_line(&mut text, &error.message);
         text.push('\n');
         if let Some(matches) = error.matches_proposed {
             writeln!(text, "matches_proposed={matches}").unwrap();
@@ -138,7 +130,7 @@ impl ErrorResponse<'_> {
                 text,
                 "input={} pointer={}",
                 origin.input,
-                serde_json::to_string(&origin.pointer)?
+                inline_json(&origin.pointer)?
             )
             .unwrap();
             if let Some((file, scope)) = origin.target() {
@@ -146,7 +138,7 @@ impl ErrorResponse<'_> {
                     FileScope::Entry => "entry",
                     FileScope::Source => "source",
                 };
-                write!(text, " file={} scope={scope}", serde_json::to_string(file)?).unwrap();
+                write!(text, " file={} scope={scope}", inline_json(file)?).unwrap();
             }
             text.push('\n');
         }
