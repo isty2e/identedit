@@ -5,7 +5,8 @@ use crate::request::{Selector, Target};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Addresses {
-    /// Select a JSON or TOML entry (e.g. services[0].name or [] for the root).
+    /// Select a JSON or TOML entry: editor.tabSize for nested keys,
+    /// '["editor.tabSize"]' for one literal key, 'services[0].name' for an indexed entry, or '[]' for the root.
     #[arg(long, value_name = "PATH")]
     config_path: Option<String>,
     /// Reuse a reference from read --json or an ambiguity error. Requires the matching --base.

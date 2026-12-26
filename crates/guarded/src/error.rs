@@ -67,7 +67,10 @@ pub(crate) enum IdenteditError {
     #[error(
         "No target matched {selector}. Check the path or inspect available targets with read --list (for code, add --kind, --name or --lines)"
     )]
-    TargetMissingSelector { selector: String },
+    TargetMissingSelector {
+        selector: String,
+        literal_path: Option<crate::nodes::ConfigPath>,
+    },
 
     #[error(
         "Multiple targets matched {selector} ({candidates} candidates). If unsure, inspect with read FILE --base B --lines L-M. Use --base B --ref R with the reported base and chosen reference"

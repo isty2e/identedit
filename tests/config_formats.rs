@@ -139,6 +139,42 @@ fn first_key_preserves_bom_whitespace_comments_and_the_local_terminator() {
 }
 
 #[test]
+fn a_missing_nested_path_only_suggests_a_unique_literal_alternative() {
+    let source = r#"{"items":[{"a":0,"a\u002eb":{"c":1}}]}"#;
+    let key = r#"items[0]["a.b"].c"#;
+    let failure = rejects("json", source, "items[0].a.b.c", "--replace", "9");
+    assert_eq!(failure["error"]["type"], "target_missing");
+    let message = failure["error"]["message"].as_str().unwrap();
+    assert!(message.contains(key), "{message}");
+    assert!(
+        message.contains(r#"{"path":["items",0,"a.b","c"]}"#),
+        "{message}"
+    );
+    changes(
+        "json",
+        source,
+        key,
+        "--replace",
+        "9",
+        &source.replace(":1", ":9"),
+    );
+
+    for source in [
+        r#"{"a.b":{"c":1},"a":{"b.c":2}}"#,
+        r#"{"a.b":{"c":1},"a\u002eb":0}"#,
+        r#"{"a.b":{"other":1}}"#,
+    ] {
+        let failure = rejects("json", source, "a.b.c", "--replace", "9");
+        assert_eq!(failure["error"]["type"], "target_missing");
+        let message = failure["error"]["message"].as_str().unwrap();
+        assert!(
+            !message.contains(r#"["a.b"]"#) && !message.contains(r#"["b.c"]"#),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn quoted_toml_tables_distinguish_literal_dots_from_hierarchy() {
     for (source, key, expected) in [
         (

@@ -274,6 +274,16 @@ pub(crate) fn error_response(error: &IdenteditError, context: ErrorContext) -> E
                 "{provider}: {message}{location}. Valid syntax may be unsupported. Inspect the source with read --lines; guard an explicit line edit with --base from that read"
             )
         }
+        IdenteditError::TargetMissingSelector {
+            selector,
+            literal_path: Some(path),
+        } => {
+            let quoted = path.to_string().replace('\'', "'\\''");
+            let object = inline_json(path).unwrap();
+            format!(
+                "No target matched {selector}. If you meant the literal dotted key, inspect it with read FILE --config-path='{quoted}' (request config_path: {object})"
+            )
+        }
         IdenteditError::AmbiguousTargetSelector {
             selector,
             candidates,

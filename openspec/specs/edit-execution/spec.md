@@ -344,6 +344,11 @@ All five commands SHALL identify the failed condition, the relevant input or opt
 - **WHEN** `config_path` or its `path` member is the string `a.b`
 - **THEN** reject it and show the distinct forms `{"path":["a","b"]}` for nested keys and `{"path":["a.b"]}` for a literal key
 
+#### Scenario: A missing nested path with a literal alternative
+- **WHEN** `items[0].a.b` fails with `target_missing` and only `items[0]["a.b"]` matches when adjacent keys are joined with dots
+- **THEN** show that path for inspection without selecting it
+- **AND** do not suggest a path if a key along it is ambiguous or more than one complete alternative matches
+
 #### Scenario: A stale file version
 - **WHEN** a read guard, request base or planned version fails
 - **THEN** identify the file and advise reading again and confirming the target before rebuilding
