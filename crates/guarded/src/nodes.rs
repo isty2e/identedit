@@ -43,7 +43,11 @@ impl Header {
         }
     }
 
-    pub(crate) fn write_text(&self, output: &mut String, marker: &str) -> serde_json::Result<()> {
+    pub(crate) fn write_summary(
+        &self,
+        output: &mut String,
+        marker: &str,
+    ) -> serde_json::Result<()> {
         let span_count = self.span_count();
         let [start, end] = &self.first_range;
         write!(
@@ -80,7 +84,6 @@ impl Header {
                 }
             }
         }
-        writeln!(output).unwrap();
         Ok(())
     }
 }
@@ -142,7 +145,8 @@ impl Candidates {
         }
         output.push('\n');
         for candidate in &self.candidates {
-            candidate.write_text(output, "")?;
+            candidate.write_summary(output, "")?;
+            writeln!(output, " ref={}", candidate.reference).unwrap();
         }
         Ok(())
     }

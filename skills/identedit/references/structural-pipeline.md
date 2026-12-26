@@ -25,7 +25,7 @@ Each file has one `base`, `total` line count, `nodes` and shared `windows`. List
 
 ## Reuse a reference
 
-Use `--json` to get references. Copy the file’s `base` and the chosen hit’s `reference` string. You can edit with this pair directly. `subject.type` tells you whether the target is `syntax` or `config`.
+For a successful read, use `--json` to get references. Copy the file’s `base` and the chosen hit’s `reference` string. You can edit with this pair directly. `subject.type` tells you whether the target is `syntax` or `config`.
 
 Lists and ambiguous kind/name candidates give `span_count`, the **total** number of spans. For exact boundaries, run `identedit read FILE --base B --ref R --json`. A single lookup gives `spans` instead of `span_count`. Each range uses absolute byte offsets from the start of the file, with `start` inclusive and `end` exclusive. Ranges follow source order. Even a partial page gives the complete array. Don’t pass the ranges back as a target.
 
@@ -41,7 +41,13 @@ identedit preview sample.py --base "$base" --ref "$ref" \
 
 `--ref` leaves stdin free for `--text-file -`. In a request, copy the string to `target.reference` and the observed version to the file entry’s `base`. A move’s gap reference needs the destination entry’s base. Never use `current` or pair an old reference with a new base. If either check fails, read again and choose on that version.
 
-For `ambiguous_target` on a kind/name pair, the text error gives the file, its base and up to 16 candidate locations. Only JSON includes references in `error.candidates`. If you need a reference or the error omits candidates, repeat the filters with `read FILE --base TOKEN --list --kind KIND --name GLOB --json` without paging. Check the context before choosing. A duplicate key during path traversal may leave no complete candidate.
+### Choose a candidate
+
+For an ambiguous kind/name pair, the text error shows `base=B` once and `ref=R` beside each of up to 16 locations. Scripts can use `error.base` and `error.candidates[].reference` in JSON. If you know which occurrence you want on **that version**, use `--base B --ref R` instead of `--kind` and `--name`. Drop `--current` if present. Copy the values after `=`, not the labels.
+
+If the base differs from an earlier read, don’t rely on the old line numbers. For the two `process` methods above, `identedit read sample.py --base B --lines 3-4` shows the second class and method header. Inspect more lines if needed. For matches on the same line, compare byte positions. `--context 0` on a list can print entire method bodies.
+
+If the error omits a candidate you need, run `read FILE --base B --list --kind K --name GLOB --json` without paging to see every match. A duplicate key during configuration path traversal may leave no complete candidate or base.
 
 ### Looking up a configuration path
 

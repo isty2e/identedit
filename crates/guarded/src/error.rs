@@ -70,7 +70,7 @@ pub(crate) enum IdenteditError {
     TargetMissingSelector { selector: String },
 
     #[error(
-        "Multiple targets matched {selector} ({candidates} candidates). Inspect matches with read --list --json (for code, add --kind, --name or --lines); choose one with its --base and --ref"
+        "Multiple targets matched {selector} ({candidates} candidates). If unsure, inspect with read FILE --base B --lines L-M. Use --base B --ref R with the reported base and chosen reference"
     )]
     AmbiguousTargetSelector {
         selector: String,

@@ -500,9 +500,19 @@ fn totals_distinguish_empty_pages_and_ambiguous_hits_are_reusable_without_paging
         );
         assert_eq!(text.matches(base).count(), 1);
         assert!(text.contains("2 omitted"));
-        assert_eq!(text.matches(" function_definition \"f\"").count(), 16);
-        assert!(text.contains("16:0..16:13"));
-        assert!(!text.contains(expected[0]["reference"].as_str().unwrap()));
+        let rows: Vec<_> = text
+            .lines()
+            .filter_map(|row| row.rsplit_once(" ref="))
+            .collect();
+        assert_eq!(rows.len(), expected.len(), "{text}");
+        for (i, ((summary, reference), hit)) in rows.into_iter().zip(&expected).enumerate() {
+            let line = i + 1;
+            assert_eq!(
+                summary,
+                format!("{line}:0..{line}:13 function_definition \"f\"")
+            );
+            assert_eq!(reference, hit["reference"]);
+        }
     }
     let listed = read_file(file, &[&["--base", base, "--list"][..], &query].concat());
     assert_eq!(listed, all);

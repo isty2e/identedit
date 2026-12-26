@@ -388,7 +388,7 @@ fn config_paths_use_literal_keys_and_check_each_step_before_paging() {
         crate::common::text_failure(run_identedit(&["read", path, "--config-path", "a.y"]));
     assert!(ambiguous.contains("ambiguous_target"));
     assert!(
-        !ambiguous.contains("base=") && !ambiguous.contains(".."),
+        !ambiguous.contains("base=") && !ambiguous.contains("ref=") && !ambiguous.contains(".."),
         "{ambiguous}"
     );
     reject_path(path, &["ports[0][0]"], "target_missing");
@@ -532,6 +532,61 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
 }
 
 #[test]
+fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("imports.py");
+    let path = file.to_str().unwrap();
+    let plan = dir.path().join("edit.plan");
+    let source = "from legacy import save; from current import save\n";
+    fs::write(path, source).unwrap();
+
+    let error = crate::common::text_failure(run_identedit(&[
+        "plan",
+        path,
+        "--current",
+        "--kind",
+        "import_from_statement",
+        "--name",
+        "save",
+        "--delete",
+        "-o",
+        plan.to_str().unwrap(),
+    ]));
+    assert!(!plan.exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    assert!(!error.contains("from legacy") && !error.contains("from current"));
+
+    let base = error
+        .lines()
+        .find_map(|row| row.strip_prefix("base="))
+        .unwrap();
+    let start = source.find("from current").unwrap();
+    let prefix = format!("1:{start}..");
+    let row = error.lines().find(|row| row.starts_with(&prefix)).unwrap();
+    let (_, reference) = row.rsplit_once(" ref=").unwrap();
+    let write = || {
+        run_identedit(&[
+            "write",
+            path,
+            "--json",
+            "--base",
+            base,
+            "--ref",
+            reference,
+            "--replace",
+            "--text",
+            "from updated import save",
+        ])
+    };
+    crate::common::success(write());
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        source.replace("current", "updated")
+    );
+    rejected(write(), "precondition_failed");
+}
+
+#[test]
 fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("inline.toml");
@@ -555,9 +610,12 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
         message.contains("+1 more") && message.contains("x.a"),
         "{message}"
     );
-    for row in listing.lines().skip(1) {
-        assert!(message.lines().any(|line| line == row), "{row}: {message}");
-    }
+    let rows = message.lines().filter_map(|row| row.rsplit_once(" ref="));
+    let references = candidates.iter().map(|c| c["reference"].as_str().unwrap());
+    assert!(
+        rows.eq(listing.lines().skip(1).zip(references)),
+        "{message}"
+    );
     for (candidate, count) in candidates.iter().zip([2, 1]) {
         assert_eq!(candidate["span_count"], count);
         assert_eq!(candidate["subject"]["type"], "config");

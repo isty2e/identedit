@@ -90,7 +90,7 @@ Each structural file result SHALL give one base, `view` (`syntax`, `config_top`,
 - **THEN** a list reports two matches and one displayed hit without making the query unique
 
 ### Requirement: Locate the first span without hiding gaps
-JSON `first_range` and text `line:byte..line:byte` SHALL locate the first span of the occurrence, even when the page shows only a later span. Count lines from one and bytes within the first and last touched lines from zero. End offsets are exclusive, counting any included line terminator. Show a gap as the same position twice. Text SHALL give the number of additional spans and omit reference strings.
+JSON `first_range` and text `line:byte..line:byte` SHALL locate the first span of the occurrence, even when the page shows only a later span. Count lines from one and bytes within the first and last touched lines from zero. End offsets are exclusive, counting any included line terminator. Show a gap as the same position twice. Text SHALL give the number of additional spans. Successful text reads SHALL omit reference strings.
 
 #### Scenario: A prefix before the selected function
 - **WHEN** a TSX function starts after `export ` on the first line
@@ -105,7 +105,13 @@ Lists SHALL omit source and configuration values by default. Single lookups SHAL
 - **AND** a page touching only the second method reports two matches, one displayed, and cannot make the query unique
 
 ### Requirement: Offer bounded recovery for ambiguous names
-For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguous_target`. JSON SHALL give `file`, `base`, `candidates` (first 16 in inventory order or all if fewer, with references) and `candidate_summary: {total, omitted}`. Text SHALL give the same file, base, total, omissions and list rows without references or page markers. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery. Never select a candidate automatically.
+For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguous_target`. JSON SHALL give `file`, `base`, `candidates` (first 16 in inventory order or all if fewer, with references) and `candidate_summary: {total, omitted}`. Text SHALL give the same file, base once, counts and ordered list rows ending in ` ref=R` with each full reference. Omit page markers and source excerpts. Never auto-select. The limit SHALL NOT affect lookup, `--list` or failed-diff discovery.
+
+#### Scenario: Two imports on one line
+- **WHEN** `plan` tries to select `--kind import_from_statement --name save` in `from legacy import save; from current import save`
+- **THEN** no plan is published and the text error gives two locations and two distinct references under one base
+- **AND** it explains how to inspect lines on that base and choose a candidate with `--base B --ref R`
+- **AND** a write using that base and the second reference replaces only the second import, or fails the precondition if the file changed
 
 #### Scenario: Duplicate ancestors
 - **WHEN** a configuration path matches duplicate ancestors before reaching the requested key
