@@ -46,18 +46,47 @@ impl Subject {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Names {
+    Syntax {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
+    },
+    Config {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+impl Names {
+    pub(crate) fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Syntax { names } => names,
+            Self::Config { name } => name.as_slice(),
+        }
+    }
+
+    pub(crate) fn key(&self) -> Option<&str> {
+        match self {
+            Self::Config { name } => name.as_deref(),
+            Self::Syntax { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Occurrence {
     pub(crate) subject: Subject,
-    pub(crate) name: Option<String>,
+    pub(crate) names: Names,
     pub(crate) spans: Vec<Span>,
 }
 
 impl Occurrence {
-    pub(super) fn syntax(kind: String, name: Option<String>, span: Span) -> Self {
+    pub(super) fn syntax(kind: String, names: Vec<String>, span: Span) -> Self {
         Self {
             subject: Subject::Syntax { kind },
-            name,
+            names: Names::Syntax { names },
             spans: vec![span],
         }
     }
@@ -126,7 +155,7 @@ impl<'tree> Occurrences<'tree> {
         let id = self.nodes.len();
         self.nodes.push(Occurrence {
             subject: Subject::Config { role, shape },
-            name,
+            names: Names::Config { name },
             spans,
         });
         self.settings.push(Setting { parent, definition });
@@ -167,8 +196,8 @@ pub(crate) fn from_tree<'t>(
         None => {}
     }
     let mut nodes = Vec::new();
-    let valid = visit_nodes(root, source, &mut |node, name| {
-        nodes.push(Occurrence::syntax(node.kind().into(), name, span(node)));
+    let valid = visit_nodes(root, source, &mut |node, names| {
+        nodes.push(Occurrence::syntax(node.kind().into(), names, span(node)));
     });
     if !valid {
         return Err(unsupported("Invalid byte range in the syntax tree"));

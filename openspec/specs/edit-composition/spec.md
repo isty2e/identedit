@@ -116,6 +116,11 @@ Flags and JSON SHALL interpret scoped replacements with Rust regex capture synta
 ### Requirement: Select raw syntax without resolving declarations
 `preview`, `write` and `plan` SHALL use [read’s lookup rules](../source-references/spec.md#requirement-scope-a-list-to-the-requested-structure). Address code by `--kind K --name GLOB` (`target.selector`) or [reference](../source-references/spec.md#requirement-pass-a-reference-without-a-separate-input-stream). Reject `--symbol` and JSON `symbol`, including in move gaps. Rejection, missing and ambiguous matches SHALL leave targets unchanged and publish no plan.
 
+#### Scenario: A selector matches the second name on a node
+- **WHEN** `--kind import_from_statement --name save --delete` matches only `from legacy import load, save`
+- **THEN** the deletion covers the entire statement, not just `save`
+- **AND** a move gap before the same selector is before the statement
+
 #### Scenario: A displayed name contains glob syntax
 - **WHEN** a JavaScript class contains `[Symbol.iterator]()` and `t()` and the caller uses `method_definition` with the pattern `[Symbol.iterator]`
 - **THEN** both `--name` and JSON `selector.name` match `t`

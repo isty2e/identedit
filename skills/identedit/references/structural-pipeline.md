@@ -2,7 +2,9 @@
 
 Start with numbered lines. If you don’t know the grammar’s names for the nodes near line 8, try `identedit read FILE --list --lines 8`. On [supported code files](languages.md), `--list` needs a line range, a kind or a name filter. `--list --lines 1-` requests the whole tree. Even a single line can contain many nodes.
 
-`--kind` matches exactly. Repeat `--exclude-kind KIND` to remove kinds from a list. `--name` and JSON `selector.name` match a glob against the grammar’s own name field. The field may be missing or describe a use rather than a definition. Identedit doesn’t search the source or build qualified names.
+`--kind` matches exactly. Repeat `--exclude-kind KIND` to remove kinds from a list. `--name` and JSON `selector.name` match a glob against **any** of a node’s names. The grammar can omit a name or report a use rather than a definition. Identedit doesn’t search the source or build qualified names.
+
+For `from legacy import load, save`, `--kind import_from_statement --name save` selects the **entire import**. Deleting it also removes `load`. Even `--name '*'` counts that statement just once. If another `import_from_statement` also matches, [choose a candidate](#choose-a-candidate). An alias such as `save as s` is one name on the statement, not two.
 
 **A displayed name can be a pattern for another node.** Shell quotes stop the shell from expanding a glob, but Identedit still interprets it. Given JavaScript methods `[Symbol.iterator]()` and `t()`, `--kind method_definition --name '[Symbol.iterator]'` selects `t` because brackets match one character from the set. To edit the method you saw, [reuse its reference](#reuse-a-reference). For a literal search, write `--name '[[]Symbol.iterator[]]'`. Use `[?]` and `[*]` for literal `?` and `*`.
 

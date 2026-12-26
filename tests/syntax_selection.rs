@@ -32,7 +32,8 @@ fn nested_and_opaque_names_resolve_to_the_same_bytes_as_the_read_reference() {
         fs::write(file, source).unwrap();
         let read = read_file(file, &["--kind", kind, "--name", name]);
         let node = &read["nodes"][0];
-        assert_eq!(node["name"], name);
+        assert_eq!(node["names"], json!([name]));
+        assert!(node.get("name").is_none());
         let reference = &node["reference"];
         let span = &node["spans"][0];
         let body = source
@@ -168,6 +169,88 @@ fn duplicates_and_overloads_report_ordered_candidates_without_suffix_matching() 
 }
 
 #[test]
+fn later_import_names_participate_in_file_wide_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("imports.py");
+    let path = file.to_str().unwrap();
+    let source = "from legacy import load, save\nfrom current import save, load\ndef run(): pass\n";
+    fs::write(path, source).unwrap();
+    let kind = "import_from_statement";
+    let query = ["--kind", kind, "--name", "save"];
+    let all = read_file(path, &["--list", "--kind", kind]);
+    let page = read_file(path, &[&["--list"][..], &query].concat());
+    assert_eq!(page["match_count"], 2);
+    assert_eq!(page["nodes"], all["nodes"]);
+    assert_eq!(page["nodes"][0]["names"], json!(["load", "save"]));
+    assert_eq!(page["nodes"][1]["names"], json!(["save", "load"]));
+
+    let base = page["base"].as_str().unwrap();
+    let plan = dir.path().join("edit.plan");
+    let request = json!({"version":1, "files":[{"file":path,"base":base,"edits":[{
+        "target":{"selector":{"kind":"function_definition","name":"run"}},
+        "op":{"type":"move","destination":0,"gap":{"before":{"selector":{"kind":kind,"name":"save"}}},"suffix":"\n"}
+    }]}]});
+    for output in [
+        run_identedit(&[&["read", path, "--json"][..], &query].concat()),
+        run_identedit(
+            &[
+                &["write", path, "--json", "--base", base, "--delete"][..],
+                &query,
+            ]
+            .concat(),
+        ),
+        run_identedit_with_stdin(
+            &[
+                "plan",
+                "--json",
+                "-o",
+                plan.to_str().unwrap(),
+                "--request",
+                "-",
+            ],
+            &request.to_string(),
+        ),
+    ] {
+        let error = &failure(output)["error"];
+        assert_eq!(error["type"], "ambiguous_target");
+        assert_eq!(error["candidate_summary"], json!({"total":2,"omitted":0}));
+        for i in 0..2 {
+            let candidate = &error["candidates"][i];
+            assert_eq!(candidate["reference"], page["nodes"][i]["reference"]);
+            assert_eq!(candidate["names"], page["nodes"][i]["names"]);
+            assert!(candidate.get("name").is_none());
+        }
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    assert!(!plan.exists());
+}
+
+#[test]
+fn matching_one_or_several_names_selects_the_whole_import_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("imports.py");
+    let path = file.to_str().unwrap();
+    let kind = "import_from_statement";
+    for query in ["save", "*"] {
+        fs::write(path, "from legacy import load, save\npass\n").unwrap();
+        let hit = read_file(path, &["--kind", kind, "--name", query]);
+        assert_eq!(hit["nodes"][0]["names"], json!(["load", "save"]));
+        success(run_identedit(&[
+            "write",
+            "--json",
+            path,
+            "--current",
+            "--kind",
+            kind,
+            "--name",
+            query,
+            "--delete",
+        ]));
+        assert_eq!(fs::read_to_string(path).unwrap(), "\npass\n");
+    }
+}
+
+#[test]
 fn javascript_name_filters_preserve_backslashes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.js");
@@ -183,7 +266,7 @@ fn javascript_name_filters_preserve_backslashes() {
         ],
     );
     assert_eq!(page["match_count"], 1);
-    assert_eq!(page["nodes"][0]["name"], r"\u0066oo");
+    assert_eq!(page["nodes"][0]["names"], json!([r"\u0066oo"]));
 }
 
 #[test]
@@ -196,14 +279,14 @@ fn a_displayed_name_can_match_another_method_as_a_glob() {
     let kind = "method_definition";
     let page = read_file(path, &["--list", "--kind", kind]);
     let hit = &page["nodes"][0];
-    let name = hit["name"].as_str().unwrap();
+    let name = hit["names"][0].as_str().unwrap();
     assert_eq!(name, "[Symbol.iterator]");
     let base = page["base"].as_str().unwrap();
 
     let lookup =
         |pattern: &str| read_file(path, &["--base", base, "--kind", kind, "--name", pattern]);
     let other = &lookup(name)["nodes"][0];
-    assert_eq!(other["name"], "t");
+    assert_eq!(other["names"], json!(["t"]));
     let escaped = lookup("[[]Symbol.iterator[]]");
     assert_eq!(escaped["nodes"][0]["reference"], hit["reference"]);
 
@@ -363,6 +446,7 @@ fn unnamed_c_and_cpp_definitions_can_be_inspected_then_edited_individually() {
         assert_eq!(page["match_count"], 2);
         assert_eq!(page["windows"][0]["lines"][1], "void process_data(void) {}");
         let hit = &page["nodes"][1];
+        assert!(hit.get("names").is_none());
         assert!(hit.get("name").is_none());
         let nearby = read_file(path, &["--list", "--lines", "2"]);
         assert!(nearby["nodes"].as_array().unwrap().contains(hit));

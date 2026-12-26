@@ -9,7 +9,7 @@ use super::invalid;
 use super::source::{BaseToken, SourceSnapshot};
 use crate::config::path::{PathToken, parse_config_path, path_tokens_display};
 use crate::error::IdenteditError;
-use crate::structure::{Occurrence, Occurrences, Shape, Subject};
+use crate::structure::{Names, Occurrence, Occurrences, Shape, Subject};
 use identedit_common::Span;
 use identedit_common::provider::Provider;
 
@@ -17,8 +17,8 @@ use identedit_common::provider::Provider;
 pub(crate) struct Header {
     pub(crate) reference: String,
     subject: Subject,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
+    #[serde(flatten)]
+    names: Names,
     #[serde(flatten)]
     ranges: ReportedRanges,
     #[serde(flatten)]
@@ -63,7 +63,7 @@ impl Header {
         write!(output, " {}", self.subject.kind()).unwrap();
         match &self.subject {
             Subject::Syntax { .. } => {
-                if let Some(name) = &self.name {
+                for name in self.names.as_slice() {
                     write!(output, " {}", serde_json::to_string(name)?).unwrap();
                 }
             }
@@ -266,7 +266,7 @@ fn matching_indices<'a>(
 ) -> impl Iterator<Item = usize> + 'a {
     nodes.iter().enumerate().filter_map(move |(id, node)| {
         let matches = kind.is_none_or(|k| k == node.subject.kind())
-            && name.is_none_or(|pattern| node.name.as_deref().is_some_and(|s| pattern.matches(s)));
+            && name.is_none_or(|pattern| node.names.as_slice().iter().any(|s| pattern.matches(s)));
         matches.then_some(id)
     })
 }
@@ -363,10 +363,11 @@ fn path_steps(tree: &Occurrences<'_>) -> Vec<PathStep> {
         for (index, &child) in tree.children(id).iter().enumerate() {
             steps[child].index = index;
         }
-        if setting.parent.is_some() && tree.nodes[id].name.is_none() {
+        let name = tree.nodes[id].names.key();
+        if setting.parent.is_some() && name.is_none() {
             continue;
         }
-        let key = (setting.parent, tree.nodes[id].name.as_deref());
+        let key = (setting.parent, name);
         if let Some(previous) = seen.insert(key, id) {
             steps[previous].ambiguous = true;
             steps[id].ambiguous = true;
@@ -397,8 +398,8 @@ impl Catalog<'_> {
                 for part in std::iter::once(id).chain(tree.ancestors(id)) {
                     path_ambiguous |= steps[part].ambiguous;
                     if tree.settings[part].parent.is_some() {
-                        path.push(match &tree.nodes[part].name {
-                            Some(name) => PathToken::Key(name.clone()),
+                        path.push(match tree.nodes[part].names.key() {
+                            Some(name) => PathToken::Key(name.to_owned()),
                             None => PathToken::Index(steps[part].index),
                         });
                     }
@@ -414,7 +415,7 @@ impl Catalog<'_> {
         Header {
             reference: self.scope.reference(id, node),
             subject: node.subject.clone(),
-            name: node.name.clone(),
+            names: node.names.clone(),
             ranges: if summarize {
                 ReportedRanges::Summary {
                     span_count: node.spans.len(),
@@ -522,7 +523,7 @@ impl Catalog<'_> {
                         children
                             .iter()
                             .copied()
-                            .filter(|&id| tree.nodes[id].name.as_ref() == Some(key)),
+                            .filter(|&id| tree.nodes[id].names.key() == Some(key)),
                         || format!("config-path={}", path_tokens_display(&path[..=step])),
                     )?
                     else {
@@ -568,7 +569,9 @@ fn reference_verification_requires_the_entire_original_selection() {
             role: Role::Member,
             shape: Shape::Mapping,
         },
-        name: Some("a".into()),
+        names: Names::Config {
+            name: Some("a".into()),
+        },
         spans: vec![Span { start: 0, end: 5 }, Span { start: 6, end: 11 }],
     };
     let token = scope.reference(0, &node);

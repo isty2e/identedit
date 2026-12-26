@@ -19,7 +19,7 @@ Let a caller reuse a source observation for editing without copying file names, 
 - **THEN** the command rejects the invocation before reading files or stdin
 
 ### Requirement: Scope a list to the requested structure
-Raw syntax lists SHALL require `--kind K`, `--name GLOB` or explicit `--lines RANGE`. Reject missing scope, including `--exclude-kind` alone, with guidance naming all three. Match the exact grammar kind and apply the glob only to the grammar’s name field. Never infer declarations, qualify names or search source text. Use the same matching rule for lists and single lookups. Repeated `--exclude-kind` removes exact kinds or roles from a list.
+Raw syntax lists SHALL require `--kind K`, `--name GLOB` or explicit `--lines RANGE`. Reject missing scope, including `--exclude-kind` alone, with guidance naming all three. Match the kind exactly. A glob matches a node once if any of its [names](#requirement-report-the-names-used-for-syntax-matching) match. Never infer declarations, qualify names or search source text. Apply the same rule to single lookups. Repeated `--exclude-kind` removes exact kinds or roles from a list.
 
 #### Scenario: A missing scope in one operand
 - **WHEN** `read settings.json client.py --list` reaches a supported syntax file without a filter or explicit page
@@ -30,6 +30,34 @@ Raw syntax lists SHALL require `--kind K`, `--name GLOB` or explicit `--lines RA
 - **WHEN** a C function has kind `function_definition` but no name field
 - **THEN** listing that kind returns the function and listing by its spelling does not
 - **AND** a caller can select it by its observed reference
+
+### Requirement: Report the names used for syntax matching
+Syntax hits and ambiguity candidates SHALL show all searchable names in source order, including repeated spellings, regardless of the filter. Return JSON `names` as an array even for one name, never `name`. Quote each name separately in text. Omit names on unnamed nodes. JSON and TOML members SHALL retain a single decoded `name` instead, including an empty key.
+
+#### Scenario: Two names on one import
+- **WHEN** the only Python import is `from legacy import load, save`
+- **THEN** `--kind import_from_statement` with either `--name save` or `--name '*'` finds that whole statement once
+- **AND** both results show `["load","save"]` in JSON and `"load" "save"` in text
+
+#### Scenario: A name has a different position in another import
+- **WHEN** `from current import save` follows `from legacy import load, save`
+- **THEN** listing `import_from_statement` with `--name save` finds both statements and a single lookup fails as ambiguous
+- **AND** the two candidates give the same names and references as the unfiltered list of that kind
+
+### Requirement: Keep syntax names at grammar field boundaries
+Searchable names SHALL use nonempty grammar `name` fields, including inherited names, without splitting field text or collecting unrelated descendants. Exclude separator tokens such as Go commas, Dart dots and zsh subscript brackets. When Swift also labels types as names after a non-type name, exclude those types. Preserve names on type-only nodes.
+
+#### Scenario: An opaque import name
+- **WHEN** Python reports `save as s` as one name on an import statement
+- **THEN** neither `save` nor `s` by itself matches that field
+
+#### Scenario: Inherited assignment names
+- **WHEN** Lua parses `x, y = 1, 2` with a variable list under `assignment_statement`
+- **THEN** the assignment exposes both `x` and `y`
+
+#### Scenario: A Swift return type and a function name
+- **WHEN** Swift declares `func open() -> Cache { Cache() }` and `func resetCache() {}`
+- **THEN** a `function_declaration` query for `*Cache` selects only `resetCache`
 
 ### Requirement: List configuration children or search all depths
 For JSON and TOML, `--list` SHALL show direct members of a nonempty root mapping, otherwise the root itself if present. `--list --config-path P` SHALL list only the direct children of the uniquely resolved entry. `--kind` or `--name` SHALL instead search every depth and exclude `--config-path`.
@@ -83,7 +111,7 @@ Line and structural reads SHALL accept `--lines N`, `N-M` or `N-` for one line, 
 - **AND** the same list without `--context` or `--show-anchors` returns the hit with `windows: []` on the file and displays no source
 
 ### Requirement: Report the same structural selection in both formats
-Each structural file result SHALL give one base, `view` (`syntax`, `config_top`, `config_children`, `config_search` or `single`), `match_count` before paging and `displayed_count` for returned rows. Preserve traversal order, hits, subject, name when present and first range in both formats. Retain one row for an off-page single lookup. Mark partial and off-page hits (JSON `visibility`: `full`, `partial`, `off_page`). Do not cap or truncate lists.
+Each structural file result SHALL give one base, `view` (`syntax`, `config_top`, `config_children`, `config_search` or `single`), `match_count` before paging and `displayed_count` for returned rows. Preserve traversal order, hits, subject, names when present and first range in both formats. Retain one row for an off-page single lookup. Mark partial and off-page hits (JSON `visibility`: `full`, `partial`, `off_page`). Do not cap or truncate lists.
 
 #### Scenario: A method outside the page
 - **WHEN** only the second of two matching methods touches the page

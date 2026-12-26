@@ -245,17 +245,17 @@ mod tests {
     #[derive(Debug)]
     struct ObservedNode {
         kind: &'static str,
-        name: Option<String>,
+        names: Vec<String>,
         text: String,
     }
 
     fn parse(path: &Path, source: &[u8]) -> Result<Vec<ObservedNode>, IdenteditError> {
         let tree = Provider::for_path(path).unwrap().parse_source(source)?;
         let mut nodes = Vec::new();
-        assert!(visit_nodes(tree.root_node(), source, &mut |node, name| {
+        assert!(visit_nodes(tree.root_node(), source, &mut |node, names| {
             nodes.push(ObservedNode {
                 kind: node.kind(),
-                name,
+                names,
                 text: node_text(node, source).unwrap(),
             });
         }));
@@ -270,8 +270,77 @@ mod tests {
             .iter()
             .find(|node| node.kind == "function_definition")
             .unwrap();
-        assert_eq!(function.name.as_deref(), Some("이름"));
+        assert_eq!(function.names, ["이름"]);
         assert_eq!(function.text, "def 이름(value):\r    return value");
+    }
+
+    #[test]
+    fn name_fields_preserve_occurrences_but_not_delimiters() {
+        for (file, source, kind, expected) in [
+            (
+                "f.py",
+                "from p import a, b as c, a\n",
+                "import_from_statement",
+                &["a", "b as c", "a"][..],
+            ),
+            (
+                "f.go",
+                "package p\nconst A, B, C = 1, 2, 3\n",
+                "const_spec",
+                &["A", "B", "C"],
+            ),
+            (
+                "f.go",
+                "package p\ntype S struct { Count, Value int }\n",
+                "field_declaration",
+                &["Count", "Value"],
+            ),
+            (
+                "f.dart",
+                "class Pair { Pair.right(); }\n",
+                "constructor_signature",
+                &["Pair", "right"],
+            ),
+            (
+                "f.dart",
+                "class Pair { Pair.new(); }\n",
+                "constructor_signature",
+                &["Pair", "new"],
+            ),
+            (
+                "f.lua",
+                "local x, y = 1, 2\n",
+                "assignment_statement",
+                &["x", "y"],
+            ),
+            ("f.lua", "function f(a,b) end\n", "parameters", &["a", "b"]),
+            ("f.zsh", "echo \"${n[1]:-abc}\"\n", "expansion", &["n"]),
+        ] {
+            let nodes = parse(Path::new(file), source.as_bytes()).unwrap();
+            let node = nodes.iter().find(|n| n.kind == kind).unwrap();
+            assert_eq!(node.names, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn swift_distinguishes_names_from_types_in_mixed_fields() {
+        let source = b"struct Cache { init() {} }\n\
+            func +(a: Cache, b: Cache) -> Cache { a }\n\
+            func send() -> @Sendable () -> Int { { 1 } }\n\
+            typealias Index = [Int?: String]\n";
+        let nodes = parse(Path::new("f.swift"), source).unwrap();
+        let names = |kind| {
+            nodes
+                .iter()
+                .filter(|n| n.kind == kind)
+                .map(|n| n.names.as_slice())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("init_declaration"), [["init"]]);
+        assert_eq!(names("function_declaration"), [["+"], ["send"]]);
+        assert_eq!(names("parameter"), [["a"], ["b"]]);
+        assert_eq!(names("typealias_declaration"), [["Index"]]);
+        assert_eq!(names("dictionary_type"), [["Int?", "String"]]);
     }
 
     #[test]
@@ -283,18 +352,13 @@ mod tests {
 
         let class_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "class_definition" && handle.name.as_deref() == Some("Processor")
-            })
+            .find(|handle| handle.kind == "class_definition" && handle.names == ["Processor"])
             .expect("class handle should exist");
         assert!(class_handle.text.contains("class Processor"));
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_definition"
-                    && handle.name.as_deref() == Some("process_data")
-            })
+            .find(|handle| handle.kind == "function_definition" && handle.names == ["process_data"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("def process_data"));
     }
@@ -307,9 +371,7 @@ mod tests {
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_definition" && handle.name.as_deref() == Some("변수")
-            })
+            .find(|handle| handle.kind == "function_definition" && handle.names == ["변수"])
             .expect("unicode-named function handle should exist");
         assert!(function_handle.text.contains("def 변수"));
     }
@@ -324,18 +386,13 @@ mod tests {
 
         let class_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "class_declaration" && handle.name.as_deref() == Some("Processor")
-            })
+            .find(|handle| handle.kind == "class_declaration" && handle.names == ["Processor"])
             .expect("class handle should exist");
         assert!(class_handle.text.contains("class Processor"));
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_declaration"
-                    && handle.name.as_deref() == Some("processData")
-            })
+            .find(|handle| handle.kind == "function_declaration" && handle.names == ["processData"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("function processData"));
     }
@@ -350,18 +407,13 @@ mod tests {
 
         let class_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "class_declaration" && handle.name.as_deref() == Some("Processor")
-            })
+            .find(|handle| handle.kind == "class_declaration" && handle.names == ["Processor"])
             .expect("class handle should exist");
         assert!(class_handle.text.contains("class Processor"));
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_declaration"
-                    && handle.name.as_deref() == Some("processData")
-            })
+            .find(|handle| handle.kind == "function_declaration" && handle.names == ["processData"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("function processData"));
     }
@@ -374,9 +426,7 @@ mod tests {
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_declaration" && handle.name.as_deref() == Some("View")
-            })
+            .find(|handle| handle.kind == "function_declaration" && handle.names == ["View"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("return <div>Hello</div>;"));
     }
@@ -389,9 +439,7 @@ mod tests {
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_declaration" && handle.name.as_deref() == Some("View")
-            })
+            .find(|handle| handle.kind == "function_declaration" && handle.names == ["View"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("return <div>Hello</div>;"));
     }
@@ -404,17 +452,13 @@ mod tests {
 
         let struct_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "struct_item" && handle.name.as_deref() == Some("Processor")
-            })
+            .find(|handle| handle.kind == "struct_item" && handle.names == ["Processor"])
             .expect("struct handle should exist");
         assert!(struct_handle.text.contains("struct Processor"));
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_item" && handle.name.as_deref() == Some("process_data")
-            })
+            .find(|handle| handle.kind == "function_item" && handle.names == ["process_data"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("fn process_data"));
     }
@@ -427,18 +471,13 @@ mod tests {
 
         let function_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "function_declaration"
-                    && handle.name.as_deref() == Some("processData")
-            })
+            .find(|handle| handle.kind == "function_declaration" && handle.names == ["processData"])
             .expect("function handle should exist");
         assert!(function_handle.text.contains("func processData"));
 
         let method_handle = handles
             .iter()
-            .find(|handle| {
-                handle.kind == "method_declaration" && handle.name.as_deref() == Some("helper")
-            })
+            .find(|handle| handle.kind == "method_declaration" && handle.names == ["helper"])
             .expect("method handle should exist");
         assert!(method_handle.text.contains("func (p Processor) helper"));
     }

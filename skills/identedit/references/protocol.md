@@ -32,6 +32,8 @@ Only the exact token `-` selects stdin for a request, plan input, diff or text f
 
 A successful JSON read returns `files` in operand order. One failed lookup fails the command rather than returning partial results. For a line or structural read of **one** file, pass `--base TOKEN` to require the earlier version. `--ref` requires it. Reads don’t take `--current`.
 
+For syntax hits and ambiguity candidates, read `names` (an array even for one name) instead of `name`. The array includes all names in source order, even when the glob matches only one. Unnamed nodes omit it. JSON and TOML members still return a single `name`, and requests still take one glob in `selector.name`.
+
 ## File names
 
 Copy `file` and `base` together from `read --json` into a request. Keep `file` as JSON. A Unicode name is a string, including any `./` prefix. Other names use one of these objects:

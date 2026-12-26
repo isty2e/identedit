@@ -51,6 +51,7 @@ fn reopened(file: &Value, hit: &Value) -> Value {
     for key in [
         "reference",
         "name",
+        "names",
         "subject",
         "covering_lines",
         "first_range",
@@ -293,7 +294,7 @@ fn compact_hits_on_one_line_offer_both_the_shared_range_and_distinct_nodes() {
         assert!(!text.contains(hit["reference"].as_str().unwrap()));
     }
 
-    let f = hits.iter().find(|h| h["name"] == "f").unwrap();
+    let f = hits.iter().find(|h| h["names"] == json!(["f"])).unwrap();
     for (target, expected) in [
         (
             json!({"reference":f["reference"]}),
@@ -339,6 +340,7 @@ fn configuration_entries_are_not_raw_syntax_or_last_key_wins_values() {
             json!({"type":"config","role":role,"shape":shape})
         );
         assert_eq!(hit.get("name").map(|s| s.as_str().unwrap()), name);
+        assert!(hit.get("names").is_none());
         assert_eq!(page["windows"], json!([]));
         assert_eq!(parts(source, &reopened(&page, hit)["nodes"][0]), [text]);
     }
@@ -537,7 +539,7 @@ fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     let file = dir.path().join("imports.py");
     let path = file.to_str().unwrap();
     let plan = dir.path().join("edit.plan");
-    let source = "from legacy import save; from current import save\n";
+    let source = "from legacy import load, save; from current import save\n";
     fs::write(path, source).unwrap();
 
     let error = crate::common::text_failure(run_identedit(&[
@@ -555,6 +557,10 @@ fn text_ambiguity_references_distinguish_imports_on_the_same_line() {
     assert!(!plan.exists());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
     assert!(!error.contains("from legacy") && !error.contains("from current"));
+    assert!(
+        error.contains(r#"import_from_statement "load" "save" ref="#),
+        "{error}"
+    );
 
     let base = error
         .lines()

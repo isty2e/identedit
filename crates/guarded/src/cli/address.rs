@@ -14,7 +14,7 @@ pub(super) struct Addresses {
     /// Match this exact syntax kind or configuration role.
     #[arg(long, value_parser = kind)]
     kind: Option<String>,
-    /// Match a glob, not a literal name. Pair with --kind for one match. Reuse a hit with --base and --ref.
+    /// Match any name by glob. Pair with --kind for one whole node. Reuse a hit with --base and --ref.
     #[arg(long, value_name = "GLOB")]
     name: Option<Pattern>,
 }

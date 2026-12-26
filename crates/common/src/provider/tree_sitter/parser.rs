@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::num::NonZeroU16;
 
-use tree_sitter::{Language, Node, Parser, Tree};
+use tree_sitter::{Language, Node, Parser, Tree, TreeCursor};
 
 use crate::error::IdenteditError;
 use crate::provider::{ConfigFormat, node_text, normalize_bare_cr_for_parser};
@@ -99,15 +100,32 @@ pub fn preorder(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     })
 }
 
+/// Visit each named node once with its searchable names in source order.
+/// Returns false if a node or name falls outside the supplied source.
 pub fn visit_nodes<'tree>(
     root: Node<'tree>,
     source: &[u8],
-    visit: &mut impl FnMut(Node<'tree>, Option<String>),
+    visit: &mut impl FnMut(Node<'tree>, Vec<String>),
 ) -> bool {
+    let name = root.language().field_id_for_name("name");
+    let swift = root.language().eq(&tree_sitter_swift::LANGUAGE.into());
+    let mut cursor = root.walk();
+    let mut fields = Vec::new();
     let mut valid = true;
     for node in preorder(root).filter(Node::is_named) {
-        if node.start_byte() <= node.end_byte() && node.end_byte() <= source.len() {
-            visit(node, extract_node_name(node, source));
+        if node.start_byte() > node.end_byte() || node.end_byte() > source.len() {
+            valid = false;
+            continue;
+        }
+
+        fields.clear();
+        if let Some(id) = name
+            && node.child_count() > 0
+        {
+            collect_name_fields(node, id, &mut cursor, &mut fields);
+        }
+        if let Some(names) = searchable_names(&fields, source, swift) {
+            visit(node, names);
         } else {
             valid = false;
         }
@@ -115,8 +133,71 @@ pub fn visit_nodes<'tree>(
     valid
 }
 
-fn extract_node_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    node.child_by_field_name("name")
-        .and_then(|name_node| node_text(name_node, source))
-        .filter(|name| !name.is_empty())
+fn collect_name_fields<'tree>(
+    node: Node<'tree>,
+    id: NonZeroU16,
+    cursor: &mut TreeCursor<'tree>,
+    fields: &mut Vec<Node<'tree>>,
+) {
+    fields.extend(node.children_by_field_id(id, cursor));
+
+    // The singular lookup can follow an inherited field through a visible node,
+    // e.g. a Lua assignment's variable_list. The cursor stops at that node.
+    if let Some(first) = node.child_by_field_id(id.get())
+        && !fields.contains(&first)
+    {
+        let mut owner = node;
+        while let Some(child) = owner.child_with_descendant(first)
+            && child != first
+        {
+            owner = child;
+        }
+        if owner != node {
+            fields.extend(owner.children_by_field_id(id, cursor));
+        }
+        fields.push(first);
+        fields.sort_by_key(Node::start_byte);
+        fields.dedup();
+    }
+}
+
+fn searchable_names(fields: &[Node<'_>], source: &[u8], swift: bool) -> Option<Vec<String>> {
+    let mut names = Vec::with_capacity(fields.len());
+    let skip_types = swift && fields.first().is_some_and(|n| !swift_type(n.kind()));
+    for &field in fields {
+        // Go constants, Dart constructors and zsh subscripts label delimiters as well.
+        if !field.is_named() && matches!(field.kind(), "," | "." | "[" | "]") {
+            continue;
+        }
+        if skip_types && swift_type(field.kind()) {
+            continue;
+        }
+        let text = node_text(field, source)?;
+        if !text.is_empty() {
+            names.push(text);
+        }
+    }
+    Some(names)
+}
+
+// Swift’s _type rule also labels _unannotated_type as `name`. Keep type-only
+// groups, but do not treat a return type as a second name for a function.
+fn swift_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_type"
+            | "tuple_type"
+            | "function_type"
+            | "array_type"
+            | "dictionary_type"
+            | "optional_type"
+            | "metatype"
+            | "bracket_qualified_type"
+            | "opaque_type"
+            | "existential_type"
+            | "protocol_composition_type"
+            | "type_parameter_pack"
+            | "type_pack_expansion"
+            | "suppressed_constraint"
+    )
 }
