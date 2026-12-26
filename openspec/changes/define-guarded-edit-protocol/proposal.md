@@ -41,8 +41,8 @@ None. This is the first OpenSpec change for the project.
 
 ## Impact
 
-The source build uses one editing protocol. [Read a page](../../../skills/identedit/references/line-editing.md#read-a-page), [reuse a node reference](../../../skills/identedit/references/structural-pipeline.md#reuse-a-reference) or [locate a failed patch](../../../skills/identedit/references/failed-diff-handoff.md). Submit one flag edit or combine [requests](../../../skills/identedit/references/protocol.md#requests) for several files.
+The source build uses one editing protocol. [Read a page](../../../guides/lines.md#read-a-page), [reuse a node reference](../../../guides/syntax.md#reuse-a-reference) or [locate a failed patch](../../../guides/failed-diff.md). Submit one flag edit or combine [requests](../../../skills/identedit/references/requests.md) for several files.
 
-Use `preview` to check a request, `write` to commit it now, or `plan -o PATH` to save a private artifact for [review and application](../../../skills/identedit/references/transactions.md#review-a-batch). Both `write` and `apply` accept `--save-inverse PATH` for [undo](../../../skills/identedit/references/transactions.md#undo-and-redo). Inspect the [outcome and file effects](../../../skills/identedit/references/protocol.md#completion-and-file-effects) before deciding what to do next.
+Use `preview` to check a request, `write` to commit it now, or `plan -o PATH` to save a private artifact for [review and application](../../../guides/plans.md#review-a-batch). Both `write` and `apply` accept `--save-inverse PATH` for [undo](../../../guides/plans.md#undo-and-redo). Inspect the [outcome and file effects](../../../skills/identedit/references/results.md#edit-results) before deciding what to do next.
 
 The [0.10.0 cutover](design.md#migration-plan) replaces the 0.9.0 editing commands, changesets and agent guidance together. There is no compatibility mode. Keep requests to combine or replan work. Installation and release remain separate decisions. [Bundled parsers only](../../specs/edit-execution/spec.md#requirement-run-without-external-grammars) supersedes the original decision to keep grammar installation.

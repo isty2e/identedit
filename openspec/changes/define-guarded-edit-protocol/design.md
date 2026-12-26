@@ -298,7 +298,7 @@ The second command deliberately looks up the path afresh. To edit the version yo
 ]}]}
 ```
 
-Parse the [CLI path expression](../../../skills/identedit/references/config-path-patching.md#path-syntax) once. JSON takes the segments directly: strings are literal keys and nonnegative integers are zero-based sequence indices. No other segment type is valid. This avoids quoting a path expression inside a JSON string. `[]` selects the root (CLI: `--config-path '[]'`), `[""]` an empty key, `[0]` the first element and `["0"]` a numeric-looking key. Reject a missing path, a CLI expression containing nothing but whitespace or a JSON `path` that is not an array. `--kind member --name GLOB` searches the whole file by glob. Use a path or reference for a literal key such as `*`.
+Parse the [CLI path expression](../../../guides/config.md#path-syntax) once. JSON takes the segments directly: strings are literal keys and nonnegative integers are zero-based sequence indices. No other segment type is valid. This avoids quoting a path expression inside a JSON string. `[]` selects the root (CLI: `--config-path '[]'`), `[""]` an empty key, `[0]` the first element and `["0"]` a numeric-looking key. Reject a missing path, a CLI expression containing nothing but whitespace or a JSON `path` that is not an array. `--kind member --name GLOB` searches the whole file by glob. Use a path or reference for a literal key such as `*`.
 
 For an existing setting, its role and shape determine which operations apply: `--replace`, `--delete` or `--append` (`replace`, `delete`, `append` in JSON). Only a path accepts `--replace-or-create` (`replace_or_create`). A separate verb avoids a creation switch on unrelated operations. Supply one encoded value via `--text`, `--text-file` or JSON `text`. For example, `--text '""'` supplies two quote characters, while `--empty-text` supplies no encoded value and fails. Preserve the supplied spelling for the format checks. A reference still needs its own observed base.
 
@@ -407,7 +407,7 @@ Validate [capture references](specs/edit-composition/spec.md#requirement-validat
 
 #### Plan configuration writes by parent
 
-The provider checks each operation on its original occurrence, regardless of address. Keep the [format restrictions](../../../skills/identedit/references/config-path-patching.md#rules) except where this proposal changes them. Check three things separately:
+The provider checks each operation on its original occurrence, regardless of address. Keep the [format restrictions](../../../guides/config.md#rules) except where this proposal changes them. Check three things separately:
 
 1. **Logical target.** Replacing or deleting an entry conflicts with another structural edit of that entry or its descendants, even across sections. Two appends compete for the same sequence tail. Appending and editing an existing element can coexist if their byte claims allow it. Claim the first missing key under the original parent occurrence. The same key in different objects is independent. Two creations of the same missing prefix compete even at different insertion sites.
 2. **Write extent.** Replacing a value claims its representation, deleting an entry claims every part and its assigned separators, and appending claims the insertion site and punctuation. Creating a key claims one insertion gap, including any punctuation and missing parent declarations in the inserted text. Do not treat the reference spans as a list of replacements.
@@ -627,7 +627,7 @@ Give each resolved path one row with `file`, `effect` and [reporting scope](#kee
 
 Even with `--no-diff`, a caller can list the files a commit changed. A changed-files list alone cannot tell whether B received an edit with identical output or only a check once A fills the location list. Keep one row per file. Output grows with the number of files and the lengths of their first spellings. Listing all aliases would also let callers look up a later spelling, but would make the report grow with the number of aliases. Keep that mapping in the plan.
 
-Keep the [existing 16-entry limit](../../../skills/identedit/references/protocol.md#resolved-edit-locations) across the batch for `locations`. Sum the splice counts without materializing every location. Take the prefix in file order, then stored splice order within each file. Report each included splice's half-open input byte span, origin and role, even for ties. The span describes the write, not the selected subject or a diagnostic on the proposed text. Inverses use their own input spans and roles but retain the original edit positions. Neither inversion nor reporting scope depends on which locations fit.
+Keep the [existing 16-entry limit](specs/edit-execution/spec.md#requirement-report-physical-contributions-in-plan-order) across the batch for `locations`. Sum the splice counts without materializing every location. Take the prefix in file order, then stored splice order within each file. Report each included splice's half-open input byte span, origin and role, even for ties. The span describes the write, not the selected subject or a diagnostic on the proposed text. Inverses use their own input spans and roles but retain the original edit positions. Neither inversion nor reporting scope depends on which locations fit.
 
 #### Keep diagnostics independent of commit
 
