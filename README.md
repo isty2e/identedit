@@ -6,7 +6,7 @@ Identedit is a command-line editor for coding agents and scripts. Change a funct
 
 ## Get the CLI
 
-These examples use **Identedit 0.10.1**. Run `identedit --version` to check your installation. Version 0.10.1 accepts tokens from 0.10.0, but 0.10.0 can’t read the shorter tokens that 0.10.1 prints. [Check your scripts before upgrading](guides/migration.md).
+These examples use **Identedit 0.10.1**. Check your installation with `identedit --version`.
 
 **Prebuilt binary.** Look for a `v0.10.1` archive on [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the `.tar.gz` against its matching `.sha256` before extracting `identedit` onto your `PATH`. The archive contains only the executable. If there’s no matching archive, build from source.
 
@@ -22,7 +22,7 @@ Cargo may fetch the pinned [JSON](https://github.com/tree-sitter/tree-sitter-jso
 
 Read the [third-party licenses and notices](THIRD-PARTY-NOTICES.txt) offline with `identedit --notices`.
 
-**Agent setup.** If your agent supports directory skills, copy the entire [`skills/identedit/`](skills/identedit/) directory from the same release tag or checkout as the executable on the agent’s `PATH`. When upgrading, [replace the old directory](guides/migration.md) so obsolete files don’t carry over.
+**Agent setup.** If your agent supports directory skills, install [`skills/identedit/`](skills/identedit/) from the tag or checkout matching its CLI. Replace the whole directory when upgrading.
 
 ## Try a scoped edit
 
@@ -44,7 +44,7 @@ Use `preview` instead of `write` to inspect the change without saving. Add `--di
 ## Choosing how to write
 
 - **Commit now:** `write` takes flags for one edit or a [JSON request](skills/identedit/references/requests.md) for a batch. All positions refer to the originals. No plan or undo file is required.
-- **Guard an earlier read:** `read` returns an eight-digit hex `base` computed from the resolved path and every file byte. Pass it to `write` with `--base` instead of `--current`. Different versions can share a short checksum. Once Identedit accepts the request, it uses the full hash for subsequent checks.
+- **Guard an earlier read:** pass the [`base`](guides/plans.md#what-the-transaction-protects) from `read` to `write` with `--base` instead of `--current`. If it’s stale, read again and confirm the target.
 - **Apply exactly what you reviewed:** `write` after `preview` rereads the request and any `--text-file`. A file version doesn’t freeze the replacement text. [Save and review a batch](guides/plans.md#review-a-batch) with `plan --preview`, then `apply` it with the saved digest.
 - **Undo later:** add [`--save-inverse`](guides/plans.md#undo-and-redo) to `write` or `apply`. Choose new, private plan paths. Plans and receipts can contain deleted text.
 
@@ -61,7 +61,7 @@ Commands print text by default, even in a pipe. Pass `--json` up front for [stru
 
 - **Select a target:** [numbered lines and whole-line moves](guides/lines.md) for UTF-8 text, [syntax nodes and code moves](guides/syntax.md) in [supported languages](guides/languages.md), or [JSON and TOML paths](guides/config.md). For YAML, use syntax nodes or lines.
 - **Recover a failed patch:** [find possible locations](guides/failed-diff.md) and choose which ones to edit.
-- **Write a script:** [build requests and check results](guides/scripting.md), [review plans and undo edits](guides/plans.md), or [migrate older scripts](guides/migration.md).
+- **Write a script:** [build requests and check results](guides/scripting.md), [review plans and undo edits](guides/plans.md), or [migrate from 0.9.0](guides/migration.md).
 
 Use `identedit --help` and `identedit <command> --help` for flag details. The supported interface is the CLI, not a Rust library API.
 

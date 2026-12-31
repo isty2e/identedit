@@ -1,32 +1,21 @@
-# Upgrading Identedit
+# Migrating from Identedit 0.9.0
 
-## From 0.10.0 to 0.10.1
-
-Upgrade commands that consume tokens before those that produce them. Identedit 0.10.1 accepts 0.10.0 tokens unchanged, but 0.10.0 rejects the shorter tokens. If you roll back, run `read` again with 0.10.0. Update scripts that parse the old output.
-
-- `base`, `error.base`, `input_base` and `result_base` now use eight hex digits without `v1:`.
-- Copy the whole node `reference`, such as `92.e13b29d9`, including the number and dot. This applies to ambiguity candidates and move destinations too. Line anchors still use a colon, as in `8:af1349b9`.
-- Flags and JSON still accept `v1:` followed by exactly 64 hex digits for a base, or a node number followed by a dot and exactly 64 lowercase hex digits for a reference. Identedit checks **all 64 digits** of each long token. You can use a long base with a short reference or vice versa.
-- Existing saved plans and inverses keep their full versions. Use all 64 digits of the plan’s own `plan_digest` with `--expect`.
-
-## From 0.9.0 to 0.10.0
-
-**0.10.0 can’t apply 0.9.0 changesets.** Finish pending edits with 0.9.0 or start over with fresh reads after upgrading. Don’t reuse old handles, anchors, hashes or failed-patch handoffs to build new plans.
+**Identedit 0.10 can’t apply 0.9.0 changesets.** Finish pending edits with 0.9.0 or start over with fresh reads after upgrading. Don’t reuse old handles, anchors, hashes or failed-patch handoffs to build new plans.
 
 Upgrade the CLI, scripts and agent skill together:
 
 1. Keep the old binary, scripts and [0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) for rollback.
-2. [Get the 0.10.0 CLI](https://github.com/isty2e/identedit/tree/v0.10.0#get-the-cli) and update your scripts using the table below.
-3. Save any local changes, then replace the entire `skills/identedit/` directory from the matching tag or checkout. Copying over the old skill leaves obsolete files in place. Use the [0.10.0 skill and both of its reference files](https://github.com/isty2e/identedit/tree/v0.10.0/skills/identedit).
-4. Run `identedit --version` in the environment your scripts or agent use. It should print `identedit 0.10.0`.
+2. [Install the CLI](../README.md#get-the-cli) and update your scripts using the table below.
+3. Save any local changes, then replace the entire [skill directory](../skills/identedit/) from the matching tag or checkout.
+4. Check `identedit --version` in the environment your scripts or agent use.
 
 ## Command changes
 
-In 0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. In 0.10.0, commands print text by default. Use `--json` for **output**. Pass requests to `preview`, `write` or `plan` with `--request PATH` or `--request -`. `apply` takes a saved plan and its digest.
+In 0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. In 0.10, commands print text by default. Use `--json` for **output**. Pass requests to `preview`, `write` or `plan` with `--request PATH` or `--request -`. `apply` takes a saved plan and its digest.
 
 If `jq` fails because it received text, the edit may already have committed. [Inspect the targets and plans](plans.md#lost-receipt) before retrying.
 
-| 0.9.0 | 0.10.0 |
+| 0.9.0 | 0.10 |
 | --- | --- |
 | `read FILE` (syntax by default) | `read FILE` now shows numbered lines. For all code nodes, use `read FILE --list --lines 1-` |
 | `read --json` with a query on stdin | Pass files and filters as arguments, e.g. `read FILE --list --kind KIND --json` |
@@ -66,7 +55,7 @@ Saved guarded plans and inverses keep their edits and original parser policy: ev
 
 ## Check both versions
 
-To compare 0.9.0 and 0.10.1, start at the repository root with the 0.10.1 release build at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
+Start at the repository root with the [release build](../README.md#get-the-cli) at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
 
 ```bash
 old=${IDENTEDIT_090:?Set IDENTEDIT_090 to the absolute path of the v0.9.0 executable}

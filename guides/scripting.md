@@ -114,7 +114,7 @@ Suppose entry 0 checks `./b.py` and entry 1 moves a function from `a.py` before 
 - Parser rejects `b.py`: origin names `./b.py` at `/files/0` with `scope: "source"` (first spelling of the shared file).
 - Stale base on entry 2: origin names `b.py` at `/files/2` with `scope: "entry"`. Neither file-level error repeats `error.file`.
 
-A request, replacement file, diff or plan path is not an edit target. Confirm the intended file before reading it. Use `read FILE --base B` to reject a different [file checksum](plans.md#what-the-transaction-protects). A match doesn’t prove the file is unchanged. Without a base you get a fresh observation.
+A request, replacement file, diff or plan path is not an edit target. Confirm the intended file before reading it. Use `read FILE --base B` to reject a different [file checksum](plans.md#what-the-transaction-protects).
 
 ## Inspect hard links
 
