@@ -1,8 +1,8 @@
 # Upgrading Identedit
 
-## From 0.10.0 to this checkout
+## From 0.10.0 to 0.10.1
 
-You can pass 0.10.0 tokens unchanged to this build. The reverse does not work: 0.10.0 cannot read compact tokens. Check `identedit read FILE --base-only` to see which format a binary emits. Update scripts that parse the old output.
+Upgrade commands that consume tokens before those that produce them. Identedit 0.10.1 accepts 0.10.0 tokens unchanged, but 0.10.0 rejects the shorter tokens. If you roll back, run `read` again with 0.10.0. Update scripts that parse the old output.
 
 - `base`, `error.base`, `input_base` and `result_base` now use eight hex digits without `v1:`.
 - Copy the whole node `reference`, such as `92.e13b29d9`, including the number and dot. This applies to ambiguity candidates and move destinations too. Line anchors still use a colon, as in `8:af1349b9`.
@@ -66,7 +66,7 @@ Saved guarded plans and inverses keep their edits and original parser policy: ev
 
 ## Check both versions
 
-Start at the repository root with this checkout’s release build at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
+To compare 0.9.0 and 0.10.1, start at the repository root with the 0.10.1 release build at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
 
 ```bash
 old=${IDENTEDIT_090:?Set IDENTEDIT_090 to the absolute path of the v0.9.0 executable}
@@ -74,7 +74,7 @@ new="$PWD/target/release/identedit"
 [[ "$old" = /* ]] &&
 test "$("$old" --version)" = 'identedit 0.9.0' &&
 "$old" patch --help > /dev/null &&
-test "$("$new" --version)" = 'identedit 0.10.0' &&
+test "$("$new" --version)" = 'identedit 0.10.1' &&
 work=$(mktemp -d "${TMPDIR:-/tmp}/identedit.XXXXXXXX") && cd "$work" &&
 printf '{"port":8000}\n' > settings.json &&
 "$old" patch settings.json --config-path port --set-value 8080 --dry-run --diff &&

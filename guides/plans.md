@@ -87,7 +87,7 @@ For stale **text**, `error.matches_proposed` can tell you whether that file alre
 
 ## What the transaction protects
 
-- `--base` checks the resolved path and all file bytes using eight hex digits, or all 64 for a [legacy token](migration.md#from-0100-to-this-checkout). `--current` skips that comparison. A change since `read` can go undetected if the checksums coincide. Once the request binds, Identedit checks full source hashes, including in saved plans and inverses.
+- `--base` checks the resolved path and all file bytes using eight hex digits, or all 64 for a [legacy token](migration.md#from-0100-to-0101). `--current` skips that comparison. A change since `read` can go undetected if the checksums coincide. Once the request binds, Identedit checks full source hashes, including in saved plans and inverses.
 - Run from the original working directory for relative paths, including undo. Each spelling must resolve to its bound path. Identical bytes at that path can match again. Several spellings of one resolved path can share an entry in the results. Final symlinks and distinct resolved paths to one underlying file in a batch are rejected.
 - `plan`, `preview`, `write` and `apply` require one hard link for each file whose bytes would change, including undo. Reads, checks and unchanged bytes allow shared links. Replacing a file can change its owner, ACL or extended attributes even when the original bytes are restored.
 - `plan --preview` releases shared locks before saving. A commit locks afresh: shared for checks, exclusive with read/write access for text edits, even no-ops. Any replacement requires stable identities for all inputs.

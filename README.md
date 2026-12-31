@@ -6,9 +6,9 @@ Identedit is a command-line editor for coding agents and scripts. Change a funct
 
 ## Get the CLI
 
-This checkout prints eight hex digits for file and node checksums. It still accepts **Identedit 0.10.0** tokens and checks all 64 digits when you supply them. For the published CLI, use the [0.10.0 documentation](https://github.com/isty2e/identedit/tree/v0.10.0). When switching versions, [update the CLI, scripts and skill together](guides/migration.md).
+These examples use **Identedit 0.10.1**. Run `identedit --version` to check your installation. Version 0.10.1 accepts tokens from 0.10.0, but 0.10.0 can’t read the shorter tokens that 0.10.1 prints. [Check your scripts before upgrading](guides/migration.md).
 
-**Prebuilt binary.** Look for a `v0.10.0` archive on [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the `.tar.gz` against its matching `.sha256` before extracting `identedit` onto your `PATH`. The archive contains only the executable. If there’s no matching archive, build from source.
+**Prebuilt binary.** Look for a `v0.10.1` archive on [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the `.tar.gz` against its matching `.sha256` before extracting `identedit` onto your `PATH`. The archive contains only the executable. If there’s no matching archive, build from source.
 
 **Build from source.** With Rust 1.90 or newer, Cargo and a native compiler toolchain, run this from the repository root:
 
