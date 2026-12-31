@@ -48,11 +48,11 @@ jq -e 'select(.status == "committed") | {changed, file_effects, inverse}' result
 
 Check `status`, not `changed`: a [no-op can commit](../skills/identedit/references/results.md#edit-results). A failed `jq` check cannot cancel a commit. Inspect the receipt and files instead of retrying. When comparing `file_effects`, exclude only `input_base` from preview rows and `result_base` from commit rows. Findings can differ if the checker changed.
 
-`--expect` checks the exact plan bytes before decoding or locking. Reformatting changes the digest. For stdin, feed those same bytes to `preview --plan - --expect DIGEST` and `apply - --expect DIGEST`. A digest identifies bytes, not authorship.
+`--expect` takes the full `plan_digest` and checks the exact plan bytes before decoding or locking. Reformatting changes the digest. For stdin, feed those same bytes to `preview --plan - --expect DIGEST` and `apply - --expect DIGEST`. A digest identifies bytes, not authorship.
 
 ## Continue from a file version
 
-Request `--json` up front if a later edit needs the version. Take `file` and `input_base` (preview) or `result_base` (commit) from the same `file_effects` row. `read --base-only` observes the file **now** and can pick up someone else's edit. Never repeat a write to recover a token.
+Request `--json` up front if a later edit needs the `base`. Take `file` and `input_base` (preview) or `result_base` (commit) from the same `file_effects` row. `read --base-only` observes the file **now** and can pick up someone else's edit. Never repeat a write to recover a token.
 
 Reuse `--base` directly only if the target is still valid. An insertion above `port` shifts its line number. Array indices and names can also point to different entries. When unsure, inspect the target under the returned version:
 
@@ -87,6 +87,7 @@ For stale **text**, `error.matches_proposed` can tell you whether that file alre
 
 ## What the transaction protects
 
+- `--base` compares checksums of the resolved path and all file bytes. Different versions can share a short checksum. `--current` skips this check. After the initial lookup, Identedit uses full file hashes, including for saved plans and undo.
 - Run from the original working directory for relative paths, including undo. Each spelling must resolve to its bound path. Identical bytes at that path can match again. Several spellings of one resolved path can share an entry in the results. Final symlinks and distinct resolved paths to one underlying file in a batch are rejected.
 - `plan`, `preview`, `write` and `apply` require one hard link for each file whose bytes would change, including undo. Reads, checks and unchanged bytes allow shared links. Replacing a file can change its owner, ACL or extended attributes even when the original bytes are restored.
 - `plan --preview` releases shared locks before saving. A commit locks afresh: shared for checks, exclusive with read/write access for text edits, even no-ops. Any replacement requires stable identities for all inputs.

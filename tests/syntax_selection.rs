@@ -547,28 +547,44 @@ fn a_move_binds_the_gap_to_its_own_entry_before_parsing_or_publishing() {
     fs::write(from, first).unwrap();
     fs::write(to, second).unwrap();
     let [f, g] = [from, to].map(|p| read_file(p, &["--list", "--kind", "function_definition"]));
-    let request = |guard: &serde_json::Value| {
+    let request = |guard: &serde_json::Value, gap_ref: &serde_json::Value| {
         json!({"version":1,"files":[
         {"file":from,"base":f["base"],"edits":[{"target":{"reference":f["nodes"][0]["reference"]},"op":{
-            "type":"move","destination":1,"gap":{"before":{"reference":g["nodes"][0]["reference"]}},"suffix":"\n"
+            "type":"move","destination":1,"gap":{"before":{"reference":gap_ref}},"suffix":"\n"
         }}]},
         {"file":to,"base":guard,"edits":[]}
     ]}).to_string()
     };
     let args = ["plan", "--json", "--request", "-", "-o", plan];
-    for (bytes, guard, cause) in [
-        (second, json!("current"), "invalid_request"),
-        ("def broken(:", g["base"].clone(), "precondition_failed"),
+    let gap = &g["nodes"][0]["reference"];
+    let (ordinal, checksum) = gap.as_str().unwrap().split_once('.').unwrap();
+    common::assert_short_checksum(checksum);
+    let legacy = common::legacy_python_function(&common::legacy_base(to));
+    let stale = json!(common::changed_last_digit(&legacy));
+    let malformed = json!(format!("{ordinal}.{checksum}{}g", "0".repeat(55)));
+    for (bytes, guard, reference, cause) in [
+        (second, json!("current"), gap, "invalid_request"),
+        (second, g["base"].clone(), &malformed, "invalid_request"),
+        (second, g["base"].clone(), &stale, "invalid_request"),
+        (
+            "def broken(:",
+            g["base"].clone(),
+            gap,
+            "precondition_failed",
+        ),
     ] {
         fs::write(to, bytes).unwrap();
-        let result = failure(run_identedit_with_stdin(&args, &request(&guard)));
+        let result = failure(run_identedit_with_stdin(&args, &request(&guard, reference)));
         assert_eq!(result["error"]["type"], cause);
         assert!(!saved.exists());
         assert_eq!(fs::read_to_string(from).unwrap(), first);
         assert_eq!(fs::read_to_string(to).unwrap(), bytes);
     }
     fs::write(to, second).unwrap();
-    let receipt = success(run_identedit_with_stdin(&args, &request(&g["base"])));
+    let receipt = success(run_identedit_with_stdin(
+        &args,
+        &request(&g["base"], &json!(legacy)),
+    ));
     success(run_identedit(&[
         "apply",
         "--json",

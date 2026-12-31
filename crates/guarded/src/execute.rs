@@ -9,7 +9,7 @@ use staged::{FingerprintIdentity, HeldFile, StagedText, require_identity};
 
 use crate::error::{GuardedFailure, IdenteditError};
 use crate::plan::{FixedPlan, InverseSources, PlanStep, PlannedSource, PublishedPlan, SeenSources};
-use crate::source::{BaseToken, Binding, LiveIdentity, SourceSnapshot};
+use crate::source::{BaseToken, Binding, LiveIdentity, SourceSnapshot, SourceVersion};
 use identedit_common::path::PathValue;
 
 mod observations;
@@ -49,8 +49,8 @@ enum Effect {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ReportedBase {
-    InputBase(String),
-    ResultBase(String),
+    InputBase(BaseToken),
+    ResultBase(BaseToken),
 }
 
 #[derive(Debug, Serialize)]
@@ -155,16 +155,16 @@ impl<'a> CheckedSource<'a> {
 
     fn reported_base(&self, action: &CheckedAction<'_>) -> ReportedBase {
         let CheckedAction::Commit { inverse } = action else {
-            return ReportedBase::InputBase(self.plan.base().to_string());
+            return ReportedBase::InputBase(self.plan.base().token());
         };
         let path = &self.plan.binding().resolved;
         let base = match (self.replacement(), inverse) {
             (None, _) => self.plan.base(),
             // The inverse covers exactly the checked paths and binds each to its output bytes.
             (Some(_), Some((_, plan))) => plan.source(path).base(),
-            (Some(text), None) => BaseToken::for_bytes(path, text.preview.after.as_bytes()),
+            (Some(text), None) => SourceVersion::for_bytes(path, text.preview.after.as_bytes()),
         };
-        ReportedBase::ResultBase(base.to_string())
+        ReportedBase::ResultBase(base.token())
     }
 
     fn file_effect(

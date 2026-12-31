@@ -56,7 +56,7 @@ fn requests(inputs: impl IntoIterator<Item = Value>) -> Result<FixedPlan, Idente
 }
 
 fn entry(file: &Path, edits: Vec<Value>) -> Value {
-    let base = SourceSnapshot::read(file).unwrap().base.to_string();
+    let base = SourceSnapshot::read(file).unwrap().base.token().to_string();
     json!({"file":file, "base":base, "edits":edits})
 }
 
@@ -91,7 +91,7 @@ fn effects_at(report: &Value, key: &str, versions: &[&SourceSnapshot]) -> Value 
     let rows = effects.as_array_mut().unwrap();
     assert_eq!(rows.len(), versions.len());
     for (row, snapshot) in rows.iter_mut().zip(versions) {
-        assert_eq!(row[key], snapshot.base.to_string(), "{row}");
+        assert_eq!(row[key], snapshot.base.token().to_string(), "{row}");
         row.as_object_mut().unwrap().remove(key);
     }
     effects
@@ -276,7 +276,7 @@ fn repeated_entries_keep_the_first_spelling_and_cannot_follow_a_redirect() {
             assert_eq!(
                 receipt["file_effects"],
                 json!([{"file":first,"effect":"different_bytes","scope":"out_of_scope",
-                    "input_base":SourceSnapshot::read(first).unwrap().base.to_string()}])
+                    "input_base":SourceSnapshot::read(first).unwrap().base.token().to_string()}])
             );
             assert_eq!(
                 step.source(&original.binding.resolved).splices()[0].origin(),
@@ -428,7 +428,7 @@ fn reference_at(source: &SourceSnapshot, kind: &str, start: usize) -> String {
         .position(|node| node.subject.kind() == kind && node.spans[0].start == start)
         .unwrap();
     let lines = identedit_common::source_line_spans(source.text().unwrap()).collect::<Vec<_>>();
-    catalog.describe(index, &lines, true).reference
+    catalog.describe(index, &lines, true).reference.to_string()
 }
 
 fn scoped(pattern: &str, replacement: &str) -> Value {
@@ -442,7 +442,7 @@ fn scoped_in(kind: &str, pattern: &str, replacement: &str) -> Value {
 fn plan_requests(original: &SourceSnapshot, edits: &[Value]) -> Result<FixedPlan, IdenteditError> {
     requests(edits.iter().map(|edit| {
         json!([{
-            "file":original.binding.file, "base":original.base.to_string(), "edits":[edit]
+            "file":original.binding.file, "base":original.base.token().to_string(), "edits":[edit]
         }])
     }))
 }
@@ -1175,7 +1175,7 @@ fn saved_plans_can_repair_and_restore_invalid_python() {
         assert_eq!(undo.source(path).splices(), damage.source(path).splices());
         let restored = json!(execute(&repair, Mode::Commit).unwrap());
         let back = &restored["file_effects"][0];
-        assert_eq!(back["result_base"], original.base.to_string());
+        assert_eq!(back["result_base"], original.base.token().to_string());
         assert_eq!(
             back["diagnostics"],
             json!({"status":"checked","total":0,"omitted":0,"entries":[]})

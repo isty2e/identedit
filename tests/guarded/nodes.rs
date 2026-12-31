@@ -465,7 +465,7 @@ fn zero_width_spans_belong_to_one_page_without_inventing_lines() {
 }
 
 #[test]
-fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
+fn a_partial_view_reopens_the_whole_table_with_compact_or_legacy_references() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sections.toml");
     let path = path.to_str().unwrap();
@@ -521,8 +521,33 @@ fn a_partial_view_reopens_the_whole_table_and_rejects_edited_references() {
     );
 
     let token = reference.as_str().unwrap();
+    let (ordinal, checksum) = token.split_once('.').unwrap();
+    crate::common::assert_short_checksum(checksum);
+    let old_base = crate::common::legacy_base(path);
+    let legacy = crate::common::legacy_reference(
+        &old_base,
+        "tree-sitter-toml",
+        1,
+        r#""config",{"type":"config","role":"member","shape":"mapping"},[{"start":0,"end":3},{"start":4,"end":9},{"start":24,"end":29},{"start":30,"end":35}]"#,
+    );
+    let response = crate::common::success(bind(path, &json!(old_base), &json!(legacy)));
+    assert_eq!(response["files"][0], full);
     for changed in [
+        crate::common::changed_last_digit(&legacy),
         format!("{token}0"),
+        format!("{ordinal}.{}", &checksum[..7]),
+        format!("{token}{}", "0".repeat(55)),
+        format!("{legacy}0"),
+        format!("{token}{}g", "0".repeat(55)),
+        format!("{token}{}\u{e9}", "0".repeat(54)),
+        format!("{token}{}A", "0".repeat(55)),
+        format!(
+            "{ordinal}.{:08x}{}",
+            u32::from_str_radix(checksum, 16).unwrap() ^ 1,
+            "0".repeat(56)
+        ),
+        format!("+{legacy}"),
+        format!("0{legacy}"),
         token[1..].to_owned(),
         format!("0{token}"),
     ] {
@@ -656,6 +681,7 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     ]));
     let (base, rows) = crate::common::text_candidates(&message);
     assert_eq!(base, error["base"]);
+    crate::common::assert_short_checksum(base);
     let first_row = listing.lines().nth(1).unwrap();
     assert!(
         first_row.contains("+1 more") && first_row.contains("x.a"),
@@ -669,7 +695,8 @@ fn ambiguous_inline_tables_offer_references_to_exact_noncontiguous_entries() {
     for (candidate, count) in candidates.iter().zip([2, 1]) {
         assert_eq!(candidate["span_count"], count);
         assert_eq!(candidate["subject"]["type"], "config");
-        assert!(candidate["reference"].is_string());
+        let reference = candidate["reference"].as_str().unwrap();
+        crate::common::assert_short_checksum(reference.split_once('.').unwrap().1);
         assert!(candidate.get("spans").is_none());
         assert!(candidate.get("selection").is_none());
     }
@@ -708,6 +735,7 @@ fn a_reference_cannot_borrow_another_version_or_path() {
     let changed = "a = 1\nb = 2\r\n";
     fs::write(a, changed).unwrap();
     rejected(bind(a, &file["base"], reference), "precondition_failed");
+    rejected(bind(a, &file["base"], &json!("bad")), "precondition_failed");
     rejected(
         bind(a, &inspect(a, &["--list"])["base"], reference),
         "invalid_request",

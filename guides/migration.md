@@ -1,21 +1,21 @@
-# Migrating from Identedit 0.9.0 to 0.10.0
+# Migrating from Identedit 0.9.0
 
-**0.10.0 can’t apply 0.9.0 changesets.** Finish pending edits with 0.9.0 or start over with fresh reads after upgrading. Don’t reuse old handles, anchors, hashes or failed-patch handoffs to build new plans.
+**Identedit 0.10 can’t apply 0.9.0 changesets.** Finish pending edits with 0.9.0 or start over with fresh reads after upgrading. Don’t reuse old handles, anchors, hashes or failed-patch handoffs to build new plans.
 
 Upgrade the CLI, scripts and agent skill together:
 
 1. Keep the old binary, scripts and [0.9.0 skill](https://github.com/isty2e/identedit/tree/v0.9.0/skills/identedit) for rollback.
-2. [Get the 0.10.0 CLI](../README.md#get-the-cli) and update your scripts using the table below.
-3. Save any local changes, then replace the entire `skills/identedit/` directory from the matching tag or checkout. Copying over the old skill leaves obsolete files in place. The [0.10.0 skill](../skills/identedit/SKILL.md) needs just two references: [requests](../skills/identedit/references/requests.md) and [results](../skills/identedit/references/results.md).
-4. Run `identedit --version` in the environment your scripts or agent use. It should print `identedit 0.10.0`.
+2. [Install the CLI](../README.md#get-the-cli) and update your scripts using the table below.
+3. Save any local changes, then replace the entire [skill directory](../skills/identedit/) from the matching tag or checkout.
+4. Check `identedit --version` in the environment your scripts or agent use.
 
 ## Command changes
 
-In 0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. In 0.10.0, commands print text by default. Use `--json` for **output**. Pass requests to `preview`, `write` or `plan` with `--request PATH` or `--request -`. `apply` takes a saved plan and its digest.
+In 0.9.0, `edit --json`, `patch --json` and `apply --json` read **input** from stdin. In 0.10, commands print text by default. Use `--json` for **output**. Pass requests to `preview`, `write` or `plan` with `--request PATH` or `--request -`. `apply` takes a saved plan and its digest.
 
 If `jq` fails because it received text, the edit may already have committed. [Inspect the targets and plans](plans.md#lost-receipt) before retrying.
 
-| 0.9.0 | 0.10.0 |
+| 0.9.0 | 0.10 |
 | --- | --- |
 | `read FILE` (syntax by default) | `read FILE` now shows numbered lines. For all code nodes, use `read FILE --list --lines 1-` |
 | `read --json` with a query on stdin | Pass files and filters as arguments, e.g. `read FILE --list --kind KIND --json` |
@@ -55,7 +55,7 @@ Saved guarded plans and inverses keep their edits and original parser policy: ev
 
 ## Check both versions
 
-Start at the repository root with this checkout’s release build at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
+Start at the repository root with the [release build](../README.md#get-the-cli) at `target/release/identedit`. Set `IDENTEDIT_090` to the **absolute path** of a separately unpacked, checksum-verified [v0.9.0 executable](https://github.com/isty2e/identedit/releases/tag/v0.9.0). Run these blocks in one Bash session. Stop if any command fails.
 
 ```bash
 old=${IDENTEDIT_090:?Set IDENTEDIT_090 to the absolute path of the v0.9.0 executable}
@@ -63,7 +63,7 @@ new="$PWD/target/release/identedit"
 [[ "$old" = /* ]] &&
 test "$("$old" --version)" = 'identedit 0.9.0' &&
 "$old" patch --help > /dev/null &&
-test "$("$new" --version)" = 'identedit 0.10.0' &&
+test "$("$new" --version)" = 'identedit 0.10.1' &&
 work=$(mktemp -d "${TMPDIR:-/tmp}/identedit.XXXXXXXX") && cd "$work" &&
 printf '{"port":8000}\n' > settings.json &&
 "$old" patch settings.json --config-path port --set-value 8080 --dry-run --diff &&

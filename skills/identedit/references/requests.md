@@ -19,7 +19,7 @@ This moves `f` from `a.py` to the end of `b.py`, then adds LF. Check that `b.py`
 At least one file per request; all must exist. Supply `file`, `base`, `edits` per entry. Extra, duplicate, null or incompatible fields fail.
 
 - Copy `file` and `base` together from `read --json`, even for aliases. Keep `file` as JSON: string or native object (`{"Unix":[255]}` bytes, `{"Windows":[55296]}` UTF-16 units). Run from the same directory for relative paths.
-- Numeric lines and `reference` require that entry’s observed base. `"current"` accepts fresh selectors, paths, anchors (endpoints only), boundaries and checks. A saved plan freezes even fresh lookups.
+- Numeric lines and `reference` require that entry’s observed `base` from the same read. `"current"` accepts fresh selectors, paths, anchors (endpoints only), boundaries and checks. A saved plan freezes even fresh lookups.
 - `edits: []` adds a check. A file can still receive a move or edits from another entry. Binary files: `read --base-only --json`, checks only.
 
 ## Targets and operations
@@ -34,7 +34,7 @@ Each edit has one `target` and one `op`. Set `op.type` and supply `op.text` as a
 | `{"config_path":{"path":["servers",0,"port"]}}` | JSON/TOML: `replace`, `delete`, `append`, `replace_or_create` |
 
 - Lines: 1-based, inclusive. Copy anchors from `read --show-anchors`. Repeat the endpoint for one line, e.g. `{"lines":[8,8]}`. When replacing or inserting lines, `""` supplies one blank line; a trailing LF, CRLF or CR adds one.
-- A selector’s exact `kind` and `name` glob must match one node file-wide. For `target.reference`, copy the string and file `base` from `read --json` or an ambiguity error. Never target byte offsets. Code: `replace` with `""` removes the selected bytes; insertions require nonempty text.
+- A selector’s exact `kind` and `name` glob must match one node file-wide. For `target.reference`, copy the entire string (e.g. `12.22b4e41a`) and file `base` from `read --json` or an ambiguity error. Never target byte offsets. Code: `replace` with `""` removes the selected bytes; insertions require nonempty text.
 - `{"type":"scoped_regex","pattern":"(old)","replacement":"${1}_new"}` replaces all matches in one code node. Use Rust regex syntax; `$$` inserts `$`. Unknown captures or zero matches reject the batch; empty replacement removes matches.
 
 ## Moves

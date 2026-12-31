@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
+use crate::checksum::{Checksum, ExpectedHash};
 use crate::error::IdenteditError;
 use identedit_common::file::resolve_parent_directory;
 use identedit_common::path::{PathValue, validate_spelling};
@@ -42,12 +43,18 @@ fn windows_duplicate_key(path: &Path, id: (u64, [u8; 16])) -> std::io::Result<Du
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct BaseToken(blake3::Hash);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BaseToken(ExpectedHash);
 
 impl fmt::Display for BaseToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "v1:{}", self.0)
+        self.0.compact().fmt(f)
+    }
+}
+
+impl Serialize for BaseToken {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
@@ -55,15 +62,32 @@ impl std::str::FromStr for BaseToken {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let hash = value
-            .strip_prefix("v1:")
-            .and_then(|hex| blake3::Hash::from_hex(hex).ok());
-        hash.map(Self)
-            .ok_or("Expected a base token from identedit read")
+        let checksum = match value.strip_prefix("v1:") {
+            Some(hex) => ExpectedHash::parse_full(hex),
+            None => ExpectedHash::parse_compact(value),
+        };
+        checksum.map(Self).ok_or(
+            "Expected 8 hex digits or v1: followed by 64 hex digits. Run identedit read again and use the returned base",
+        )
     }
 }
 
-impl BaseToken {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SourceVersion(blake3::Hash);
+
+impl SourceVersion {
+    pub(crate) fn token(self) -> BaseToken {
+        BaseToken(ExpectedHash::Compact(Checksum::of(self.0)))
+    }
+
+    pub(crate) fn matches(self, expected: BaseToken) -> bool {
+        expected.0.matches(self.0)
+    }
+
+    pub(crate) fn reference_input(self) -> String {
+        format!("v1:{}", self.0)
+    }
+
     pub(crate) fn for_bytes(resolved: &Path, bytes: &[u8]) -> Self {
         let mut hash = blake3::Hasher::new_derive_key("identedit source base v1");
         for part in [resolved.as_os_str().as_encoded_bytes(), bytes] {
@@ -303,7 +327,7 @@ impl Binding {
 pub(crate) struct SourceSnapshot {
     pub(crate) binding: Binding,
     pub(crate) bytes: Vec<u8>,
-    pub(crate) base: BaseToken,
+    pub(crate) base: SourceVersion,
 }
 
 impl SourceSnapshot {
@@ -315,7 +339,7 @@ impl SourceSnapshot {
     }
 
     pub(crate) fn from_bytes(binding: Binding, bytes: Vec<u8>) -> Self {
-        let base = BaseToken::for_bytes(&binding.resolved, &bytes);
+        let base = SourceVersion::for_bytes(&binding.resolved, &bytes);
         Self {
             binding,
             bytes,
@@ -329,7 +353,7 @@ impl SourceSnapshot {
     }
 
     pub(crate) fn check(&self, expected: BaseToken) -> Result<(), IdenteditError> {
-        if self.base != expected {
+        if !self.base.matches(expected) {
             return Err(self.binding.version_mismatch());
         }
         Ok(())
@@ -371,14 +395,14 @@ mod tests {
         assert!(
             SourceSnapshot::read(&other)
                 .unwrap()
-                .check(read.base)
+                .check(read.base.token())
                 .is_err()
         );
         fs::write(&file, b"first\nsecond\n\xff").unwrap();
         assert!(
             SourceSnapshot::read(&file)
                 .unwrap()
-                .check(read.base)
+                .check(read.base.token())
                 .is_err()
         );
         fs::remove_file(&file).unwrap();
@@ -386,7 +410,7 @@ mod tests {
         read.binding.recheck().unwrap();
         SourceSnapshot::read(&file)
             .unwrap()
-            .check(read.base)
+            .check(read.base.token())
             .unwrap();
     }
 
@@ -406,7 +430,7 @@ mod tests {
         let read = SourceSnapshot::read(&file).unwrap();
         SourceSnapshot::read(&root.join("one/a"))
             .unwrap()
-            .check(read.base)
+            .check(read.base.token())
             .unwrap();
         fs::remove_file(&alias).unwrap();
         symlink("two/nested", &alias).unwrap();
@@ -414,7 +438,7 @@ mod tests {
         assert!(
             SourceSnapshot::read(&file)
                 .unwrap()
-                .check(read.base)
+                .check(read.base.token())
                 .is_err()
         );
         let leaf = root.join("leaf");

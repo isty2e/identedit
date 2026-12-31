@@ -14,6 +14,12 @@ Let a caller review fixed edits, hand them to another process and reject executi
 - **THEN** `preview --plan PATH` and `apply PATH --expect DIGEST` can still check and use the plan on matching inputs
 - **AND** submitting the plan as another input to `plan` fails
 
+#### Scenario: Request provenance for compact and legacy tokens
+- **WHEN** flag edits use different accepted spellings of the same base or reference and each passes its own full-width check
+- **THEN** the planner hashes the same normalized request, using compact tokens
+- **AND** this normalization SHALL NOT shorten the values used for binding
+- **AND** for `--request`, the planner hashes the original input bytes, including the original token spelling
+
 #### Scenario: Publication conflict
 - **WHEN** the requested output names a target or an existing entry, including an empty file or a dangling symlink
 - **THEN** planning fails without replacing that entry or changing any target
@@ -93,7 +99,11 @@ In every saved binding, including aliases, `file` and `resolved` SHALL end in th
 - **AND** it neither changes targets nor saves an inverse
 
 ### Requirement: Check the location and complete version
-Preview and apply SHALL recheck every spelling against its planned resolved path, the original working directory for relative operands and the exact bytes of each source. They SHALL reject platform-detected duplicate files across distinct source paths and final-component symlinks, including dangling ones. They SHALL distinguish absence from an empty file and SHALL NOT silently redirect a path or refresh a condition.
+Forward and inverse plans SHALL retain each full 32-byte source version. Preview and apply SHALL recheck all 32 bytes, each spelling’s resolved path and the original working directory for relative paths. Reject platform-detected duplicate files across distinct paths and final-component symlinks, including dangling ones. Distinguish absence from an empty file. Never redirect a path or refresh a condition.
+
+#### Scenario: Equal short tokens
+- **WHEN** a planned version and the current version share their first four bytes but differ elsewhere
+- **THEN** preview and apply reject the plan without changing any file
 
 #### Scenario: Equal bytes in two checkouts
 - **WHEN** a relative operand is used from a different working directory containing an identical file
@@ -113,7 +123,7 @@ Preview and apply SHALL recheck every spelling against its planned resolved path
 - **THEN** apply rejects the entire plan without recreating the source or following it to the new path
 
 ### Requirement: Identify the reviewed artifact
-`apply PATH --expect DIGEST` SHALL require the digest for every saved plan, including stdin, undo and redo. `preview --plan PATH` SHALL accept an optional `--expect`. Both SHALL compare any expected digest with the exact buffer they decode, before decoding or accessing targets. A mismatch, unsupported format, malformed or inconsistent plan SHALL fail without writing.
+`plan_digest` SHALL report all 64 lowercase hexadecimal digits of the BLAKE3 digest of the saved bytes. `apply PATH --expect DIGEST` SHALL require all 64 digits for every saved plan, including stdin, undo and redo. `preview --plan PATH` SHALL accept an optional `--expect`. Both SHALL compare any expected digest with the exact buffer they decode, before decoding or accessing targets. A mismatch, unsupported format, malformed or inconsistent plan SHALL fail without writing.
 
 #### Scenario: No expected digest
 - **WHEN** the caller runs `apply -` without `--expect`, or supplies a malformed digest

@@ -59,6 +59,52 @@ pub fn failure(output: Output) -> Value {
     response
 }
 
+pub fn assert_short_checksum(token: &str) {
+    assert_eq!(token.len(), 8, "{token}");
+    assert!(
+        token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
+        "{token}"
+    );
+}
+
+// Reproduce the 0.10.0 wire values for fixtures whose temporary path changes every run.
+pub fn legacy_base(file: &str) -> String {
+    let path = std::fs::canonicalize(file).unwrap();
+    let bytes = std::fs::read(file).unwrap();
+    let mut hash = blake3::Hasher::new_derive_key("identedit source base v1");
+    for part in [path.as_os_str().as_encoded_bytes(), &bytes] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    format!("v1:{}", hash.finalize())
+}
+
+pub fn legacy_reference(base: &str, provider: &str, index: usize, fields: &str) -> String {
+    let mut hash = blake3::Hasher::new_derive_key("identedit structural selection v2");
+    serde_json::to_writer(&mut hash, &(base, provider)).unwrap();
+    hash.update(format!("[{index},{fields}]").as_bytes());
+    format!("{index}.{}", hash.finalize())
+}
+
+pub fn legacy_python_function(base: &str) -> String {
+    // First function in a file containing only "def f(): pass\n" (or "def g(): pass\n").
+    legacy_reference(
+        base,
+        "tree-sitter-python",
+        1,
+        r#""syntax",{"type":"syntax","kind":"function_definition"},[{"start":0,"end":13}]"#,
+    )
+}
+
+pub fn changed_last_digit(token: &str) -> String {
+    let mut changed = token.to_owned();
+    let last = changed.pop().unwrap();
+    changed.push(if last == '0' { '1' } else { '0' });
+    changed
+}
+
 pub fn effects_without_base(receipt: &Value) -> Value {
     let (key, other) = match receipt["status"].as_str() {
         Some("preview") => ("input_base", "result_base"),
@@ -67,7 +113,8 @@ pub fn effects_without_base(receipt: &Value) -> Value {
     };
     let mut rows = receipt["file_effects"].clone();
     for row in rows.as_array_mut().unwrap() {
-        assert!(row[key].is_string() && row.get(other).is_none(), "{row}");
+        assert_short_checksum(row[key].as_str().unwrap());
+        assert!(row.get(other).is_none(), "{row}");
         row.as_object_mut().unwrap().remove(key);
     }
     rows

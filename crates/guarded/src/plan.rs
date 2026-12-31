@@ -8,7 +8,7 @@ use super::compose::{BoundEdits, Fragments};
 use super::invalid;
 pub(crate) use super::request::Origin;
 use super::request::{Base, EditPosition, FilePosition, FileScope, Input, InputSummary, TextEdit};
-use super::source::{BaseToken, Binding, DuplicateKey, SourceSnapshot};
+use super::source::{Binding, DuplicateKey, SourceSnapshot, SourceVersion};
 use crate::error::IdenteditError;
 use crate::provider::ReportScope;
 use identedit_common::Span;
@@ -124,7 +124,7 @@ impl Operand {
 pub(crate) struct PlannedSource {
     first: Operand,
     aliases: Vec<Operand>,
-    base: BaseToken,
+    base: SourceVersion,
     action: Action,
 }
 
@@ -204,7 +204,7 @@ impl FixedPlan {
                     }
                 };
                 if let Base::Observed(expected) = file.base
-                    && group.original.base != expected
+                    && !group.original.base.matches(expected)
                 {
                     return Err(operand
                         .binding
@@ -298,7 +298,7 @@ impl PlannedSource {
         &self.first.binding
     }
 
-    pub(crate) fn base(&self) -> BaseToken {
+    pub(crate) fn base(&self) -> SourceVersion {
         self.base
     }
 
@@ -357,7 +357,7 @@ impl PlannedSource {
         let (base, action) = match &output {
             None => (self.base, Action::Check),
             Some(output) => (
-                BaseToken::for_bytes(&self.binding().resolved, output.as_bytes()),
+                SourceVersion::for_bytes(&self.binding().resolved, output.as_bytes()),
                 Action::Text {
                     splices,
                     reporting: self.reporting(),

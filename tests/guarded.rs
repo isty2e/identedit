@@ -38,7 +38,7 @@ fn windows_keep_original_numbers_whitespace_and_full_file_bases() {
     assert_eq!(files.len(), 2);
     for (i, file) in files.iter().enumerate() {
         assert_eq!(file["file"], paths[i]);
-        assert!(file["base"].is_string());
+        common::assert_short_checksum(file["base"].as_str().unwrap());
         assert_eq!(file["base"], base["files"][i]["base"]);
         assert!(file.get("anchors").is_none());
     }
@@ -64,6 +64,81 @@ fn windows_keep_original_numbers_whitespace_and_full_file_bases() {
     let display = String::from_utf8(output.stdout).unwrap();
     assert!(display.contains(files[0]["base"].as_str().unwrap()));
     assert!(display.contains("2|\tfirst \n3|\n4|third\n"));
+}
+
+#[test]
+fn bases_check_every_supplied_digit_and_return_compact_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let file = path.to_str().unwrap();
+    fs::write(file, "original").unwrap();
+    let page = read(&[file]);
+    let token = page["files"][0]["base"].as_str().unwrap();
+    let edit = json!({"target":{"lines":[1,1]},"op":{"type":"delete"}});
+    let old = common::legacy_base(file);
+    let legacy = old.strip_prefix("v1:").unwrap();
+    assert_eq!(token, &legacy[..8]);
+    for bad in [
+        token[..7].to_owned(),
+        format!("{token}0"),
+        format!("v1:{token}"),
+        format!("v1:{}", &legacy[..63]),
+        format!("v1:{legacy}0"),
+        format!("v1:{}g", &legacy[..63]),
+        format!("v2:{legacy}"),
+        legacy.to_owned(),
+        "+1234567".into(),
+        "0123456g".into(),
+        format!(" {token}"),
+    ] {
+        let error =
+            rejected(json!({"version":1,"files":[{"file":file,"base":bad,"edits":[edit]}]}));
+        assert_eq!(error["type"], "invalid_request", "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("identedit read"),
+            "{error}"
+        );
+        let flags = run_identedit(&["write", file, "--base", &bad, "--lines", "1", "--delete"]);
+        assert_eq!(flags.status.code(), Some(2), "{flags:?}");
+        assert!(
+            String::from_utf8(flags.stderr)
+                .unwrap()
+                .contains("identedit read")
+        );
+        assert_eq!(fs::read(file).unwrap(), b"original");
+    }
+    let upper = read(&[file, "--base", &token.to_ascii_uppercase()]);
+    assert_eq!(upper, page);
+    let upper_old = format!("v1:{}", legacy.to_ascii_uppercase());
+    assert_eq!(read(&[file, "--base", &upper_old]), page);
+
+    for stale in [
+        common::changed_last_digit(token),
+        common::changed_last_digit(&old),
+    ] {
+        let error = common::failure(run_identedit(&["read", file, "--json", "--base", &stale]));
+        assert_eq!(error["error"]["type"], "precondition_failed");
+        let error = rejected(json!({"version":1,"files":[
+            {"file":file,"base":token,"edits":[edit]},
+            {"file":file,"base":stale,"edits":[]}
+        ]}));
+        assert_eq!(error["type"], "precondition_failed");
+        assert_eq!(error["origins"][0]["pointer"], "/files/1");
+        assert_eq!(fs::read(file).unwrap(), b"original");
+    }
+
+    let receipt = write_json(&json!({"version":1,"files":[
+        {"file":file,"base":old,"edits":[edit]},
+        {"file":file,"base":token,"edits":[]}
+    ]}));
+    assert_eq!(fs::read(file).unwrap(), b"");
+    assert_eq!(
+        receipt["file_effects"][0]["result_base"],
+        read(&[file])["files"][0]["base"]
+    );
 }
 
 #[test]
@@ -517,6 +592,15 @@ fn current_moves_the_new_interior_only_if_all_three_anchors_match() {
         ]}]})
     };
     let current = request(&json!("current"));
+    let mut long_anchor = current.clone();
+    let extended = format!("{}{}", anchors[4].as_str().unwrap(), "0".repeat(56));
+    long_anchor["files"][0]["edits"][0]["op"]["gap"]["after"]["anchors"] =
+        json!([extended, extended]);
+    assert_eq!(rejected(long_anchor)["type"], "invalid_request");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "one\nold\nthree\nfour\nfive"
+    );
     for changed in [
         "x\nnew\nthree\nfour\nfive",
         "one\nnew\nx\nfour\nfive",

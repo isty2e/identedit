@@ -24,8 +24,9 @@ A batch SHALL target existing files only. It SHALL check them or edit their cont
 - **AND** a `class_definition` query for `B` cannot use the pending rename to find a target
 
 #### Scenario: One stale contributor
-- **WHEN** two requests for the same file supply incompatible versions, even if one only checks the file
+- **WHEN** one entry supplies a matching compact base and another entry for the same file supplies a [full base](../source-references/spec.md#requirement-versioned-references) that differs only in the last digit, even if it only checks the file
 - **THEN** the batch fails without publishing a plan or changing targets
+- **AND** matching compact and full bases for the same file satisfy both checks
 
 ### Requirement: Give each flag edit one target and one operation
 Flag edits SHALL name one file, `--base TOKEN` or `--current`, one target and one operation. The operation SHALL be `--replace`, `--delete`, `--insert-before`, `--insert-after`, `--insert`, `--append`, `--replace-or-create`, `--scoped-regex PATTERN`, `--move-before LINE` or `--move-after LINE`. Flags and JSON SHALL share operation rules. Only deletion and moves lack a body. `--request PATH` SHALL accept one or more inputs in argument order and exclude flag edits.
@@ -500,7 +501,7 @@ A text move SHALL name an original line range or code node and a gap in an exist
 #### Scenario: Destination has no local edits
 - **WHEN** a node moves from `a.py` to the end of `b.py` and the destination entry has `edits: []`
 - **THEN** the plan includes both the removal and the insertion, each guarded by its own file version
-- **AND** if the destination version is stale, neither leg executes
+- **AND** neither leg executes if the supplied destination checksum mismatches at binding or the full destination version differs from the plan at preflight
 
 #### Scenario: Combine two requests with local references
 - **WHEN** two requests each refer to file entry 1 in their own `files` array

@@ -1,5 +1,38 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn version_0_10_0_tokens_and_plan_still_select_and_replace_the_original_node() {
+    use crate::nodes::{Address, ParsedSource};
+
+    // Captured together from 0.10.0 read and plan. Use the recorded path in memory only.
+    let base = "v1:83cb06b533bd41f202e9b2984e5a9c51597edcec7cf1c148999af55ac3b7893c";
+    let reference = "1.966d6397e263e70e0779f0465e0e75cb164eab7b32b222061eb0713423b4bb3d";
+    let digest = "74fea73c9b23c1817b246bf92041d9c8a1b45e464209dbe8db6486dd464d0110";
+    let saved = LoadedPlan::decode(
+        include_bytes!("plan-0.10.0.json"),
+        Some(blake3::Hash::from_hex(digest).unwrap()),
+    )
+    .unwrap();
+    let source = saved.plan.sources().next().unwrap();
+    let original =
+        SourceSnapshot::from_bytes(source.binding().clone(), b"def f(): return 1\n".to_vec());
+    original.check(base.parse().unwrap()).unwrap();
+    let parsed = ParsedSource::parse(&original).unwrap();
+    let catalog = parsed.catalog().unwrap();
+    let index = catalog
+        .index(&Address::Reference(reference.to_owned().into()))
+        .unwrap();
+    assert_eq!(
+        catalog.occurrences.nodes[index].spans,
+        [source.splices()[0].span]
+    );
+    assert_eq!(
+        source.materialize(&original, None).unwrap().as_deref(),
+        Some("def f(): return 2\n")
+    );
+}
+
 #[test]
 fn saved_plan_retains_origins_and_utf8_byte_spans() {
     let dir = tempfile::tempdir().unwrap();

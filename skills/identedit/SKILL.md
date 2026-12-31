@@ -9,7 +9,7 @@ description: "Use for version-checked edits, batches within or across files, JSO
 
 ## Edit existing files
 
-Check line 2. Replace A with the token after `base=`. It binds the resolved path and every byte.
+Check line 2. Replace A with the exact value after `base=`.
 
 ```sh
 identedit read client.py --lines 1-8
@@ -38,7 +38,7 @@ For other batches and cross-file moves, see [requests](references/requests.md).
 
 - Lines: `--lines 8-12` includes both ends. Numeric edits require `--base`.
 - JSON/TOML: `--config-path server.timeout --replace --text 30` writes a number; `--text '"30"'` a string. `'["editor.tabSize"]'` targets one key, `editor.tabSize` nested keys. `--replace-or-create` only if creation is intended. YAML: use nodes or lines.
-- Code: `read FILE --list --lines N --context 0 --json`. Inspect source and ranges. Use file `base` and chosen `reference` as `--base B --ref R`. Ambiguous `--kind K --name GLOB`? Use the error’s base and candidate refs. If unsure or the base changed, inspect `read FILE --base B --lines L-M` first.
+- Code: `read FILE --list --lines N --context 0 --json`. Inspect source and ranges. Copy `base` and the chosen `reference` from the same read into `--base B --ref R`. Ambiguous `--kind K --name GLOB`? Use the error’s base and candidate refs. If unsure or the base changed, inspect `read FILE --base B --lines L-M` first.
   - `--name` and `selector.name` are globs even in quotes: `[Symbol.iterator]` can select `t`. Any matching name selects the whole node, not necessarily a definition (Dart: sometimes just a signature). Names can be absent (Elixir, C/C++). `.h` prefers C++ if both parse. For unsupported syntax (e.g. Haskell Arrows), inspect numbered lines.
   - Nodes can exclude decorators, `export` and indentation. No separators or indentation inferred. If spaces precede `def`, start at `def`; indent later lines fully. Use whole lines to move surrounding text too.
   - `--scoped-regex` includes comments and strings. Quote replacements like `'${1}_new'`; unmatched groups expand to empty.
@@ -46,7 +46,7 @@ For other batches and cross-file moves, see [requests](references/requests.md).
 
 ## Review and recover
 
-`write` after `preview` rereads inputs, including `--text-file`. To freeze edits, `plan --preview -o PLAN`, review, then `apply PLAN --expect DIGEST` with the full `plan_digest` from that successful save. Use new private plan paths.
+`write` after `preview` rereads inputs, including `--text-file`. To freeze edits, `plan --preview -o PLAN`, review, then `apply PLAN --expect DIGEST` with the `plan_digest` from that successful save. Use new private plan paths.
 
 For undo add `--save-inverse UNDO` to `write` or `apply`. Take D from `inverse:` (`inverse.plan_digest` in JSON), not the applied plan: `preview --plan UNDO --expect D`, review, then `apply UNDO --expect D` only if intended.
 

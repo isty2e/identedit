@@ -42,7 +42,7 @@ model {
         - `originalIdentity: Known(LiveIdentity) | Unavailable`
         - `action: CheckOnly | Text(originalBytes, proposedBytes, originalPermissions, diffPath?)`
 
-        Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the base token in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still require diagnostics.
+        Preview and check-only sources need only shared read access. For a check, release the byte buffer after verifying the full source version in the plan. Text commits take an exclusive lock before comparing bytes, even if the edits cancel. Never upgrade a lock. Hold all source locks, including checks, through commit or recovery. Unchanged text can still require diagnostics.
 
         Borrow all operand spellings from the admitted plan. A duplicate key is not a live identity. A reserved Windows file ID gives no evidence that a path still names the locked object. Report a failing spelling as supplied and stale bytes with path-bound source tokens.
       """
