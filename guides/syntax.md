@@ -28,7 +28,7 @@ Each file has one `base`, `total` line count, `nodes` and shared `windows`. A si
 
 ## Reuse a reference
 
-Pass `--json` on a successful read to get each hit's `reference` and the file's `base`. `subject.type` is `syntax` or `config`.
+Pass `--json` to get each hit’s `reference` (for example, `12.22b4e41a`) and the file’s eight-digit hex `base`. Copy the reference exactly. The number is the node’s position in the full traversal, not its row on the page. The suffix is a separate checksum computed using the full file version. `subject.type` is `syntax` or `config`.
 
 Lists and ambiguous kind/name candidates give `span_count` instead of `spans`. A single lookup (`identedit read FILE --base B --ref R --json`) gives every span, even on a partial page. Ranges use absolute byte offsets `[start, end)` in source order. Never pass them back as a target.
 

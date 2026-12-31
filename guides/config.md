@@ -10,7 +10,7 @@ identedit write "$work/app.json" --current --config-path 'services[0]["sidecar.p
   --replace --text 9090
 ```
 
-Use `--base TOKEN` instead of `--current` to pin the observed version, or a [reference with its base](syntax.md#reuse-a-reference) for an exact entry. Use `--replace` for an existing value. Use `--config-path` with `--replace-or-create` only if a missing key should be created: `editor.tabSize` can create a nested setting while leaving a literal `"editor.tabSize"` key untouched.
+Use `--base TOKEN` instead of `--current` to check the [eight-digit file checksum](plans.md#what-the-transaction-protects). To select a particular entry, use a [reference with its base](syntax.md#reuse-a-reference). Use `--replace` for an existing value. Use `--config-path` with `--replace-or-create` only if a missing key should be created: `editor.tabSize` can create a nested setting while leaving a literal `"editor.tabSize"` key untouched.
 
 ## List entries
 

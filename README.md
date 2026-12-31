@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/isty2e/identedit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/isty2e/identedit/actions/workflows/ci.yml)
 
-Identedit is a command-line editor for coding agents and scripts. Change a function, a range of lines and a setting in one batch, even across files. Pass the file versions you read and Identedit refuses the batch if any resolved path or file content no longer matches.
+Identedit is a command-line editor for coding agents and scripts. Change a function, a range of lines and a setting in one batch, even across files. Pass the checksums from `read` and Identedit refuses the batch if any file’s checksum differs.
 
 ## Get the CLI
 
-These examples use **Identedit 0.10.0**. Run `identedit --version` to check your installation. For the 0.9.0 release, see the [earlier `patch` examples](https://github.com/isty2e/identedit/tree/v0.9.0) or [upgrade the CLI, scripts and agent skill together](guides/migration.md).
+This checkout prints eight hex digits for file and node checksums. It still accepts **Identedit 0.10.0** tokens and checks all 64 digits when you supply them. For the published CLI, use the [0.10.0 documentation](https://github.com/isty2e/identedit/tree/v0.10.0). When switching versions, [update the CLI, scripts and skill together](guides/migration.md).
 
 **Prebuilt binary.** Look for a `v0.10.0` archive on [GitHub Releases](https://github.com/isty2e/identedit/releases) for Linux (GNU) or macOS on x86-64 or ARM64. Verify the `.tar.gz` against its matching `.sha256` before extracting `identedit` onto your `PATH`. The archive contains only the executable. If there’s no matching archive, build from source.
 
@@ -44,7 +44,7 @@ Use `preview` instead of `write` to inspect the change without saving. Add `--di
 ## Choosing how to write
 
 - **Commit now:** `write` takes flags for one edit or a [JSON request](skills/identedit/references/requests.md) for a batch. All positions refer to the originals. No plan or undo file is required.
-- **Guard an earlier read:** `read` prints a `base` covering the resolved path and every byte. Pass it to `write` with `--base` instead of `--current`. If the file changed, read again and confirm the target.
+- **Guard an earlier read:** `read` returns an eight-digit hex `base` computed from the resolved path and every file byte. Pass it to `write` with `--base` instead of `--current`. Different versions can share a short checksum. Once Identedit accepts the request, it uses the full hash for subsequent checks.
 - **Apply exactly what you reviewed:** `write` after `preview` rereads the request and any `--text-file`. A file version doesn’t freeze the replacement text. [Save and review a batch](guides/plans.md#review-a-batch) with `plan --preview`, then `apply` it with the saved digest.
 - **Undo later:** add [`--save-inverse`](guides/plans.md#undo-and-redo) to `write` or `apply`. Choose new, private plan paths. Plans and receipts can contain deleted text.
 

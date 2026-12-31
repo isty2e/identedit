@@ -6,7 +6,7 @@ Use line edits for whole rows including indentation. Use a [code reference](synt
 
 `read FILE...` numbers lines from 1 per file. `--lines 8` picks one line, `--lines 8-15` an inclusive range, and `--lines 8-` through EOF. Reads clip at EOF; edits require both ends to exist and reject open ranges.
 
-In JSON, each `files` entry reports `file`, `base`, `total`, `first`, and `lines`. `lines[i]` has line number `first + i` without its terminator. An empty page sets `first: null`; `total: 0` means an empty file. Pass `--base TOKEN` on a later single-file read to reject stale continuations.
+In JSON, each `files` entry reports `file`, `base`, `total`, `first`, and `lines`. `lines[i]` has line number `first + i` without its terminator. An empty page sets `first: null`; `total: 0` means an empty file. Pass `--base TOKEN` on a later single-file read to reject a different checksum. The eight hex digits cover the resolved path and the whole file, including line endings. Different versions can share a checksum.
 
 Run both previews in the same Bash session with `jq`. Stop if a command fails. The first preview replaces the first two lines, leaving `c` as the second line.
 

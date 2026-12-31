@@ -21,13 +21,13 @@ Check Identedit’s exit code **before** parsing, not just the last pipeline sta
 
 Read top-level `status` on exit 0:
 
-- `planned`: `output` and `plan_digest` identify a saved plan (BLAKE3 of exact bytes). Only `plan --preview` adds preview effects and `would_change`, without `source`.
+- `planned`: `output` and `plan_digest` identify a saved plan (64 hex digits, BLAKE3 of exact bytes). Only `plan --preview` adds preview effects and `would_change`, without `source`.
 - `preview`: `would_change` and `source` (`request` or `plan`; only the latter has `plan_digest`). No commit.
 - `committed`: `write` or `apply` succeeded, even if `changed: false`. `apply` includes the consumed `plan_digest`. With `--save-inverse`, keep `inverse.output` and **`inverse.plan_digest`** for undo.
 
 Previews and commits give one `file_effects` row per resolved path in lock order. Match `file` by its first supplied spelling, not request index. `checked_files` counts all rows. `change_count` counts `effect: "different_bytes"`. `same_bytes` means identical output, `check_only` no edit or incoming move.
 
-Each row carries `input_base` on preview (original, never proposal) or `result_base` on commit (installed or verified bytes), even with `--no-diff`. A version binds resolved path and bytes, not a position or edit history. If a target may have shifted, inspect it with `read FILE --base B` before continuing.
+Each row carries `input_base` on preview (original, never proposal) or `result_base` on commit (installed or verified bytes), even with `--no-diff`. Both use the same eight hex digits as `base` for that path and content. Different versions can share a checksum. After binding, Identedit uses full hashes for file checks, including undo. If a target may have shifted, inspect it with `read FILE --base B` before continuing.
 
 ### Syntax diagnostics
 
