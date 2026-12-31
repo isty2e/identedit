@@ -20,7 +20,6 @@ At least one file per request; all must exist. Supply `file`, `base`, `edits` pe
 
 - Copy `file` and `base` together from `read --json`, even for aliases. Keep `file` as JSON: string or native object (`{"Unix":[255]}` bytes, `{"Windows":[55296]}` UTF-16 units). Run from the same directory for relative paths.
 - Numeric lines and `reference` require that entry’s observed `base` from the same read. `"current"` accepts fresh selectors, paths, anchors (endpoints only), boundaries and checks. A saved plan freezes even fresh lookups.
-- Pass 0.10.0 tokens intact: `v1:` plus 64 hex digits for `base`, or a node number, dot and 64 lowercase hex digits for `reference`. All 64 digits must match. Line anchors still require exactly eight.
 - `edits: []` adds a check. A file can still receive a move or edits from another entry. Binary files: `read --base-only --json`, checks only.
 
 ## Targets and operations
