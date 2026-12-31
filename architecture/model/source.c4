@@ -34,17 +34,18 @@ model {
         - `file: PathValue`
         - `resolved: ResolvedPath`
         - `bytes: Bytes`
+        - `base: SourceVersion` (full 32-byte hash)
 
-        Return the operand spelling with the base in every successful read view and on ambiguous kind/name lookups. Callers can copy both values into [[requests.file]]. The resolved path distinguishes identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
+        Return the operand spelling with the base in every successful read view and on ambiguous kind/name lookups. Callers can copy both values into [[requests.file]]. The version includes the resolved path even for identical files. The bytes include BOMs, line endings and undisplayed text. This is one observation, not a reservation.
       """
     }
 
     token = exchange "BaseToken" {
       summary "opaque version of path + entire file"
       description """
-        - `value: OpaqueToken`
+        - `value: 8 lowercase hex digits`
 
-        Derive from a domain tag, a length-delimited resolved path and all original bytes using BLAKE3. A token for another path fails even if the bytes match. Unlike a plan digest, it identifies a source version.
+        Compute the full BLAKE3 version from the domain tag, length-delimited resolved path and all original bytes. Expose its first eight hex digits. Distinct versions can share a compact token. For input, `BaseToken` retains the supplied width as `ExpectedHash`: compare eight digits for compact input and all 64 for a `v1:` base. After binding, [[plans.file]] retains the full version for every recheck.
       """
     }
 
@@ -98,7 +99,7 @@ model {
         - `subject: Syntax(NodeKind) | Config(role, shape)`
         - `role = Member | Element | Root`
         - `shape = Scalar | Mapping | Sequence`
-        - `NodeRef = OpaqueString`
+        - `NodeRef = decimal ordinal + \".\" + 8 lowercase hex digits`
 
         Use one half-open byte span for syntax, including YAML. Keep JSON and TOML configuration ranges in source order. For TOML tables and arrays of tables, keep adjacent headers and assignments separate. Skip unrelated declarations, standalone comments and blank lines between parts.
 
@@ -106,7 +107,7 @@ model {
 
         Return the string with the subject. `subject.type` distinguishes syntax from configuration. Only the string goes back to [[composition.selection]] under the original base. The same reference can select a parent of a dotted key in a fresh process, even when another parent has identical spans and role.
 
-        `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` binds the base, provider, full traversal ordinal, selection kind, subject and all ordered spans. The ordinal locates the only possible match. Recompute and compare the entire token before using it. Changing the page or filter cannot change the token.
+        `crates/guarded/src/structure.rs` collects occurrences before filtering. `OccurrenceScope` in `crates/guarded/src/nodes.rs` computes the digest from the full source version, provider, traversal ordinal, selection kind, subject and all ordered spans. The ordinal locates the only possible match. `ExpectedHash` checks all 8 or 64 lowercase hex digits supplied after the dot, independently of the base width. Changing the page or filter cannot change the token.
       """
     }
 

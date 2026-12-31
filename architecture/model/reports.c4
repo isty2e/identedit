@@ -29,7 +29,7 @@ model {
       summary "per-file effects · versions · syntax diagnostics"
       description """
         - `files: NonEmptyMap<ResolvedPath, FileFacts>`
-        - `FileFacts = { file: Operand, version: BaseToken, action: Check | Text(before, after, Reporting) }`
+        - `FileFacts = { file: Operand, version: SourceVersion, action: Check | Text(before, after, Reporting) }`
         - `Reporting = OutOfScope | Structural(Policy, Diagnostics)`
         - `Diagnostics = Unavailable(reason) | Checked(Bounded<Finding>)`
 
@@ -60,7 +60,7 @@ model {
       description """
         - `file_effects: NonEmpty<FileRow>`
         - `FileRow = { file: Operand, effect: check_only | same_bytes | different_bytes, scope: out_of_scope | structural }` plus exactly one version field.
-        - Preview: `input_base`. Committed write or apply (including undo): `result_base`. Both use the file token accepted by `--base`.
+        - Preview: `input_base`. Committed write or apply (including undo): `result_base`. Both expose only the eight-digit [[source.token]] accepted by `--base`.
         - Checks always have `out_of_scope`. Only `structural` rows carry `provider`, `grammar` and `diagnostics` (see [[reports.coverage]]).
         - `checked_files: Count`
         - `change_count: Count`

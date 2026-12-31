@@ -1,12 +1,13 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
-use super::source::{BaseToken, SourceSnapshot};
+use super::source::{BaseToken, SourceSnapshot, SourceVersion};
+use crate::checksum::{Checksum, ExpectedHash};
 use crate::config::path::{PathToken, parse_config_path, path_tokens_display};
 use crate::error::IdenteditError;
 use crate::structure::{Names, Occurrence, Occurrences, Shape, Subject};
@@ -16,7 +17,7 @@ use identedit_common::provider::Provider;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Header {
-    pub(crate) reference: String,
+    pub(crate) reference: NodeReference,
     subject: Subject,
     #[serde(flatten)]
     names: Names,
@@ -128,7 +129,7 @@ fn first_range(lines: &[Span], span: &Span) -> [Position; 2] {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Candidates {
-    base: String,
+    base: BaseToken,
     candidates: Vec<Header>,
     candidate_summary: CandidateSummary,
 }
@@ -177,7 +178,7 @@ pub(crate) enum Scope {
 #[derive(Debug)]
 pub(crate) enum Address {
     ConfigPath(ConfigPath),
-    Reference(String),
+    Reference(ReferenceInput),
     Selector { kind: String, name: Pattern },
 }
 
@@ -316,6 +317,55 @@ impl<'a> ParsedSource<'a> {
 // It identifies the only possible match without hashing the tree for every edit.
 struct OccurrenceScope(blake3::Hasher);
 
+#[derive(Debug)]
+pub(crate) struct NodeReference {
+    index: usize,
+    expected: ExpectedHash,
+}
+
+impl NodeReference {
+    fn parse(value: &str) -> Option<Self> {
+        let (ordinal, hex) = value.split_once('.')?;
+        let index = ordinal.parse::<usize>().ok()?;
+        if ordinal != index.to_string() || hex.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        let expected =
+            ExpectedHash::parse_compact(hex).or_else(|| ExpectedHash::parse_full(hex))?;
+        Some(Self { index, expected })
+    }
+}
+
+impl fmt::Display for NodeReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.index, self.expected.compact())
+    }
+}
+
+impl Serialize for NodeReference {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+// Normalize before hashing flag requests, but report malformed references only
+// at binding so a stale base still takes precedence.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, from = "String")]
+pub(crate) enum ReferenceInput {
+    Parsed(NodeReference),
+    Malformed(String),
+}
+
+impl From<String> for ReferenceInput {
+    fn from(value: String) -> Self {
+        match NodeReference::parse(&value) {
+            Some(reference) => Self::Parsed(reference),
+            None => Self::Malformed(value),
+        }
+    }
+}
+
 fn selection(node: &Occurrence) -> &'static str {
     match node.subject {
         Subject::Syntax { .. } => "syntax",
@@ -324,34 +374,41 @@ fn selection(node: &Occurrence) -> &'static str {
 }
 
 impl OccurrenceScope {
-    fn new(base: BaseToken, provider: &str) -> Self {
+    fn new(base: SourceVersion, provider: &str) -> Self {
         let mut hash = blake3::Hasher::new_derive_key("identedit structural selection v2");
-        serde_json::to_writer(&mut hash, &(base.to_string(), provider)).unwrap();
+        serde_json::to_writer(&mut hash, &(base.reference_input(), provider)).unwrap();
         Self(hash)
     }
 
-    fn reference(&self, index: usize, node: &Occurrence) -> String {
+    fn digest(&self, index: usize, node: &Occurrence) -> blake3::Hash {
         let mut hash = self.0.clone();
         serde_json::to_writer(
             &mut hash,
             &(index, selection(node), &node.subject, &node.spans),
         )
         .unwrap();
-        format!("{index}.{}", hash.finalize().to_hex())
+        hash.finalize()
     }
 
-    fn bind(&self, nodes: &[Occurrence], reference: &str) -> Result<usize, IdenteditError> {
-        reference
-            .split_once('.')
-            .and_then(|(prefix, _)| prefix.parse::<usize>().ok())
-            .filter(|&id| {
-                nodes
-                    .get(id)
-                    .is_some_and(|node| self.reference(id, node) == reference)
-            })
-            .ok_or_else(|| {
-                invalid("Node reference does not match one complete occurrence on this base. Read again with --json and choose the reference and base from the same file version")
-            })
+    fn reference(&self, index: usize, node: &Occurrence) -> NodeReference {
+        NodeReference {
+            index,
+            expected: ExpectedHash::Compact(Checksum::of(self.digest(index, node))),
+        }
+    }
+
+    fn bind(&self, nodes: &[Occurrence], input: &ReferenceInput) -> Result<usize, IdenteditError> {
+        if let ReferenceInput::Parsed(reference) = input
+            && let Some(node) = nodes.get(reference.index)
+            && reference
+                .expected
+                .matches(self.digest(reference.index, node))
+        {
+            return Ok(reference.index);
+        }
+        Err(invalid(
+            "Node reference does not match one complete occurrence on this base. Read again with --json and choose the reference and base from the same file version",
+        ))
     }
 }
 
@@ -540,7 +597,7 @@ impl Catalog<'_> {
             selector: selector(),
             candidates: total,
             details: Some(Box::new(Candidates {
-                base: source.base.to_string(),
+                base: source.base.token(),
                 candidates,
                 candidate_summary: CandidateSummary { total, omitted },
             })),
@@ -629,7 +686,7 @@ fn one_or_none(
 fn reference_verification_requires_the_entire_original_selection() {
     use crate::structure::Role;
 
-    let base = BaseToken::for_bytes(std::path::Path::new("s.toml"), b"a.x=1\na.y=2");
+    let base = SourceVersion::for_bytes(std::path::Path::new("s.toml"), b"a.x=1\na.y=2");
     let scope = OccurrenceScope::new(base, "toml");
     let node = Occurrence {
         subject: Subject::Config {
@@ -641,9 +698,18 @@ fn reference_verification_requires_the_entire_original_selection() {
         },
         spans: vec![Span { start: 0, end: 5 }, Span { start: 6, end: 11 }],
     };
-    let token = scope.reference(0, &node);
+    let token = ReferenceInput::Parsed(scope.reference(0, &node));
     let original = std::slice::from_ref(&node);
     assert_eq!(scope.bind(original, &token).unwrap(), 0);
+    let mut bytes = serde_json::to_value(base).unwrap();
+    bytes[31] = serde_json::json!(bytes[31].as_u64().unwrap() ^ 1);
+    let other: SourceVersion = serde_json::from_value(bytes).unwrap();
+    assert_eq!(base.token(), other.token());
+    assert!(
+        OccurrenceScope::new(other, "toml")
+            .bind(original, &token)
+            .is_err()
+    );
     assert!(
         OccurrenceScope::new(base, "other")
             .bind(original, &token)

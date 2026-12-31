@@ -34,7 +34,7 @@ model {
         - `inputs: NonEmpty<(InputId, Request)>`
         - `InputId = { ordinal: Index, digest: RequestDigest }`
 
-        The ordinal distinguishes identical buffers in one invocation. Hash the input bytes, or the normalized request serialization for flags. Retain duplicates until conflict checking.
+        The ordinal distinguishes identical buffers in one invocation. Hash the original JSON bytes for `--request`. For flags, hash the normalized request with compact bases and node references. Bind the typed request, not that serialization: each entry retains all supplied digits. Retain duplicates until conflict checking.
       """
     }
 
@@ -52,7 +52,7 @@ model {
       summary "file · base · edits[]"
       description """
         - `file: PathValue`
-        - `base: Observed(BaseToken) | Current`
+        - `base: Observed(Compact | Full) | Current`
         - `edits: Edit[]`
 
         `identedit_common::path::PathValue` keeps the supplied OS string. Decode a JSON string or a single native object (`Unix` bytes or `Windows` 16-bit units) directly from the input. Reject duplicate members, foreign tags, invalid units, NUL and empty names before binding. A flag edit uses the same value.
@@ -99,7 +99,7 @@ model {
     structural = local "Structural edit" {
       summary "Resolve an occurrence or creation site. Check the operation on that target."
       description """
-        - `StructuralAddress = NodeRef | ConfigPath | Selector(kind, nameGlob)`
+        - `StructuralAddress = NodeRef(ordinal, Compact | Full) | ConfigPath | Selector(kind, nameGlob)`
         - `StructuralOp = Replace(text) | Delete | Before(text) | After(text) | Regex(pattern, replacement) | Move(CodeDestination) | Append(text) | ReplaceOrCreate(text)`
 
         `--ref` and `target.reference` take a string, never a file or stream. Require the observed base on that entry, including at a move destination. A selector must match once in the full original. Match the kind or configuration role exactly. `matching_indices` counts each occurrence once if the glob matches any of its syntax names or its decoded member key. Unnamed nodes never match a name glob. A displayed name can match another occurrence as a glob. Use lines or file boundaries for raw edits to JSON and TOML. ReplaceOrCreate takes a path and becomes Replace on a match. A replacement, append or new leaf supplies one value in the target format. Regex and move operate on code syntax, including comments and strings. Validate capture names and indices against the pattern before expanding matches. Unknown groups fail; declared groups absent in a match expand to empty.

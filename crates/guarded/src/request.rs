@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::invalid;
-use super::nodes::{Address, ConfigPath};
+use super::nodes::{Address, ConfigPath, ReferenceInput};
 use super::source::BaseToken;
 use crate::anchor::LineAnchor;
 use crate::error::IdenteditError;
@@ -169,7 +169,7 @@ pub(crate) enum Target {
     Lines([NonZeroUsize; 2]),
     Anchors([LineAnchor; 2]),
     Boundary(String),
-    Reference(String),
+    Reference(ReferenceInput),
     Selector(#[serde(deserialize_with = "object_field")] Selector),
     ConfigPath(#[serde(deserialize_with = "config_path_field")] ConfigPath),
 }
@@ -619,6 +619,7 @@ impl Input {
             version: 1,
             files: vec![file],
         };
+        // Only the flag provenance uses compact spellings. Bind the original guards.
         let bytes = serde_json::to_vec(&request).map_err(|e| invalid(e.to_string()))?;
         Self::new(0, &bytes, request.files)
     }

@@ -80,7 +80,7 @@ For JSON and TOML, `--list` SHALL show direct members of a nonempty root mapping
 Line and structural reads SHALL accept `--base TOKEN` for one file only. `--ref R` SHALL require it. Other views SHALL reject it. `read` SHALL reject `--current`. A multi-file read SHALL use the same view independently on each operand and return results in operand order only if all succeed. An empty list or page SHALL count as success, not as a failed lookup.
 
 #### Scenario: Extend a page on a known version
-- **WHEN** a caller requests the next page with the first page’s base after another part of the file changes
+- **WHEN** a caller requests the next page with the first page’s base and the current token differs
 - **THEN** the read fails rather than mixing versions
 
 #### Scenario: One file lacks the requested function
@@ -144,7 +144,7 @@ For an ambiguous kind/name pair, reads and request binding SHALL report `ambiguo
 - **WHEN** `plan` tries to select `--kind import_from_statement --name save` in `from legacy import save; from current import save`
 - **THEN** no plan is published and the text error gives two locations and two distinct references under one base
 - **AND** it explains how to inspect lines on that base and choose a candidate with `--base B --ref R`
-- **AND** a write using that base and the second reference replaces only the second import, or fails the precondition if the file changed
+- **AND** a write using that base and the second reference replaces only the second import, or fails the precondition if the base token differs
 
 #### Scenario: Duplicate ancestors
 - **WHEN** a configuration path matches duplicate ancestors before reaching the requested key
@@ -169,14 +169,28 @@ A line read SHALL return the file, one opaque base token, total line count, firs
 - **THEN** JSON has no lines and `first: null`; both formats retain the actual total and a usable base token
 
 ### Requirement: Versioned references
-A base token SHALL bind the resolved path and all original file bytes, including line endings and bytes outside the view. Bare line numbers in edits and references to observed nodes SHALL require that token. Every supplied reference and guard SHALL match the bound source; failure SHALL NOT fall back to a new lookup.
+Hash the resolved path and all file bytes, including line endings and undisplayed text. `base` and `error.base` SHALL return the first eight lowercase hex digits. Flags and JSON SHALL accept exactly eight ASCII hex digits or `v1:` plus exactly 64, in either hex case. Compare all supplied digits: the first eight of the file hash for compact input, the full hash for a `v1:` base.
+
+Different versions can share a short checksum. A match cannot prove the file is unchanged since the read.
+
+#### Scenario: Reuse a base from 0.10.0
+- **WHEN** all 64 digits of a `v1:` base match the current file hash
+- **THEN** the base check passes and the response uses the compact form
+- **AND** changing only the last digit fails with `precondition_failed` before selection, without publishing a plan or changing files
+
+#### Scenario: Reject malformed bases
+- **WHEN** a base has 64 digits without `v1:`, a malformed suffix or any other width
+- **THEN** reject the input and advise reading again without publishing a plan or changing files
+
+### Requirement: Check the observed base before selection
+Bare line numbers in edits and node references SHALL require the observed base for that entry. Check the [supplied base](#requirement-versioned-references) before selection. A mismatch SHALL fail without a fresh lookup. After binding, every recheck SHALL use the full version captured at binding, including in [saved plans](../reviewed-plans/spec.md#requirement-check-the-location-and-complete-version).
 
 #### Scenario: Unseen change
-- **WHEN** only a line ending outside the displayed window changes before a request uses the token
+- **WHEN** a line ending outside the displayed window changes and the resulting token differs
 - **THEN** the request fails as stale even if the selected text is unchanged
 
 #### Scenario: Equal content elsewhere
-- **WHEN** a caller supplies a token for a different resolved path containing identical bytes
+- **WHEN** a caller supplies a token for a different resolved path containing identical bytes but yielding a different token
 - **THEN** binding fails without changing either file
 
 ### Requirement: Require a bundled parser for fresh structural selection
@@ -295,12 +309,24 @@ In JSON, `--list` hits and ambiguous kind/name candidates SHALL give `first_rang
 - **AND** deleting with the error’s `base` and the first candidate’s `reference` changes the first line to `x = {other=2}` without changing the second
 
 ### Requirement: Verify one exact occurrence on the guarded original
-An untruncated verification value SHALL bind the base, provider, ordinal before filtering or paging, selection kind, subject and all ordered spans without session state. Check the base before parsing (`precondition_failed` on mismatch). Require exactly one recomputed match (`invalid_request` otherwise). Never retry by name, position or another selection kind. Failed binding SHALL NOT publish a plan or change targets.
+An output `reference` SHALL contain the zero-based decimal traversal ordinal, a dot and the first eight lowercase hex digits of the occurrence digest. Compute the digest from the **full source version**, provider, ordinal before filtering or paging, selection kind, subject and all ordered spans without session state. The suffix can coincide across versions.
+
+#### Scenario: One occurrence in different views
+- **WHEN** the same occurrence appears in a list, a single lookup and an ambiguity error on one source version
+- **THEN** all three return the same complete reference, usable as a target or a move destination
+
+### Requirement: Reject inconsistent references
+Check the base before parsing (`precondition_failed` on mismatch). Require a canonical decimal ordinal, a dot and exactly 8 or 64 lowercase ASCII hex digits. Compare the entire suffix with the first 8 or all 64 digits of the recomputed occurrence digest, independently of the base format. Invalid or mismatched references SHALL fail with `invalid_request`. Never retry by name, position or selection kind. Failed binding SHALL NOT publish a plan or change targets.
+
+#### Scenario: Reuse a reference from 0.10.0
+- **WHEN** a reference in a flag, request target or move gap matches the full 64-digit occurrence digest
+- **THEN** it selects the same occurrence as the compact form and the response uses the compact form
+- **AND** a mismatch or non-hex character anywhere in that suffix makes the reference invalid, even when the first eight digits match
 
 #### Scenario: A stale destination
-- **WHEN** a move uses a reference to a destination that has since changed into invalid syntax
+- **WHEN** a move uses a reference to a destination that now has invalid syntax and a different base token
 - **THEN** the old destination base fails before parsing, even if the source still matches
-- **AND** substituting a new base after repairing the file does not make the old reference valid for different bytes
+- **AND** after a repair, a matching new base still cannot authorize an old reference whose recomputed suffix differs
 
 ### Requirement: Pass a reference without a separate input stream
 `read`, `preview`, `write` and `plan` SHALL accept `--base B --ref R`. A request SHALL supply only the string in `target.reference` under its entry’s observed `base`. A gap reference SHALL use the destination entry’s base. Reject `current`, object-valued references and `--reference PATH`.
@@ -323,14 +349,14 @@ For a TOML table or array of tables spanning multiple declarations, the provider
 - **AND** its reference binds both original spans, never their enclosing range
 
 ### Requirement: Explicit binding time
-Each edit request’s source entry SHALL specify either an observed base or `current`. Only explicit `current` permits an edit lookup without a prior version. Queries SHALL resolve uniquely against the entire eligible source, not just a displayed page. A current anchored range SHALL check both supplied endpoints, not claim prior knowledge of the interior. Binding SHALL fix the complete version for subsequent use.
+Each edit request’s source entry SHALL specify either an observed base or `current`. Only explicit `current` permits an edit lookup without a prior version. Queries SHALL resolve uniquely against the entire eligible source, not just a displayed page. A current anchored range SHALL check both supplied endpoints, not claim prior knowledge of the interior. Binding SHALL fix the complete version observed at binding time for subsequent checks.
 
 #### Scenario: No borrowed base
 - **WHEN** two entries name the same file and one uses a numeric line with `current` while the other supplies a matching token
 - **THEN** the numeric edit is invalid in either order, even when both paths resolve to the same file
 
 #### Scenario: Current versus observed lines
-- **WHEN** the interior of a range changed before binding but both endpoint anchors still match
+- **WHEN** the interior of a range changed before binding and the base token differs but both endpoint anchors still match
 - **THEN** an explicit current anchored edit targets the current range and an edit using the old base is rejected
 - **AND** bare line numbers with `current` are rejected
 

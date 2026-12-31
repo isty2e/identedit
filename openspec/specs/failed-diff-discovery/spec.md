@@ -201,5 +201,5 @@ For each block with candidates, JSON SHALL supply one `op` and a `target` per ca
 - **AND** two such rows give `text: "\n"` and add two blank lines
 
 #### Scenario: The file changes after discovery
-- **WHEN** the caller selects a location but an undisplayed line ending changes before planning
+- **WHEN** an undisplayed line ending changes after selection and the [base checksum](../source-references/spec.md#requirement-versioned-references) differs at planning time
 - **THEN** the request using the returned base fails without a plan or target write, even if the same location still matches

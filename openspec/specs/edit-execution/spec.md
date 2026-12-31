@@ -173,7 +173,7 @@ JSON preview and commit SHALL list every distinct checked source once in `file_e
 - **AND** the destination reports `different_bytes` even if its own edit list was empty
 
 ### Requirement: Return the file version for the reported phase
-Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and saved previews, including `plan --preview`, return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. Use the verified original under the phase's key for `same_bytes` and `check_only`. `--no-diff` preserves the token. Text output, `preview --diff` and failures, including either rollback outcome, SHALL NOT return these fields.
+Each JSON `file_effects` row SHALL carry one [base token](../source-references/spec.md#requirement-versioned-references). All previews, including `plan --preview`, return `input_base` for the verified original. Successful `write` and `apply`, including undo, return `result_base` for the committed bytes. For `same_bytes` and `check_only` use the original. Keep the token with `--no-diff`. Omit both fields from text, `preview --diff` and all failures including rollback.
 
 #### Scenario: An inverse restores the original version
 - **WHEN** a saved edit changes a file from version A to B and its inverse restores A
@@ -184,7 +184,7 @@ Each JSON `file_effects` row SHALL carry exactly one `read` token. Fresh and sav
 Use the resolved path and complete bytes verified or installed by this execution. Identedit SHALL NOT reopen the target to compute a reported version. The token guards a file version, not an edit target, a plan or the state of the path when the caller receives the result.
 
 #### Scenario: Another writer replaces the result
-- **WHEN** a write installs B but another writer changes the file to C before the caller uses the receipt
+- **WHEN** a write installs B but another writer changes the file to C with a different base token before the caller uses the receipt
 - **THEN** the receipt identifies B and a subsequent edit guarded by B fails while C is present
 
 ### Requirement: Preserve reporting scope across execution paths

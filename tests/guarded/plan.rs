@@ -325,6 +325,7 @@ fn write_undo_and_redo_keep_the_batch_and_pin_each_direction() {
         ])
     );
     let source = &inverse["sources"][0];
+    assert_eq!(source["base"].as_array().unwrap().len(), 32);
     assert_eq!(source["first"]["binding"]["file"], json!(file));
     assert_eq!(source["aliases"][0]["binding"]["file"], json!(alias));
     let digest = written["inverse"]["plan_digest"].as_str().unwrap();
@@ -643,12 +644,125 @@ fn plan_outputs_cannot_be_confused_with_stdin() {
 }
 
 #[test]
+fn flag_plans_normalize_reference_spelling_but_json_preserves_request_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.py");
+    let path = file.to_str().unwrap();
+    fs::write(path, "def f(): pass\n").unwrap();
+    let page = super::read(&[path, "--list", "--kind", "function_definition"]);
+    let hit = &page["files"][0];
+    let base = hit["base"].as_str().unwrap();
+    let reference = hit["nodes"][0]["reference"].as_str().unwrap();
+    let legacy_base = crate::common::legacy_base(path);
+    let legacy_ref = crate::common::legacy_python_function(&legacy_base);
+    let plan = |name: &str, base: &str, reference: &str| {
+        let out = dir.path().join(name);
+        let saved = receipt(run_identedit(&[
+            "plan",
+            "--json",
+            path,
+            "--base",
+            base,
+            "--ref",
+            reference,
+            "--delete",
+            "-o",
+            out.to_str().unwrap(),
+        ]));
+        saved["plan_digest"].clone()
+    };
+    let compact = plan("compact", base, reference);
+    assert_eq!(plan("old-base", &legacy_base, reference), compact);
+    assert_eq!(plan("old-ref", base, &legacy_ref), compact);
+    assert_eq!(plan("both", &legacy_base, &legacy_ref), compact);
+
+    let stale_base = crate::common::changed_last_digit(&legacy_base);
+    let stale_ref = crate::common::changed_last_digit(&legacy_ref);
+    let refused = dir.path().join("refused");
+    for (guard, target, cause) in [
+        (&stale_base, &stale_ref, "precondition_failed"),
+        (&legacy_base, &stale_ref, "invalid_request"),
+    ] {
+        let error = rejected(run_identedit(&[
+            "plan",
+            "--json",
+            path,
+            "--base",
+            guard,
+            "--ref",
+            target,
+            "--delete",
+            "-o",
+            refused.to_str().unwrap(),
+        ]));
+        assert_eq!(error["type"], cause, "{error}");
+        assert!(!refused.exists());
+    }
+
+    let request = json!({"version":1,"files":[{"file":path,"base":legacy_base,"edits":[
+        {"target":{"reference":legacy_ref},"op":{"type":"delete"}}
+    ]}]})
+    .to_string();
+    let out = dir.path().join("raw");
+    receipt(run_identedit_with_stdin(
+        &[
+            "plan",
+            "--json",
+            "--request",
+            "-",
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &request,
+    ));
+    let raw: Value = serde_json::from_slice(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(
+        raw["inputs"][0]["digest"],
+        json!(blake3::hash(request.as_bytes()))
+    );
+    let flags: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("compact")).unwrap()).unwrap();
+    assert_eq!(raw["sources"], flags["sources"]);
+}
+
+#[test]
+fn applying_a_saved_plan_checks_the_full_version_beyond_the_public_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let [file, saved] = ["file", "plan"].map(|p| dir.path().join(p));
+    fs::write(&file, "old").unwrap();
+    receipt(plan_to(&file, &saved));
+    let mut artifact: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    let version = &mut artifact["sources"][0]["base"];
+    let prefix = version.as_array().unwrap()[..4]
+        .iter()
+        .map(|b| format!("{:02x}", b.as_u64().unwrap()))
+        .collect::<String>();
+    assert_eq!(
+        super::read(&["--base-only", file.to_str().unwrap()])["files"][0]["base"],
+        prefix
+    );
+    version[31] = json!(version[31].as_u64().unwrap() ^ 1);
+    let bytes = artifact.to_string();
+    let digest = blake3::hash(bytes.as_bytes()).to_string();
+    let error = rejected(run_identedit_with_stdin(
+        &["apply", "--json", "-", "--expect", &digest],
+        &bytes,
+    ));
+    assert_eq!(error["type"], "precondition_failed", "{error}");
+    assert_eq!(fs::read(&file).unwrap(), b"old");
+}
+
+#[test]
 fn pinned_digest_is_compared_before_locking_targets() {
     let dir = tempfile::tempdir().unwrap();
     let [file, saved] = ["file", "plan"].map(|p| dir.path().join(p));
     fs::write(&file, "old").unwrap();
     let planned = receipt(plan_to(&file, &saved));
     let digest = planned["plan_digest"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    let short = run_identedit(&["apply", saved.to_str().unwrap(), "--expect", &digest[..8]]);
+    assert!(!short.status.success());
+    assert_eq!(fs::read(&file).unwrap(), b"old");
     let apply = || {
         run_identedit(&[
             "apply",
@@ -961,7 +1075,8 @@ fn a_stale_entry_and_a_stale_group_have_different_representatives() {
     assert_eq!(source["type"], entry["type"]);
     for failure in [&entry, &source] {
         assert!(failure.get("file").is_none());
-        assert!(!failure.to_string().contains("v1:"));
+        assert!(failure.get("base").is_none());
+        assert!(!failure.to_string().contains(base.as_str().unwrap()));
         assert!(
             failure["message"]
                 .as_str()

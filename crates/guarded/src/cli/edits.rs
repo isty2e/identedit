@@ -22,7 +22,8 @@ pub struct Args {
     request: Vec<InputSource>,
     /// One file for an edit specified with flags instead of --request.
     file: Option<PathBuf>,
-    /// Require a whole-file version: base from read or an ambiguity error, input_base from preview, or result_base from a commit.
+    /// Check the base from read or an ambiguity error, input_base from preview, or result_base from a commit.
+    /// Checks all 8 hex digits, or all 64 for a legacy v1: base.
     #[arg(long, value_name = "TOKEN")]
     base: Option<BaseToken>,
     /// Bind a query, anchors or file boundary to the current contents.

@@ -9,7 +9,8 @@ pub(super) struct Addresses {
     /// '["editor.tabSize"]' for one literal key, 'services[0].name' for an indexed entry, or '[]' for the root.
     #[arg(long, value_name = "PATH")]
     config_path: Option<String>,
-    /// Reuse a reference from read --json or an ambiguity error. Requires the matching --base.
+    /// Copy N.XXXXXXXX from read --json or an ambiguity error with its --base.
+    /// A legacy 64-digit suffix must match in full.
     #[arg(long = "ref", value_name = "R")]
     reference: Option<String>,
     /// Match this exact syntax kind or configuration role.
@@ -38,7 +39,7 @@ impl Addresses {
             match (self.config_path, self.reference, self.kind, self.name) {
                 (None, None, None, None) => return Ok(None),
                 (Some(path), None, None, None) => Address::ConfigPath(config_path(&path)?),
-                (None, Some(token), None, None) if pinned => Address::Reference(token),
+                (None, Some(token), None, None) if pinned => Address::Reference(token.into()),
                 (None, Some(_), None, None) => {
                     return Err(
                         "--ref requires --base. Copy both from the same read --json result or ambiguity error".into(),

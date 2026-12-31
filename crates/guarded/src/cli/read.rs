@@ -29,7 +29,7 @@ pub struct Args {
     /// Only return the path and base, even for binary files.
     #[arg(long)]
     base_only: bool,
-    /// Require a previously observed version of a single file.
+    /// Check all 8 hex digits from a previous read, or all 64 for a legacy v1: base.
     #[arg(long, value_name = "TOKEN")]
     base: Option<BaseToken>,
     /// Display one line or an inclusive page per file, e.g. 8, 8-15 or 8-.
@@ -164,7 +164,7 @@ struct Response<'a> {
 #[derive(Serialize)]
 struct ReadFile<'a> {
     file: PathValue,
-    base: String,
+    base: BaseToken,
     #[serde(flatten)]
     view: View<'a>,
 }
@@ -217,7 +217,7 @@ impl Read {
                     .collect();
                 let file = ReadFile {
                     file: source.binding.file.clone(),
-                    base: source.base.to_string(),
+                    base: source.base.token(),
                     view: View::Changes {
                         changes: diff.locate(&lines),
                     },
@@ -268,7 +268,7 @@ fn read_files(
         files.push(ReadFile {
             view: view(&source).map_err(|e| e.at_file(&path))?,
             file: source.binding.file,
-            base: source.base.to_string(),
+            base: source.base.token(),
         });
     }
     Ok(Response { files }.render(json))

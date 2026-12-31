@@ -24,3 +24,33 @@ impl fmt::Display for Checksum {
         write!(f, "{:0width$x}", self.0, width = Self::HEX_LEN)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpectedHash {
+    Compact(Checksum),
+    Full(blake3::Hash),
+}
+
+impl ExpectedHash {
+    pub(crate) fn parse_compact(hex: &str) -> Option<Self> {
+        Checksum::parse(hex).map(Self::Compact)
+    }
+
+    pub(crate) fn parse_full(hex: &str) -> Option<Self> {
+        blake3::Hash::from_hex(hex).ok().map(Self::Full)
+    }
+
+    pub(crate) fn matches(self, actual: blake3::Hash) -> bool {
+        match self {
+            Self::Compact(expected) => expected == Checksum::of(actual),
+            Self::Full(expected) => expected == actual,
+        }
+    }
+
+    pub(crate) fn compact(self) -> Checksum {
+        match self {
+            Self::Compact(checksum) => checksum,
+            Self::Full(hash) => Checksum::of(hash),
+        }
+    }
+}

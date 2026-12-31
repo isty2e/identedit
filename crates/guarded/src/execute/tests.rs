@@ -21,7 +21,7 @@ fn batch(files: Value) -> FixedPlan {
 }
 
 fn entry(file: &Path, edits: Value) -> Value {
-    let base = SourceSnapshot::read(file).unwrap().base.to_string();
+    let base = SourceSnapshot::read(file).unwrap().base.token().to_string();
     json!({"file":file, "base":base, "edits":edits})
 }
 
@@ -765,7 +765,7 @@ fn recovery_covers_every_visible_rename_even_if_confirmation_or_sync_fails() {
         assert_eq!(
             rows[2],
             json!({"file":check,"effect":"check_only","scope":"out_of_scope",
-                   (key): SourceSnapshot::read(&check).unwrap().base.to_string()})
+                   (key): SourceSnapshot::read(&check).unwrap().base.token().to_string()})
         );
     }
 }
@@ -890,7 +890,7 @@ fn result_base_identifies_installed_bytes_even_if_the_path_changes_before_delive
         assert_eq!(fs::read(&file).unwrap(), b"later");
         assert_eq!(
             json!(receipt)["file_effects"][0]["result_base"],
-            expected.to_string()
+            expected.token().to_string()
         );
     }
 }
@@ -994,7 +994,7 @@ fn unresolved_replacement_does_not_prevent_independent_recovery() {
 #[cfg(unix)]
 fn delete_first_line(original: &SourceSnapshot) -> FixedPlan {
     batch(json!([{
-        "file":original.binding.file, "base":original.base.to_string(),
+        "file":original.binding.file, "base":original.base.token().to_string(),
         "edits":[{"target":{"lines":[1,1]}, "op":{"type":"delete"}}]
     }]))
 }

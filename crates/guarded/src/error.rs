@@ -90,8 +90,8 @@ pub(crate) enum IdenteditError {
     )]
     StaleText {
         path: PathValue,
-        expected: crate::source::BaseToken,
-        actual: crate::source::BaseToken,
+        expected: crate::source::SourceVersion,
+        actual: crate::source::SourceVersion,
         matches_proposed: bool,
     },
 
