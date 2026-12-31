@@ -517,6 +517,15 @@ fn current_moves_the_new_interior_only_if_all_three_anchors_match() {
         ]}]})
     };
     let current = request(&json!("current"));
+    let mut long_anchor = current.clone();
+    let extended = format!("{}{}", anchors[4].as_str().unwrap(), "0".repeat(56));
+    long_anchor["files"][0]["edits"][0]["op"]["gap"]["after"]["anchors"] =
+        json!([extended, extended]);
+    assert_eq!(rejected(long_anchor)["type"], "invalid_request");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "one\nold\nthree\nfour\nfive"
+    );
     for changed in [
         "x\nnew\nthree\nfour\nfive",
         "one\nnew\nx\nfour\nfive",

@@ -1,4 +1,5 @@
 mod anchor;
+mod checksum;
 mod cli;
 mod compose;
 mod config;

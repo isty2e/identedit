@@ -3,14 +3,14 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-const HASH_HEX_LEN: usize = 8;
+use crate::checksum::Checksum;
 
 pub fn compute_line_hash(line: &str) -> LineHash {
     LineHash::from_content(line)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LineHash(String);
+pub struct LineHash(Checksum);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LineAnchor {
@@ -30,14 +30,13 @@ pub(crate) fn line_number(value: &str) -> Result<NonZeroUsize, String> {
 
 impl LineHash {
     fn from_content(content: &str) -> Self {
-        let full_hex = blake3::hash(content.as_bytes()).to_hex();
-        Self(full_hex[..HASH_HEX_LEN].to_string())
+        Self(Checksum::of(blake3::hash(content.as_bytes())))
     }
 }
 
 impl fmt::Display for LineHash {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        self.0.fmt(formatter)
     }
 }
 
@@ -45,14 +44,15 @@ impl LineAnchor {
     pub fn parse(value: &str) -> Result<Self, String> {
         let (line, hash) = value.split_once(':').ok_or("Expected a LINE:HASH anchor")?;
         let line = line_number(line)?;
-        if hash.len() != HASH_HEX_LEN || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!(
-                "Expected exactly {HASH_HEX_LEN} hex digits after LINE:"
-            ));
-        }
+        let hash = Checksum::parse(hash).ok_or_else(|| {
+            format!(
+                "Expected exactly {} hex digits after LINE:",
+                Checksum::HEX_LEN
+            )
+        })?;
         Ok(Self {
             line,
-            hash: LineHash(hash.to_ascii_lowercase()),
+            hash: LineHash(hash),
         })
     }
 
